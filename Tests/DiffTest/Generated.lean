@@ -2,6 +2,7 @@ import Stele.DiffTest.Harness
 import Benchmarks.CompoundIII.Comet.DiffTarget
 import Benchmarks.Morpho.MorphoBlue.DiffTarget
 import Benchmarks.EAS.EAS.DiffTarget
+import Benchmarks.LeanXMSS.DiffTarget
 import Benchmarks.UniswapV3.Pool.DiffTarget
 import Benchmarks.UniswapV4PoolManager.DiffTarget
 import Tests.DiffTest.Fixtures.Factory.DiffTarget
@@ -21,6 +22,7 @@ def generatedTargets : List Stele.DiffTest.Target :=
   [ Benchmarks.CompoundIII.Comet.diffTarget,
     Benchmarks.Morpho.MorphoBlue.diffTarget,
     Benchmarks.EAS.EAS.diffTarget,
+    Benchmarks.LeanXMSS.diffTarget,
     Benchmarks.UniswapV3.Pool.diffTarget,
     Benchmarks.UniswapV4PoolManager.diffTarget,
     Tests.DiffTest.Fixtures.Factory.diffTarget,
