@@ -1419,6 +1419,8 @@ def bytes : List UInt8 := Benchmarks.UniswapV2Router02.uniswapV2Router02Creation
 /-- The sections with their offsets. -/
 noncomputable def sections : List (Nat × List Instr) := tree.flat []
 
+-- Since Lean 4.36 the kernel bounds its recursion by `maxRecDepth`; it recurses once per byte.
+set_option maxRecDepth 1000000 in
 /-- The sections are the disassembly of the bytes. -/
 theorem check : Checked bytes sections := by decide +kernel
 
