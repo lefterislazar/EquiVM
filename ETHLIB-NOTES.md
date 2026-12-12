@@ -1,0 +1,48 @@
+# EquiVM on EthLib: open questions
+
+The port rebuilds EquiVM on [EthLib](https://github.com/ethereum/EthLib) (pinned at `dc1c182e2`)
+in place of EVMLean.  This file lists the choices where EthLib's model and EquiVM's statements do
+not line up one to one, and the choice the port made for each.  They are to be discussed.
+
+## 1. The execution function `Ξ`
+
+EquiVM states refinement over the Yellow Paper's `Ξ`, which runs the code of one message.  The
+port takes EthLib's `runFrameWith`, started from `startFrame`, as its counterpart.  That is the
+function that `processMessageWith` (calls, after the value transfer and the precompile dispatch)
+and `processCreateMessageWith` (creations, between `prepareCreation` and `depositCode`) share.
+
+`runFrameWith` is open in the runner of child messages; EthLib closes it only inside
+`processMessageWith`, with an unnamed function.  EquiVM names that closure (`EVM.Ξ`) and proves
+it is the one `processMessageWith` runs.
+
+## 2. The outcomes of `Ξ`
+
+`Ξ` has four outcomes (success, revert, exceptional halt, and the out-of-gas halt the refinement
+singles out).  The frame that `runFrameWith` ends with carries them in `error`:
+
+| Yellow Paper `Ξ` | EthLib frame |
+|---|---|
+| success `(σ', g', A', o)` | `error = none`; `state`, `gas`, `substate`, `output` |
+| revert `(g', o)` | `error = some .revert`; `gas`, `output` |
+| exceptional halt | `error = some e`, `e ≠ .revert`, `¬ e.aborts` |
+| (none) | `Except.error e` with `e.aborts`: state errors, unspecified opcodes, word overflow, unknown block hash |
+
+* On a revert or a halt, the frame's state is not yet rolled back (`processMessageWith` rolls it
+  back after).  The refinement does not look at it.
+* EthLib's aborting errors have no Yellow Paper counterpart.  The port treats them like
+  `outOfGas`: they leave the specification unconstrained.  **To discuss**: they stop the whole
+  run (a node cannot compute an answer), so no refinement claim seems due, but they could also
+  be ruled out by hypotheses on the state (code present for every code hash, etc.).
+
+## 3. What "the same final state" means
+
+EquiVM's refinement equates the final account maps of the bytecode run and of the specification
+run.  EthLib's `TransactionState` is a log of writes over the block's state, together with the
+reads of EIP-7928.  Two runs with the same effect can leave different logs (a write of the value
+already there, a read the specification does not make).  The port compares states by what they
+let one observe: every account (`getAccountOptional`), every storage word (`getStorage`), the
+code of every code hash (`getCode`), the transient storage, and the set of created accounts.
+It does not compare the reads.
+
+**To discuss**: from Glamsterdam the reads enter the block access list, so they are observable
+at the block level.  Should the specification also be required to make the same reads?

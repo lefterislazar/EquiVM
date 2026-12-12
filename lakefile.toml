@@ -1,6 +1,5 @@
 name = "EquiVM"
 version = "0.1.0"
-# defaultTargets = ["evmlean"] this currently does no correspond to anything
 defaultTargets = ["Stele"]
 
 [[lean_lib]]
@@ -49,7 +48,8 @@ root = "Tests.DiffTest.Main"
 # name = "equivm"
 # root = "EquiVM"
 
+# The Ethereum specification in Lean (`ethereum/EthLib`): the EVM, its words and its state.
 [[require]]
-name = "evmlean"
-git = "https://github.com/lefterislazar/EVMLean.git"
-rev = "main"
+name = "EthLib"
+git = "https://github.com/ethereum/EthLib.git"
+rev = "dc1c182e240130c0a42a2890be740105758b84af"
