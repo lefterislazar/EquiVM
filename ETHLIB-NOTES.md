@@ -319,3 +319,6 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   `EVM.StateEquiv acc final.state` (was equal account maps). `RDrev.reEquivExecutionRevert` and
   `RDinvalid.reEquivExecutionInvalid` (now `RDinvalid.reEquivInvalidHalt`) live in Reach.
   `byteArray_size_eq_of_beq`/`byteArray_eq_of_beq` moved here from the unported `Stepping`.
+- **Proofs/Auction and Proofs/Pot import Benchmarks** (`Benchmarks.Auction.*`, `Benchmarks.Dss.Pot.*`),
+  which this port leaves aside; they stay unported with the benchmarks. *(to discuss: move the
+  contracts they need out of Benchmarks, or keep them with the benchmarks)*
