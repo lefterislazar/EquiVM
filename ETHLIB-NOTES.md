@@ -466,3 +466,17 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     but the frame's substate is not pinned (§10).
   - **`retWord` is `loadWord out 0 32`,** which zero-pads. It agrees with the old reading when
     `32 ≤ out.size`.
+- **SolcRoutines is rebuilt.** It went from 3020 to 2031 lines.
+  - Revert tails need no memory facts. The `*AnyWords`, `*Grown` and `*_dynamic` variants merge
+    into their base lemmas.
+  - One-word return routines take `mem.size % 32 = 0` and `Holds mem 64 (wordBytes 128)`.
+  - The packed getters lost `hmask`, since masking is idempotent.
+  - Open points:
+  - **Pushed jump targets as Nat pcs.** The entry Wfs state `(pushData code p 2).toNat = pc`,
+    while the inlined address decoder in Solc assumes a `< 2^256` bound. *(choose one convention)*
+  - **`RD.solcCallDepthLimit` is dropped** for `RD.callDepthLimit`. That stepper needs Berlin or
+    later, the callee's code and its `Routes`, where the old lemma needed only `depth = 1024`.
+    *(to discuss: is resolving the callee before the depth check intended, or should a route-free
+    depth-limit stepper exist?)*
+  - **Mapping0 stores of 0 record an explicit zero** in `sstoreState`. Stele's `setOwnStorage`
+    does not, so the two match only up to `EVM.StateEquiv`.
