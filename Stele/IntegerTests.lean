@@ -1,6 +1,8 @@
 import Stele.Notation
 import Stele.Semantics
 
+open EthLib.Base EthLib.Execution.Evm
+
 open ABI
 
 namespace Stele.IntegerTests
@@ -35,15 +37,15 @@ private def signedCases : List (Int × Int × Int × Int) :=
 
 def signedOverflow : Expr := .binary .sdiv (.intLit (-128)) (.intLit (-1))
 
-example (cfg : Config) (frame : Frame) (evm : EVM.State) :
+example (cfg : Config) (frame : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg frame evm signedOverflow = .ok (.int 128) := by
   simp [signedOverflow, evalExpr?, evalBinaryOp?, EvalResult.bind, bind, pure]
 
-example (cfg : Config) (frame : Frame) (evm : EVM.State) :
+example (cfg : Config) (frame : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg frame evm (.inRange (.sint ⟨8, by decide⟩) signedOverflow) = .revert := by
   simp [signedOverflow, evalExpr?, evalBinaryOp?, EvalResult.bind, bind, pure]
 
-example (cfg : Config) (frame : Frame) (evm : EVM.State) :
+example (cfg : Config) (frame : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg frame evm
       (.cast signedOverflow (.elem (.int (.sint ⟨8, by decide⟩)))) = .ok (.int (-128)) := by
   simp [signedOverflow, evalExpr?, evalBinaryOp?, castValue?, normalizeInt, EVM.twoPow,
@@ -152,7 +154,7 @@ example : bitContract.transitions[1]!.body =
         .unary .fixedBitNot (.var "x"),
         .binary .fixedShr (.var "x") (.intLit 1)] ] := by rfl
 
-example (cfg : Config) (frame : Frame) (evm : EVM.State) :
+example (cfg : Config) (frame : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg frame evm
       (.binary .add
         (.binary (.shl (.uint ⟨8, by decide⟩)) (.intLit 127) (.intLit 1))

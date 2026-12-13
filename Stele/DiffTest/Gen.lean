@@ -12,7 +12,7 @@ keyed by the case's actors.
 
 namespace Stele.DiffTest
 
-open ABI Ethereum
+open ABI EthLib.Base
 
 /-- A splittable pseudo-random generator (the standard library's `StdGen`). -/
 structure Rng where
@@ -92,14 +92,8 @@ where
     | .struct _ fields => fields.foldl (fun p (_, v) => visit p v) p
     | _ => p
 
-private def stableDedup [BEq α] [Hashable α] (xs : List α) : List α := Id.run do
-  let mut seen : Std.HashSet α := {}
-  let mut out := []
-  for x in xs do
-    if !seen.contains x then
-      seen := seen.insert x
-      out := x :: out
-  return out.reverse
+/-- The first occurrence of each element, in order. -/
+private def stableDedup [BEq α] (xs : List α) : List α := xs.eraseDups
 
 def Pools.dedup (p : Pools) : Pools :=
   { addresses := stableDedup p.addresses, words := stableDedup p.words,
@@ -188,11 +182,11 @@ def genInt (pools : Pools) (bits : Nat) (r : Rng) : Int × Rng :=
 
 def genAddress (pools : Pools) (r : Rng) : Address × Rng :=
   let (bucket, r) := r.nat 0 9
-  if bucket < 7 then r.pick pools.addresses (EVM.address 0)
-  else if bucket < 8 then (EVM.address 0, r)
+  if bucket < 7 then r.pick pools.addresses (ByteOrder.toBE 20 0)
+  else if bucket < 8 then (ByteOrder.toBE 20 0, r)
   else
     let (n, r) := r.bigNat 160
-    (EVM.address n, r)
+    (ByteOrder.toBE 20 n, r)
 
 mutual
 /-- A value of an ABI type. -/
@@ -315,7 +309,7 @@ partial def genStorageValue (pools : Pools) (structs : List StructDecl) (ty : St
 def keyCandidates (pools : Pools) : ElemType → List Value
   | .address => pools.addresses.take 4 |>.map .address
   | .bool => [.bool true, .bool false]
-  | .int (.uint _) => (pools.words.filter (· < 2 ^ 64)).take 3 |>.map fun w => .int w
+  | .int (.uint _) => ((pools.words.filter (· < 2 ^ 64)).take 3).map fun (w : Nat) => Value.int (Int.ofNat w)
   | .int (.sint _) => [.int 0, .int 1, .int (-1)]
   | .bytes n => (pools.fixedBytes.filter (·.1 == n)).take 3 |>.map fun (n, bs) => .fixedBytes n bs
   | _ => []
@@ -334,17 +328,18 @@ partial def keyTuples (pools : Pools) (cap : Nat) :
     kept with probability `keep`%), then `randomWrites` random writes per variable, all through
     the specification's backends: persistent declarations through `storageBackend`, transient
     ones through `transientBackend` (a nonzero transient pre-state stands for earlier calls of
-    the same transaction).  Writes a backend rejects are skipped.  Also returns the pools of the
-    keys and values written. -/
-partial def randomStorage (cfg : Config) (contract : ContractDecl) (pools : Pools) (evm : EVM.State)
-    (r : Rng) (randomWrites : Nat := 2) (cap : Nat := 12) (keep : Nat := 85) :
-    EVM.State × Pools × Rng := Id.run do
+    the same transaction).  Writes a backend rejects are skipped.  Returns the persistent and the
+    transient storage, and the pools of the keys and values written. -/
+partial def randomStorage (cfg : Config) (contract : ContractDecl) (pools : Pools)
+    (storage transient : SlotMap) (r : Rng) (randomWrites : Nat := 2) (cap : Nat := 12)
+    (keep : Nat := 85) : SlotMap × SlotMap × Pools × Rng := Id.run do
   let mut r := r
-  let mut evm := evm
+  let mut maps := (storage, transient)
   let mut trail : List Value := []
   let keyPools := pools.dedup
-  let decls := contract.storage.map ((·, cfg.storageBackend)) ++ contract.transient.map ((·, cfg.transientBackend))
-  for (decl, backend) in decls do
+  let decls := contract.storage.map ((·, cfg.storageBackend, false)) ++
+    contract.transient.map ((·, cfg.transientBackend, true))
+  for (decl, backend, isTransient) in decls do
     let mut targets : List (List EvaledStorageRefStep × List Value × StorageType) := []
     match decl.ty with
     | .mapping .. =>
@@ -361,11 +356,12 @@ partial def randomStorage (cfg : Config) (contract : ContractDecl) (pools : Pool
       let (v?, r') := genStorageValue pools contract.structs ty r
       r := r'
       if let some v := v? then
-        if let .ok evm' := backend.write { base := decl.name, steps := steps } ty v evm then
-          evm := evm'
+        let current := if isTransient then maps.2 else maps.1
+        if let .ok written := backend.write { base := decl.name, steps := steps } ty v current then
+          maps := if isTransient then (maps.1, written) else (written, maps.2)
           trail := trail ++ keys ++ [v]
   let written := Pools.ofValues trail
-  return (evm, { written with words := written.words ++ written.words.map (· / 2) }.dedup, r)
+  return (maps.1, maps.2, { written with words := written.words ++ written.words.map (· / 2) }.dedup, r)
 where
   /-- Walk through mappings with random keys, and through static arrays too large to write
       whole (one random element, biased to the first ones), until a leaf type is reached. -/
@@ -426,7 +422,8 @@ def genCalldata (pools : Pools) (t : TransitionDecl) (r : Rng) : Option (List Va
   ((encodeCallWithSelector? selector types values).map (values, ·), r)
 
 def replaceWord (input : ByteArray) (offset : Nat) (value : Nat) : ByteArray :=
-  input.extract 0 offset ++ (UInt256.ofNat value).toByteArray ++ input.extract (offset + 32) input.size
+  input.extract 0 offset ++ bytesOfVector (U256.toBeBytes (BitVec.ofNat 256 value)) ++
+    input.extract (offset + 32) input.size
 
 /-- Mutate calldata the way a hostile caller would: truncate, dirty or inflate a word, append
     bytes, or corrupt the selector. -/

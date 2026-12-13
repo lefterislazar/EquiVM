@@ -1,5 +1,7 @@
 import Stele.Interp.Sound
 
+open EthLib.Base EthLib.Execution.Evm
+
 variable {fork : Fork}
 
 /-! Permission regressions for the relational semantics. A forbidden operation has only the
@@ -8,10 +10,11 @@ the operation is reached. Local assignments and zero-value calls do not require 
 
 namespace Stele.PermissionTests
 
-variable {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State} {result : ExecResult}
+variable {cfg : Config} {stele stele' : Frame} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+  {evm evm' : Evm fork Meter} {result : ExecResult fork Meter}
 
 theorem storageAssign_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (he : evalExpr? cfg stele evm expr = .ok value)
     (hs : assignStorageRef? cfg stele evm .storage ref value = .ok (stele', evm'))
     (h : ExecStmt fork cfg stele evm (.assign .storage ref expr) result) :
@@ -19,7 +22,7 @@ theorem storageAssign_static_only
   cases h <;> simp_all
 
 theorem transientAssign_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (he : evalExpr? cfg stele evm expr = .ok value)
     (hs : assignStorageRef? cfg stele evm .transient ref value = .ok (stele', evm'))
     (h : ExecStmt fork cfg stele evm (.assign .transient ref expr) result) :
@@ -27,7 +30,7 @@ theorem transientAssign_static_only
   cases h <;> simp_all
 
 theorem pushVal_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (he : evalExpr? cfg stele evm expr = .ok value)
     (hs : pushArray? cfg stele evm ref (some value) = .ok evm')
     (h : ExecStmt fork cfg stele evm (.push ref (some expr)) result) :
@@ -35,35 +38,35 @@ theorem pushVal_static_only
   cases h <;> simp_all
 
 theorem pushGrow_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hs : pushArray? cfg stele evm ref none = .ok evm')
     (h : ExecStmt fork cfg stele evm (.push ref none) result) :
     result = .staticViolation := by
   cases h <;> simp_all
 
 theorem pop_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hs : popArray? cfg stele evm ref = .ok evm')
     (h : ExecStmt fork cfg stele evm (.pop ref) result) :
     result = .staticViolation := by
   cases h <;> simp_all
 
 theorem delete_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hs : deleteStorage? cfg stele evm ref = .ok evm')
     (h : ExecStmt fork cfg stele evm (.delete ref) result) :
     result = .staticViolation := by
   cases h <;> simp_all
 
 theorem emit_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (he : evalExprs? cfg stele evm args = .ok values)
     (h : ExecStmt fork cfg stele evm (.emit name args) result) :
     result = .staticViolation := by
   cases h <;> simp_all
 
 theorem externalCall_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (ha : evalExprs? cfg stele evm args = .ok values)
@@ -73,7 +76,7 @@ theorem externalCall_static_only
   cases h <;> simp_all
 
 theorem lowLevelCall_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (hd : evalExpr? cfg stele evm data = .ok (.bytes calldata))
@@ -83,7 +86,7 @@ theorem lowLevelCall_static_only
   cases h <;> simp_all
 
 theorem checkedCall_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (ha : evalExprs? cfg stele evm args = .ok values)
@@ -94,7 +97,7 @@ theorem checkedCall_static_only
   cases h <;> simp_all
 
 theorem new_static_only
-    (hp : evm.executionEnv.perm = false)
+    (hp : evm.message.isStatic = true)
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (ha : evalExprs? cfg stele evm args = .ok values)
     (h : ExecStmt fork cfg stele evm (.new name eth args retVar salt) result) :
@@ -113,7 +116,7 @@ example (he : evalExpr? cfg stele evm expr = .revert) :
 example (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int 0))
     (hd : evalExpr? cfg stele evm data = .ok (.bytes calldata))
-    (hc : callViaEVM fork evm (EVM.address target) 0 calldata (true, evm', out) perm) :
+    (hc : callViaEVM fork evm target 0 calldata (true, evm', out) perm) :
     ExecStmt fork cfg stele evm (.lowLevelCall receiver eth data okVar dataVar perm)
       (.ok { stele with locals :=
         (stele.locals.insert okVar (.bool true)).insert dataVar (.bytes out) } evm') :=
@@ -122,19 +125,19 @@ example (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
 example (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int 0))
     (hd : evalExpr? cfg stele evm data = .ok (.bytes calldata))
-    (hc : callViaEVM fork evm (EVM.address target) 0 calldata (false, evm', out) perm) :
+    (hc : callViaEVM fork evm target 0 calldata (false, evm', out) perm) :
     ExecStmt fork cfg stele evm (.lowLevelCall receiver eth data okVar dataVar perm)
       (.ok { stele with locals :=
         (stele.locals.insert okVar (.bool false)).insert dataVar (.bytes out) } evm') :=
   .lowLevelCallFailure (Or.inl rfl) hr hv hd hc
 
-example (hp : evm.executionEnv.perm = true)
+example (hp : evm.message.isStatic = false)
     (he : evalExpr? cfg stele evm expr = .ok value)
     (hs : assignStorageRef? cfg stele evm .storage ref value = .ok (stele', evm')) :
     ExecStmt fork cfg stele evm (.assign .storage ref expr) (.ok stele' evm') :=
   .assign (Or.inr hp) he hs
 
-example (hp : evm.executionEnv.perm = false)
+example (hp : evm.message.isStatic = true)
     (he : evalExpr? cfg stele evm expr = .ok value)
     (hs : assignStorageRef? cfg stele evm .storage ref value = .ok (stele', evm')) :
     ExecBlock fork cfg stele evm (.assign .storage ref expr :: rest) .staticViolation :=

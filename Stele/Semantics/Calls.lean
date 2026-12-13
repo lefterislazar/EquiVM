@@ -81,6 +81,17 @@ def callMessageOf (evm : Evm fork Meter) (kind : CallKind) (target : Address) (v
     disablePrecompiles := callee.delegated
     isCallCode := kind == .callcode }
 
+/-- The frame after the accesses that EthLib's call step makes before it decides whether the
+message runs, which stay on both paths: the target joins the accessed addresses and the reads of
+EIP-7928, then from Pectra the delegate that its code names does, and `callerFrame` records the
+read of the current account. -/
+def callAccesses (evm : Evm fork Meter) (target : Address) : Evm fork Meter :=
+  let evm := recordAccountRead (accessAddress evm target).2 target
+  let evm := match (if fork ≥ .pectra then delegatedAddress (codeAt evm target) else none) with
+    | some delegate => recordAccountRead (accessAddress evm delegate).2 delegate
+    | none => evm
+  recordAccountRead evm evm.message.currentTarget
+
 /-- Whether a call of kind `kind` with the value `value` runs its message: the frame can pay the
 value, and the depth limit is not reached (EthLib's `finishCall` and `genericCall`). -/
 def callRuns (evm : Evm fork Meter) (kind : CallKind) (value : U256) : Prop :=
@@ -92,25 +103,26 @@ instance (evm : Evm fork Meter) (kind : CallKind) (value : U256) :
   unfold callRuns; infer_instance
 
 /-- A message call of kind `kind` from `evm` to `target`, with verbatim `calldata`: the result is
-whether the callee succeeded, the frame after, and the output of the callee.
+whether the callee succeeded, the frame after, and the output of the callee.  Both rules start
+from the frame after the call's accesses (`callAccesses`), as EthLib's call step does.
 
-* `callMade`: the call runs its message, with some gas, reservoir and starting substate, and the
-  caller takes the state and the substate that the callee leaves.
-* `callNotMade`: the frame cannot pay the value, or the depth limit is reached; the call only
-  warms the target, as EthLib's call does before it checks. -/
+* `callMade`: the call runs its message, with some gas and reservoir, from that frame's state and
+  a child of its substate (EthLib's `runChild`); the caller takes the child back with EthLib's
+  `incorporateChild`.
+* `callNotMade`: the frame cannot pay the value, or the depth limit is reached; the call keeps
+  only its accesses. -/
 inductive messageCall (fork : Fork) (kind : CallKind) (evm : Evm fork Meter) (target : Address)
     (value : U256) (calldata : ByteArray) : (Bool × Evm fork Meter × ByteArray) → Prop where
-  | callMade (gas reservoir : Nat) (substate : Substate) (child : Evm fork Meter) :
+  | callMade (gas reservoir : Nat) (child : Evm fork Meter) :
       callRuns evm kind value
       → Subtype.val <$> processMessage fork (callMessageOf evm kind target value calldata gas reservoir)
-          evm.state substate = .ok child
+          (callAccesses evm target).state (callAccesses evm target).substate.child = .ok child
       → messageCall fork kind evm target value calldata
-          (child.error.isNone, { evm with state := child.state, substate := child.substate },
-            child.output)
+          (child.error.isNone, incorporateChild fork (callAccesses evm target) child, child.output)
   | callNotMade :
       ¬ callRuns evm kind value
       → messageCall fork kind evm target value calldata
-          (false, (accessAddress evm target).2, ByteArray.empty)
+          (false, callAccesses evm target, ByteArray.empty)
 
 /-- A raw message call to `target` with the value `value` and verbatim `calldata`.  The last
 parameter is the opcode's own permission bit: `CALL` uses the default `true`, `STATICCALL` uses
@@ -164,33 +176,51 @@ def createMessageOf (evm : Evm fork Meter) (address : Address) (value : U256)
     isStatic := false
     disablePrecompiles := false }
 
+/-- The frame of a creation from `evm` once the account of the creator is read (EIP-7928), as
+EthLib's `launchCreate` starts. -/
+def createReader (evm : Evm fork Meter) : Evm fork Meter :=
+  recordAccountRead evm evm.message.currentTarget
+
+/-- The frame of a creation of `address` from `evm` once the checks pass: the new address joins
+the accessed addresses and the reads. -/
+def createAccessed (evm : Evm fork Meter) (address : Address) : Evm fork Meter :=
+  recordAccountRead (accessAddress (createReader evm) address).2 address
+
+/-- That frame once the nonce of the creator has grown to `state`. -/
+def createFrame (evm : Evm fork Meter) (address : Address) (state : TransactionState) :
+    Evm fork Meter :=
+  { createAccessed evm address with state }
+
 /-- Contract creation (`new`), as EthLib's `CREATE` (`salt = none`) and `CREATE2` run it.  The
 result is the new address, the frame after, and whether the creation succeeded.
 
-* `created`: the init code runs as a message at the new address, after the nonce of the creator
-  grows, with some gas, reservoir and starting substate.
-* `collision`: the new address has code or a nonce (EIP-684); only the nonce grows.
-* `notCreated`: the creator cannot pay, its nonce is at its cap, or the depth limit is reached.
+* `created`: the init code runs as a message at the new address, with some gas and reservoir,
+  from the frame after the accesses and the nonce of the creator grows (`createFrame`) and a child
+  of its substate; the creator takes the child back with EthLib's `incorporateChild`.
+* `collision`: the new address has code or a nonce (EIP-684); only the accesses and the nonce
+  stay.
+* `notCreated`: the creator cannot pay, its nonce is at its cap, or the depth limit is reached;
+  only the read of the creator stays.
 
 Init code longer than the limit of EIP-3860 halts the creating frame instead; no rule here
 covers it. -/
 inductive newViaEVM (fork : Fork) (cfg : Config) (evm : Evm fork Meter)
     (name : Ident) (value : Int) (args : List Value) (salt : Option ByteArray) :
     (Address × Evm fork Meter × Bool) → Prop where
-  | created (gas reservoir : Nat) (substate : Substate) (child : Evm fork Meter) :
+  | created (gas reservoir : Nat) (child : Evm fork Meter) :
       cfg.creationCode name args = .some initCode
       → ¬ (fork ≥ .shapella ∧ maxInitCodeSize fork < initCode.size)
       → createRuns evm (U256.fromSigned value)
       → creationAddress evm.message.currentTarget
           (evm.state.getAccount evm.message.currentTarget).nonce
           (salt.map fun s => BitVec.ofNat 256 (ByteOrder.ofBE s.toList)) initCode = .ok addr
-      → evm.state.accountDeployable addr = true
-      → evm.state.incrementNonce fork evm.message.currentTarget = .ok bumped
+      → (createAccessed evm addr).state.accountDeployable addr = true
+      → (createAccessed evm addr).state.incrementNonce fork evm.message.currentTarget = .ok bumped
       → Subtype.val <$> processCreateMessage fork
-          (createMessageOf evm addr (U256.fromSigned value) initCode gas reservoir) bumped substate
-          = .ok child
+          (createMessageOf evm addr (U256.fromSigned value) initCode gas reservoir) bumped
+          (createFrame evm addr bumped).substate.child = .ok child
       → newViaEVM fork cfg evm name value args salt
-          (addr, { evm with state := child.state, substate := child.substate }, child.error.isNone)
+          (addr, incorporateChild fork (createFrame evm addr bumped) child, child.error.isNone)
   | collision :
       cfg.creationCode name args = .some initCode
       → ¬ (fork ≥ .shapella ∧ maxInitCodeSize fork < initCode.size)
@@ -198,14 +228,13 @@ inductive newViaEVM (fork : Fork) (cfg : Config) (evm : Evm fork Meter)
       → creationAddress evm.message.currentTarget
           (evm.state.getAccount evm.message.currentTarget).nonce
           (salt.map fun s => BitVec.ofNat 256 (ByteOrder.ofBE s.toList)) initCode = .ok addr
-      → evm.state.accountDeployable addr = false
-      → evm.state.incrementNonce fork evm.message.currentTarget = .ok bumped
-      → newViaEVM fork cfg evm name value args salt
-          (addr, { (accessAddress evm addr).2 with state := bumped }, false)
+      → (createAccessed evm addr).state.accountDeployable addr = false
+      → (createAccessed evm addr).state.incrementNonce fork evm.message.currentTarget = .ok bumped
+      → newViaEVM fork cfg evm name value args salt (addr, createFrame evm addr bumped, false)
   | notCreated :
       cfg.creationCode name args = .some initCode
       → ¬ (fork ≥ .shapella ∧ maxInitCodeSize fork < initCode.size)
       → ¬ createRuns evm (U256.fromSigned value)
-      → newViaEVM fork cfg evm name value args salt (ByteOrder.toBE 20 0, evm, false)
+      → newViaEVM fork cfg evm name value args salt (ByteOrder.toBE 20 0, createReader evm, false)
 
 end Stele

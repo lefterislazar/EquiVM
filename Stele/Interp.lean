@@ -53,11 +53,10 @@ structure CreateRequest where
   salt : Option ByteArray
 
 /-- The witness of a message that the relation quantifies: the gas and the reservoir that the
-    message starts with, and its starting substate. -/
+    message starts with. -/
 structure MessageWitness where
   gas : Nat
   reservoir : Nat
-  substate : Substate
 
 /-- Witnesses for the relation's existentials.  `Ω` is the oracle's own state, for instance a
     cursor into a recorded EVM trace.  `call`/`create` are consulted only when the relational
@@ -72,12 +71,11 @@ structure Oracle (fork : Fork) (Meter : Type) (Ω : Type) where
   /-- the word bound by `letGas` (`ExecStmt.letGas w`) -/
   gasLeft : Ω → Evm fork Meter → U256 × Ω
 
-/-- The stateless oracle: every message starts with `gas`, no reservoir, and a child of the
-    caller's substate, as a call instruction passes it; `gasleft()` is the gas left of the
-    caller's meter.  Adequate for callees that do not inspect their gas. -/
+/-- The stateless oracle: every message starts with `gas` and no reservoir; `gasleft()` is the
+    gas left of the caller's meter.  Adequate for callees that do not inspect their gas. -/
 def fixedOracle (gas : Nat := 10000000) : Oracle fork Meter Unit where
-  call := fun _ _ evm => .ok (⟨gas, 0, evm.substate.child⟩, ())
-  create := fun _ _ evm => .ok (⟨gas, 0, evm.substate.child⟩, ())
+  call := fun _ _ _ => .ok (⟨gas, 0⟩, ())
+  create := fun _ _ _ => .ok (⟨gas, 0⟩, ())
   gasLeft := fun _ evm => (BitVec.ofNat 256 (GasMeter.gasLeft evm.gas), ())
 
 /-! ## Outcomes -/
@@ -126,15 +124,16 @@ def messageCallRun (o : Oracle fork Meter Ω) (ω : Ω) (kind : CallKind) (evm :
     match o.call ω req evm with
     | .ok (w, ω') =>
         match Subtype.val <$> processMessage (Meter := Meter) fork
-            (callMessageOf evm kind target value calldata w.gas w.reservoir) evm.state w.substate with
+            (callMessageOf evm kind target value calldata w.gas w.reservoir)
+            (callAccesses evm target).state (callAccesses evm target).substate.child with
         | .ok child =>
-            .ok ((child.error.isNone, { evm with state := child.state, substate := child.substate },
+            .ok ((child.error.isNone, incorporateChild fork (callAccesses evm target) child,
               child.output), ω')
         | .error e => .error s!"the message aborts: {repr e}"
     | .error e => .error e
   else
     -- messageCall.callNotMade
-    .ok ((false, (accessAddress evm target).2, ByteArray.empty), o.callNotMade ω req)
+    .ok ((false, callAccesses evm target, ByteArray.empty), o.callNotMade ω req)
 
 /-- `callViaEVM evm target value calldata result perm`. -/
 def callViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (evm : Evm fork Meter) (target : Address)
@@ -172,27 +171,30 @@ def newViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (evm : Evm 
     else if decide (createRuns evm word) then
       let current := evm.message.currentTarget
       match creationAddress current (evm.state.getAccount current).nonce
-          (salt.map fun (s : ByteArray) => BitVec.ofNat 256 (ByteOrder.ofBE s.toList)) initCode,
-        evm.state.incrementNonce fork current with
-      | .ok addr, .ok bumped =>
-          if evm.state.accountDeployable addr then
+          (salt.map fun (s : ByteArray) => BitVec.ofNat 256 (ByteOrder.ofBE s.toList)) initCode with
+      | .ok addr =>
+        match (createAccessed evm addr).state.incrementNonce fork current with
+        | .ok bumped =>
+          if (createAccessed evm addr).state.accountDeployable addr then
             -- newViaEVM.created
             match o.create ω req evm with
             | .ok (w, ω') =>
                 match Subtype.val <$> processCreateMessage (Meter := Meter) fork
-                    (createMessageOf evm addr word initCode w.gas w.reservoir) bumped w.substate with
+                    (createMessageOf evm addr word initCode w.gas w.reservoir) bumped
+                    (createFrame evm addr bumped).substate.child with
                 | .ok child =>
-                    .ok ((addr, { evm with state := child.state, substate := child.substate },
+                    .ok ((addr, incorporateChild fork (createFrame evm addr bumped) child,
                       child.error.isNone), ω')
                 | .error e => .error s!"the creation aborts: {repr e}"
             | .error e => .error e
           else
             -- newViaEVM.collision
-            .ok ((addr, { (accessAddress evm addr).2 with state := bumped }, false), ω)
-      | _, _ => .error "the creation aborts before its message"
+            .ok ((addr, createFrame evm addr bumped, false), o.createNotMade ω req)
+        | .error _ => .error "the nonce of the creator cannot grow (no rule)"
+      | .error _ => .error "the creation address cannot be computed (no rule)"
     else
       -- newViaEVM.notCreated
-      .ok ((ByteOrder.toBE 20 0, evm, false), o.createNotMade ω req)
+      .ok ((ByteOrder.toBE 20 0, createReader evm, false), o.createNotMade ω req)
 
 /-! ## Statements -/
 

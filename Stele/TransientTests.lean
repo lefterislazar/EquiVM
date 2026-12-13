@@ -1,12 +1,13 @@
 import Stele.MetaSolidityLayout
 import Stele.Notation
 import Stele.Semantics
+import EVM.Testing
 
 /-! Regression checks for transient layouts, operations, name resolution, and static mode. -/
 
 namespace Stele.TransientTests
 
-open ABI
+open ABI EthLib.Base EthLib.Execution.Evm
 
 private def wordTy : StorageType := .elem (.int (.uint ⟨256, by decide⟩))
 private def halfTy : StorageType := .elem (.int (.uint ⟨128, by decide⟩))
@@ -40,30 +41,34 @@ private def position (layout : StorageLayout) (name : Ident) : Option (Nat × Na
 #guard position cfg.transientBackend.locate? "flag" = some (1, 0, 32)
 #guard position cfg.storageBackend.locate? "persistent" = some (0, 0, 32)
 
-private def owner : Address := .ofNat 256
-private def other : Address := .ofNat 512
-private def evm : EVM.State :=
-  { (default : EVM.State) with
-    executionEnv := { (default : Ethereum.ExecutionEnv) with codeOwner := owner, perm := true }
-    accountMap := ((∅ : Ethereum.AccountMap).insert owner
-      { (default : Ethereum.Account) with storage := (∅ : Ethereum.Storage).insert ⟨0⟩ ⟨777⟩ })
-      |>.insert other { (default : Ethereum.Account) with
-        tstorage := (∅ : Ethereum.Storage).insert ⟨0⟩ ⟨888⟩ } }
+private def owner : Address := ByteOrder.toBE 20 256
+private def other : Address := ByteOrder.toBE 20 512
+private def evm : Evm .dencun Nat :=
+  let state := EVM.Testing.state [(owner, 0, .empty), (other, 0, .empty)] [(owner, [(0, 777)])]
+  EVM.Testing.frame (EVM.Testing.message .dencun owner owner)
+    { state with transientStorage :=
+        Std.ExtTreeMap.ofList [(other, Std.ExtTreeMap.ofList [(U256.toBeBytes 0, (888 : U256))])] }
+
+private def storageLoad (state : Evm .dencun Nat) (a : Address) (slot : U256) : U256 :=
+  state.state.getStorage a (U256.toBeBytes slot)
+
+private def transientLoad (state : Evm .dencun Nat) (a : Address) (slot : U256) : U256 :=
+  state.state.getTransientStorage a (U256.toBeBytes slot)
 
 private def frame : Frame := { contract := contract, locals := ∅ }
 
-private def read (state : EVM.State) (name : Ident) : EvalResult Value :=
+private def read (state : Evm .dencun Nat) (name : Ident) : EvalResult Value :=
   evalExpr? cfg frame state (.transient { base := name })
 
-private def assign (state : EVM.State) (name : Ident) (value : Value) : EvalResult EVM.State := do
+private def assign (state : Evm .dencun Nat) (name : Ident) (value : Value) : EvalResult (Evm .dencun Nat) := do
   let (_, state') ← assignStorageRef? cfg frame state .transient { base := name } value
   pure state'
 
-private def readAfter (result : EvalResult EVM.State) (name : Ident) : EvalResult Value := do
+private def readAfter (result : EvalResult (Evm .dencun Nat)) (name : Ident) : EvalResult Value := do
   let state ← result
   read state name
 
-private def packedWrite : EvalResult EVM.State := do
+private def packedWrite : EvalResult (Evm .dencun Nat) := do
   let state ← assign evm "a" (.int 42)
   assign state "b" (.int 99)
 
@@ -72,23 +77,23 @@ private def packedWrite : EvalResult EVM.State := do
 #guard readAfter packedWrite "b" = .ok (.int 99)
 #guard (do
   let state ← packedWrite
-  pure (EVM.transientLoad state owner ⟨0⟩).toNat) = .ok (42 + 99 * 2 ^ 128)
+  pure (transientLoad state owner 0).toNat) = .ok (42 + 99 * 2 ^ 128)
 #guard (do
   let state ← packedWrite
-  pure ((EVM.storageLoad state owner ⟨0⟩).toNat,
-    (EVM.transientLoad state other ⟨0⟩).toNat)) = .ok (777, 888)
+  pure ((storageLoad state owner 0).toNat,
+    (transientLoad state other 0).toNat)) = .ok (777, 888)
 #guard readAfter (do let state ← packedWrite; assign state "a" (.int 0)) "b" = .ok (.int 99)
 #guard readAfter (do let state ← packedWrite; assign state "a" (.int 0)) "a" = .ok (.int 0)
 #guard readAfter (assign evm "a" (.int (2 ^ 128 + 3))) "a" = .ok (.int 3)
 
-private def flagWrite : EvalResult EVM.State := assign evm "flag" (.int 123)
+private def flagWrite : EvalResult (Evm .dencun Nat) := assign evm "flag" (.int 123)
 #guard readAfter flagWrite "flag" = .ok (.int 123)
 #guard readAfter (do
   let state ← flagWrite
   deleteStorage? cfg frame state { base := "flag" }) "flag" = .ok (.int 0)
 
 -- Aggregate support uses the direct transient backend, including bounds and empty-pop reverts.
-private def arrayWrite : EvalResult EVM.State := do
+private def arrayWrite : EvalResult (Evm .dencun Nat) := do
   let state ← pushArray? cfg frame evm { base := "values" } (some (.int 11))
   pushArray? cfg frame state { base := "values" } (some (.int 22))
 
@@ -125,7 +130,7 @@ private def shortBytes : ByteArray := ⟨#[0x12, 0x34]⟩
 private def dataWord : U256 :=
   match cfg.transientBackend.locate? { base := "data" } with
   | some (.anchor slot) => solidityBytesDataSlot slot 0
-  | _ => ⟨0⟩
+  | _ => 0
 #guard readAfter (assign evm "data" (.bytes longBytes)) "data" = .ok (.bytes longBytes)
 #guard (do
   let state ← assign evm "data" (.bytes longBytes)
@@ -133,15 +138,15 @@ private def dataWord : U256 :=
   .ok (.int 0xab)
 #guard (do
   let state ← assign evm "data" (.bytes longBytes)
-  pure ((EVM.storageLoad state owner dataWord).toNat,
-    (EVM.transientLoad state owner dataWord).toNat == 0)) = .ok (0, false)
+  pure ((storageLoad state owner dataWord).toNat,
+    (transientLoad state owner dataWord).toNat == 0)) = .ok (0, false)
 #guard readAfter (do
   let state ← assign evm "data" (.bytes longBytes)
   assign state "data" (.bytes shortBytes)) "data" = .ok (.bytes shortBytes)
 #guard (do
   let state ← assign evm "data" (.bytes longBytes)
   let state ← assign state "data" (.bytes shortBytes)
-  pure (EVM.transientLoad state owner dataWord).toNat) = .ok 0
+  pure (transientLoad state owner dataWord).toNat) = .ok 0
 #guard readAfter (do
   let state ← assign evm "data" (.bytes shortBytes)
   pushArray? cfg frame state { base := "data" } (some (.fixedBytes 0 [0x56]))) "data" =
@@ -162,7 +167,7 @@ private def aliasedFrame : Frame :=
 #guard usesTransientStorage aliasedFrame { base := "values" } = false
 #guard (do
   let state ← pushArray? cfg aliasedFrame evm { base := "values" } (some (.int 7))
-  cfg.storageBackend.read { base := "saved" } (.dynamicArray wordTy) state) =
+  cfg.storageBackend.read { base := "saved" } (.dynamicArray wordTy) (ownStorage state)) =
   .ok (.array [.int 7])
 #guard readAfter
   (pushArray? cfg aliasedFrame evm { base := "values" } (some (.int 7))) "values" =
@@ -218,19 +223,21 @@ private def duplicateNames : ContractDecl := solidity% contract DuplicateNames {
 
 -- A transient setter has the same static-halt rule as persistent mutation; transient reads
 -- remain available. Full bytecode refinement in both modes is proved by TransientFlag.Correct.
-private def staticState : EVM.State := { evm with executionEnv.perm := false }
+private def staticState : Evm .dencun Nat := { evm with message := { evm.message with isStatic := true } }
 #guard read staticState "flag" = .ok (.int 0)
 
 -- Exercise the EVM message-call bridge shared by Stele calls. Transient state survives successful
 -- calls within a transaction, belongs to the execution context, and rolls back with a failed call.
-private def runMessage (state : EVM.State) (recipient : Address) (code : ByteArray)
-    (perm : Bool := true) : Bool × EVM.State × ByteArray :=
-  -- Cancun, the first fork with transient storage (EIP-1153).
-  let (accounts, _, substate, ok, output) := Ethereum.EVM.Θ
-    .cancun state.accountMap state.σ₀ state.substate state.executionEnv.codeOwner
-    state.executionEnv.sender recipient (.Code code) ⟨100000⟩ ⟨0⟩ ⟨0⟩ ⟨0⟩ .empty 1
-    state.executionEnv.header state.executionEnv.blobVersionedHashes state.executionEnv.blocks perm
-  (ok, { state with accountMap := accounts, substate := substate }, output)
+private def runMessage (state : Evm .dencun Nat) (recipient : Address) (code : ByteArray)
+    (perm : Bool := true) : Bool × Evm .dencun Nat × ByteArray :=
+  -- Cancun (Dencun), the first fork with transient storage (EIP-1153).
+  let message := EVM.Testing.message .dencun state.message.currentTarget recipient code
+    (isStatic := !perm) (gas := 100000) (depth := 1)
+  match Subtype.val <$> processMessage (Meter := Nat) .dencun message state.state state.substate with
+  | .ok child =>
+      (child.error.isNone, { state with state := child.state, substate := child.substate },
+        child.output)
+  | .error _ => (false, state, .empty)
 
 private def setCode : ByteArray := ⟨#[0x60, 0x4d, 0x5f, 0x5d, 0x00]⟩
 private def getCode : ByteArray := ⟨#[0x5f, 0x5c, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]⟩
@@ -238,16 +245,16 @@ private def revertCode : ByteArray := ⟨#[0x60, 0x63, 0x5f, 0x5d, 0x5f, 0x5f, 0
 private def firstCall := runMessage evm owner setCode
 
 #guard firstCall.1
-#guard (EVM.transientLoad firstCall.2.1 owner ⟨0⟩).toNat = 77
-#guard (EVM.storageLoad firstCall.2.1 owner ⟨0⟩).toNat = 777
-#guard (runMessage firstCall.2.1 owner getCode).2.2 = U256.toByteArray ⟨77⟩
+#guard (transientLoad firstCall.2.1 owner 0).toNat = 77
+#guard (storageLoad firstCall.2.1 owner 0).toNat = 777
+#guard (runMessage firstCall.2.1 owner getCode).2.2 = bytesOfVector (U256.toBeBytes 77)
 #guard (runMessage firstCall.2.1 owner getCode false).1
 #guard !(runMessage firstCall.2.1 owner setCode false).1
-#guard (EVM.transientLoad (runMessage firstCall.2.1 owner setCode false).2.1 owner ⟨0⟩).toNat
+#guard (transientLoad (runMessage firstCall.2.1 owner setCode false).2.1 owner 0).toNat
   = 77
 #guard !(runMessage firstCall.2.1 owner revertCode).1
-#guard (EVM.transientLoad (runMessage firstCall.2.1 owner revertCode).2.1 owner ⟨0⟩).toNat = 77
-#guard (EVM.transientLoad (runMessage firstCall.2.1 other setCode).2.1 owner ⟨0⟩).toNat = 77
-#guard (EVM.transientLoad (runMessage firstCall.2.1 other setCode).2.1 other ⟨0⟩).toNat = 77
+#guard (transientLoad (runMessage firstCall.2.1 owner revertCode).2.1 owner 0).toNat = 77
+#guard (transientLoad (runMessage firstCall.2.1 other setCode).2.1 owner 0).toNat = 77
+#guard (transientLoad (runMessage firstCall.2.1 other setCode).2.1 other 0).toNat = 77
 
 end Stele.TransientTests

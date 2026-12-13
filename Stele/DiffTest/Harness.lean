@@ -1,12 +1,13 @@
 import Stele.DiffTest.Trace
 import Stele.DiffTest.Compare
 import Stele.DiffTest.Gen
+import EVM.Testing
 
 /-!
 # Differential test harness
 
 A `Target` is a specification together with its compiled bytecode.  For each generated case the
-harness runs the bytecode with evmlean, replays its call boundaries into the executable Stele
+harness runs the bytecode with EthLib, replays its call boundaries into the executable Stele
 semantics, and decides the relation's cases (`compareRuntime`, `compareConstructor`).
 
 Case families, all derived deterministically from the seed:
@@ -18,13 +19,15 @@ Case families, all derived deterministically from the seed:
 * the constructor with random arguments.
 
 Gas is the oracle: the EVM runs with a fixed budget, out-of-gas cases are inconclusive (the
-relation's `outOfGas` case), and the interpreter's call witnesses and `gasleft()` words are the
+relation's `unconstrained` case), and the interpreter's call witnesses and `gasleft()` words are the
 ones the EVM used.
 -/
 
 namespace Stele.DiffTest
 
-open ABI Ethereum Ethereum.EVM Stele.Interp
+open ABI Stele.Interp EthLib.Base
+open EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
 
 /-- A specification and its artifact. -/
 structure Target where
@@ -32,7 +35,7 @@ structure Target where
   contract : ContractDecl
   config : Config
   /-- the fork both the bytecode and the specification's external calls run under -/
-  fork : Fork := .cancun
+  fork : Fork := .dencun
   /-- the deployed runtime code (for immutables: the template patched with `immutables`) -/
   runtime : ByteArray
   immutables : Store := ∅
@@ -47,8 +50,8 @@ structure Target where
   deployedRuntime : Bool := false
   /-- extra accounts (addresses with code) for the external-call tests -/
   callees : List (Address × ByteArray) := []
-  selfAddress : Address := EVM.address 0x1000
-  callers : List Address := [EVM.address 0x2000, EVM.address 0x3000]
+  selfAddress : Address := ByteOrder.toBE 20 0x1000
+  callers : List Address := [ByteOrder.toBE 20 0x2000, ByteOrder.toBE 20 0x3000]
   gas : Nat := 3000000
   fuel : Nat := 100000
   /-- extra interesting words for the generators -/
@@ -56,42 +59,47 @@ structure Target where
 
 /-- The target's actors and words, plus the literals its contract mentions. -/
 def Target.pools (t : Target) : Pools :=
-  { addresses := t.selfAddress :: t.callers ++ t.callees.map Prod.fst ++ [EVM.address 0], words := t.words }
+  { addresses := t.selfAddress :: t.callers ++ t.callees.map Prod.fst ++ [ByteOrder.toBE 20 0], words := t.words }
     ++ Pools.ofValues (contractLiterals t.contract)
 
 def Target.codeOf (t : Target) : Store → ByteArray :=
   t.runtimeCodeOf.getD fun _ => t.runtime
 
 /-- The initial world: the contract at `selfAddress`, funded callers, the callee pool. -/
-def Target.world (t : Target) (code : ByteArray := t.runtime) : AccountMap :=
-  let σ : AccountMap := (∅ : AccountMap).insert t.selfAddress
-    { (default : Account) with code := code, balance := UInt256.ofNat (10 ^ 18) }
-  let σ := t.callers.foldl (fun σ a => σ.insert a { (default : Account) with balance := UInt256.ofNat (10 ^ 20) }) σ
-  t.callees.foldl (fun σ (a, c) => σ.insert a { (default : Account) with code := c, balance := UInt256.ofNat (10 ^ 18) }) σ
+def Target.world (t : Target) (code : ByteArray := t.runtime) : TransactionState :=
+  EVM.Testing.state <|
+    (t.selfAddress, 10 ^ 18, code) :: t.callers.map (fun a => (a, 10 ^ 20, ByteArray.empty)) ++
+      t.callees.map fun (a, c) => (a, 10 ^ 18, c)
 
-/-- The environment of a message to the contract. -/
-def Target.env (t : Target) (code : ByteArray) (caller : Address) (value : Nat) (calldata : ByteArray)
-    (perm : Bool) (timestamp : Nat := 0) (number : Nat := 0) : ExecutionEnv :=
-  let header := { (default : ExecutionEnv).header with timestamp := timestamp, number := number }
-  { (default : ExecutionEnv) with
-      codeOwner := t.selfAddress, source := caller, sender := caller, weiValue := UInt256.ofNat value,
-      calldata := calldata, code := code, gasPrice := 1, perm := perm, header := header }
+/-- The message to the contract that runs `code`. -/
+def Target.message (t : Target) (code : ByteArray) (caller : Address) (value : Nat)
+    (calldata : ByteArray) (static : Bool) (timestamp : Nat := 0) (number : Nat := 0) :
+    Message t.fork :=
+  { EVM.Testing.message t.fork caller t.selfAddress code calldata (BitVec.ofNat 256 value) static t.gas with
+    blockEnv := { EVM.Testing.blockEnv t.fork with
+      timestamp := BitVec.ofNat 256 timestamp, number := number }
+    txEnv := { EVM.Testing.txEnv t.fork caller with gasPrice := 1 } }
 
-/-- The value transfer of the message: the caller pays, the contract receives (as `Θ` does before
-    running the code). -/
-def transferValue (σ : AccountMap) (caller self : Address) (value : Nat) : AccountMap :=
-  if value = 0 || caller = self then σ else
-    let pay := σ.get? caller |>.getD default
-    if pay.balance.toNat < value then σ else
-      let σ := σ.insert caller { pay with balance := pay.balance - UInt256.ofNat value }
-      let recv := σ.get? self |>.getD default
-      σ.insert self { recv with balance := recv.balance + UInt256.ofNat value }
+/-- The value transfer of the message: the caller pays, the contract receives (as
+    `processMessage` does before running the code).  A transfer that fails leaves the state. -/
+def transferValue (fork : Fork) (state : TransactionState) (caller self : Address) (value : Nat) :
+    TransactionState :=
+  if value = 0 || caller = self then state else
+    (state.moveEther fork caller self (BitVec.ofNat 256 value)).toOption.getD state
 
-/-- One differential case. -/
+/-- One differential case: the state the message starts from, and the message's ingredients. -/
 structure Case where
   label : String
-  σ : AccountMap
-  I : ExecutionEnv
+  state : TransactionState
+  caller : Address
+  value : Nat
+  calldata : ByteArray
+  static : Bool
+  timestamp : Nat := 0
+  number : Nat := 0
+
+def Case.message (t : Target) (c : Case) : Message t.fork :=
+  t.message t.runtime c.caller c.value c.calldata c.static c.timestamp c.number
 
 structure Report where
   target : String
@@ -107,7 +115,7 @@ structure Summary where
   agree : Nat := 0
   /-- agreements on a successful execution (the cases that compare storage and return data) -/
   success : Nat := 0
-  evmOutOfGas : Nat := 0
+  evmUnconstrained : Nat := 0
   inapplicable : Nat := 0
   unsupported : Nat := 0
   specOutOfFuel : Nat := 0
@@ -126,7 +134,7 @@ def Summary.add (s : Summary) (rep : Report) : Summary :=
   let s := { s with cases := s.cases + 1, byTransition := bump s.byTransition rep.transition hit }
   match rep.verdict with
   | .agree _ => { s with agree := s.agree + 1, success := if hit then s.success + 1 else s.success }
-  | .evmOutOfGas => { s with evmOutOfGas := s.evmOutOfGas + 1 }
+  | .evmUnconstrained _ => { s with evmUnconstrained := s.evmUnconstrained + 1 }
   | .inapplicable _ => { s with inapplicable := s.inapplicable + 1 }
   | .unsupported _ => { s with unsupported := s.unsupported + 1 }
   | .specOutOfFuel => { s with specOutOfFuel := s.specOutOfFuel + 1 }
@@ -144,26 +152,26 @@ def Summary.coverage (s : Summary) : String :=
 
 def Summary.describe (s : Summary) : String :=
   s!"{s.cases} cases: {s.agree} agree ({s.success} successful), {s.disagree} disagree, {s.stuck} stuck, " ++
-  s!"{s.evmOutOfGas} EVM out of gas, {s.specOutOfFuel} spec out of fuel" ++
+  s!"{s.evmUnconstrained} EVM out of gas or aborted, {s.specOutOfFuel} spec out of fuel" ++
   (if s.inapplicable = 0 then "" else s!", {s.inapplicable} inapplicable") ++
   (if s.unsupported = 0 then "" else s!", {s.unsupported} unsupported (allocation cap)")
 
-/-- The outcome of one runtime case: the verdict and the EVM's final account map on success. -/
+/-- The outcome of one runtime case: the verdict and the EVM's final state on success. -/
 structure Run where
   verdict : Verdict
-  evmResult : EVMResult
-  postState : Option AccountMap
+  postState : Option TransactionState
+
+/-- The frame a message starts with, with EthLib's plain gas meter and an empty substate. -/
+def startOf (message : Message fork) (state : TransactionState) : Evm fork Nat :=
+  startFrame message state Substate.empty (GasMeter.start message.gas message.reservoir)
 
 /-- Run both sides on one case. -/
 def runCase (t : Target) (c : Case) : Run :=
-  let g : UInt256 := .ofNat t.gas
-  let A : Substate := default
-  let evm0 := initialState c.σ c.σ g A c.I
-  let tr := runTrace t.fork evm0 (t.gas + 1)
-  let evmRes := tr.xiResult
-  let (spec, ω) := steleExecRun t.fork t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract t.immutables
-    c.σ c.σ g A c.I
-  let verdict := compareRuntime evmRes spec
+  let message := c.message t
+  let tr := runTrace t.fork message c.state Substate.empty
+  let (spec, ω) := steleExecRun t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract
+    t.immutables (startOf message c.state)
+  let verdict := compareRuntime tr.result spec
   -- A successful specification run must have consumed every EVM call boundary and matched each.
   let verdict :=
     match verdict with
@@ -177,35 +185,32 @@ def runCase (t : Target) (c : Case) : Run :=
           | _ => .agree how
     | v => v
   let post := match tr.result with
-    | .ok (.success s _) => some s.accountMap
+    | .ok after => if after.error.isNone then some after.state else none
     | _ => none
-  { verdict, evmResult := evmRes, postState := post }
+  { verdict, postState := post }
 
 /-- Run the constructor on both sides; on agreement return the deployed world. -/
-def runConstructor (t : Target) (initcode : ByteArray) (args : List Value) (value : Nat) (deployer : Address) :
-    Verdict × Option AccountMap :=
+def runConstructor (t : Target) (initcode : ByteArray) (args : List Value) (value : Nat)
+    (deployer : Address) : Verdict × Option TransactionState :=
   match t.config.selfDeployment initcode args with
   | none => (.inapplicable "selfDeployment does not encode the constructor arguments", none)
   | some code =>
-    let σ := t.world ByteArray.empty
-    let I := t.env code deployer value ByteArray.empty true
-    let g : UInt256 := .ofNat t.gas
-    let A : Substate := default
-    let evm0 := initialState σ σ g A I
-    let tr := runTrace t.fork evm0 (t.gas + 1)
-    let evmRes := tr.xiResult
-    match steleCtorExecRun t.fork t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract args σ σ g A I with
+    let state := t.world ByteArray.empty
+    let message := t.message code deployer value ByteArray.empty false
+    let tr := runTrace t.fork message state Substate.empty
+    match steleCtorExecRun t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract args
+        (startOf message state) with
     | none => (.specStuck "constructor arity mismatch", none)
     | some (outcome, ω) =>
-      let verdict := compareConstructor evmRes outcome t.codeOf
-      let verdict := if ω.mismatches.isEmpty then verdict else .disagree (String.intercalate "; " ω.mismatches)
+      let verdict := compareConstructor tr.result outcome t.codeOf
+      let verdict :=
+        if ω.mismatches.isEmpty then verdict else .disagree (String.intercalate "; " ω.mismatches)
       match verdict, tr.result with
-      | .agree how, .ok (.success s o) =>
+      | .agree how, .ok after =>
           -- the deployed account carries the returned code
-          let σ' := match s.accountMap.get? t.selfAddress with
-            | some acc => s.accountMap.insert t.selfAddress { acc with code := o }
-            | none => s.accountMap.insert t.selfAddress { (default : Account) with code := o }
-          (.agree how, some σ')
+          match after.state.setCode t.fork t.selfAddress after.output with
+          | .ok deployed => (.agree how, some deployed)
+          | .error _ => (.agree how, none)
       | v, _ => (v, none)
 
 /-- `deployedRuntime`: a constructor run with generated arguments on both sides, retried with fresh
@@ -219,15 +224,16 @@ def Target.resolveRuntime (t : Target) (r : Rng) (attempts : Nat := 8) : Target 
         let (args, r') := genValues t.pools (t.contract.ctor.params.map Param.ty) r
         r := r'
         if let some code := t.config.selfDeployment initcode args then
-          let σ := t.world ByteArray.empty
-          let I := t.env code (t.callers.headD t.selfAddress) 0 ByteArray.empty true
-          let g : UInt256 := .ofNat t.gas
-          let tr := runTrace t.fork (initialState σ σ g default I) (t.gas + 1)
+          let state := t.world ByteArray.empty
+          let message := t.message code (t.callers.headD t.selfAddress) 0 ByteArray.empty false
+          let tr := runTrace t.fork message state Substate.empty
           match tr.result,
-                steleCtorExecRun t.fork t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract args σ σ g default I with
-          | .ok (.success _ o), some (.result (.returned frame _ _), _) =>
-              return ({ t with runtime := o, immutables := frame.immutables,
-                               runtimeCodeOf := t.runtimeCodeOf <|> some fun _ => o }, r)
+                steleCtorExecRun t.fuel replayOracle (Replay.ofTrace tr) t.config t.contract args
+                  (startOf message state) with
+          | .ok after, some (.result (.returned frame _ _), _) =>
+              if after.error.isNone then
+                return ({ t with runtime := after.output, immutables := frame.immutables,
+                                 runtimeCodeOf := t.runtimeCodeOf <|> some fun _ => after.output }, r)
           | _, _ => pure ()
       return (t, r)
   | _, _ => return (t, r)
@@ -243,12 +249,8 @@ def genStrayCalldata (r : Rng) : ByteArray × Rng :=
   | 2 => r.bytes 4
   | _ => let (n, r) := r.nat 4 100; r.bytes n
 
-structure GenState where
-  rng : Rng
-  σ : AccountMap
-
 /-- One generated case for the transition `tr` (or stray calldata when `tr = none`). -/
-def genCase (t : Target) (tr : Option TransitionDecl) (σ : AccountMap) (r : Rng) (label : String)
+def genCase (t : Target) (tr : Option TransitionDecl) (state : TransactionState) (r : Rng) (label : String)
     (block : Option (Nat × Nat) := none) : Case × Rng :=
   let (caller, r) := r.pick (t.callers ++ [t.selfAddress]) t.selfAddress
   -- the caller is a likely actor (owner checks, balances): weight it in the pools
@@ -268,9 +270,14 @@ def genCase (t : Target) (tr : Option TransitionDecl) (σ : AccountMap) (r : Rng
     { addresses := focus ++ focus ++ base.addresses, words := amounts ++ base.words,
       fixedBytes := actors.fixedBytes ++ base.fixedBytes, bytes := actors.bytes ++ base.bytes }
   let (randomStore, r) := r.chance 80
-  let evm0 := initialState σ σ (.ofNat t.gas) default (t.env t.runtime caller 0 .empty true)
-  let (evm, written, r) :=
-    if randomStore then randomStorage t.config t.contract storePools evm0 r else (evm0, {}, r)
+  let self := t.selfAddress
+  let (state, written, r) :=
+    if randomStore then
+      let (storage, transient, written, r) := randomStorage t.config t.contract storePools
+        (OwnStorage.ownStorage state self) (OwnStorage.ownTransient state self) r
+      (OwnStorage.setOwnTransient (OwnStorage.setOwnStorage state self storage) self transient,
+        written, r)
+    else (state, {}, r)
   let (timestamp, number, r) := match block with
     | some (ts, bn) => (ts, bn, r)
     | none => genBlock written storePools r
@@ -283,8 +290,8 @@ def genCase (t : Target) (tr : Option TransitionDecl) (σ : AccountMap) (r : Rng
   let tags := (if doMutate then " mutated" else "") ++ (if static then " static" else "") ++
     (if value != 0 then s!" value={value}" else "") ++ (if timestamp != 0 then s!" time={timestamp}" else "")
   ({ label := s!"{label} {name}{tags}",
-     σ := transferValue evm.accountMap caller t.selfAddress value,
-     I := t.env t.runtime caller value cd (!static) timestamp number }, r)
+     state := transferValue t.fork state caller t.selfAddress value,
+     caller, value, calldata := cd, static, timestamp, number }, r)
 
 def transitionName : Option TransitionDecl → String
   | some tr => transitionSigStr tr
@@ -296,7 +303,7 @@ def runTarget (t : Target) (seed : Nat) (count : Nat) (sequenceLength : Nat := 4
   let (t, r0) := t.resolveRuntime (Rng.ofSeed seed)
   let mut r := r0
   let mut summary : Summary := {}
-  let mut deployed : Option AccountMap := none
+  let mut deployed : Option TransactionState := none
   -- constructor
   match t.initcode with
   | none => pure ()
@@ -308,11 +315,11 @@ def runTarget (t : Target) (seed : Nat) (count : Nat) (sequenceLength : Nat := 4
         r := r'
         let (deployer, r') := r.pick t.callers t.selfAddress
         r := r'
-        let (verdict, σ?) := runConstructor t initcode args value deployer
+        let (verdict, deployedState) := runConstructor t initcode args value deployer
         summary := summary.add { target := t.name, transition := "constructor",
                                  label := s!"constructor #{i} value={value}", verdict,
                                  calldata := (t.config.selfDeployment initcode args).getD ByteArray.empty }
-        if deployed.isNone then deployed := σ?
+        if deployed.isNone then deployed := deployedState
   let base := deployed.getD (t.world)
   -- independent cases per transition and stray calldata
   let transitions := t.contract.transitions.map some ++ [none, none]
@@ -322,22 +329,22 @@ def runTarget (t : Target) (seed : Nat) (count : Nat) (sequenceLength : Nat := 4
       r := r'
       let run := runCase t c
       summary := summary.add { target := t.name, transition := transitionName tr, label := c.label,
-                               verdict := run.verdict, calldata := c.I.calldata }
+                               verdict := run.verdict, calldata := c.calldata }
   -- sequences from the deployed/base state
   for s in [:max 1 (count / 2)] do
-    let mut σ := base
+    let mut state := base
     let (ts, bn, r') := genBlock {} t.pools r
     r := r'
     for k in [:sequenceLength] do
       let (tr, r') := r.pick t.contract.transitions.toArray.toList default
       r := r'
-      let (c, r') := genCase t (some tr) σ r s!"seq{s}.{k}" (some (ts, bn))
+      let (c, r') := genCase t (some tr) state r s!"seq{s}.{k}" (some (ts, bn))
       r := r'
       let run := runCase t c
       summary := summary.add { target := t.name, transition := transitionName (some tr), label := c.label,
-                               verdict := run.verdict, calldata := c.I.calldata }
+                               verdict := run.verdict, calldata := c.calldata }
       match run.postState with
-      | some σ' => if run.verdict.isAgree then σ := σ'
+      | some post => if run.verdict.isAgree then state := post
       | none => pure ()
   return summary
 
@@ -352,25 +359,23 @@ def callee (out : ByteArray) (reverts := false) (writes := false) : ByteArray :=
   prelude ++ push2 out.size ++ push2 (prelude.size + 15) ++ ⟨#[0x60, 0, 0x39]⟩ ++
     push2 out.size ++ ⟨#[0x60, 0, if reverts then 0xfd else 0xf3]⟩ ++ out
 
-def wordBytes (n : Nat) : ByteArray := (UInt256.ofNat n).toByteArray
+def wordBytes (n : Nat) : ByteArray := bytesOfVector (U256.toBeBytes (BitVec.ofNat 256 n))
 
 /-- The standard callee pool: returns one word, returns nothing, reverts, returns zero, writes. -/
 def standardCallees : List (Address × ByteArray) :=
-  [ (EVM.address 0x5000, callee (wordBytes 1)),
-    (EVM.address 0x5001, callee .empty),
-    (EVM.address 0x5002, callee (wordBytes 1) (reverts := true)),
-    (EVM.address 0x5003, callee (wordBytes 0)),
-    (EVM.address 0x5004, callee (wordBytes 1) (writes := true)),
-    (EVM.address 0x5005, callee (wordBytes 1 ++ wordBytes 2)) ]
+  [ (ByteOrder.toBE 20 0x5000, callee (wordBytes 1)),
+    (ByteOrder.toBE 20 0x5001, callee .empty),
+    (ByteOrder.toBE 20 0x5002, callee (wordBytes 1) (reverts := true)),
+    (ByteOrder.toBE 20 0x5003, callee (wordBytes 0)),
+    (ByteOrder.toBE 20 0x5004, callee (wordBytes 1) (writes := true)),
+    (ByteOrder.toBE 20 0x5005, callee (wordBytes 1 ++ wordBytes 2)) ]
 
 /-! ## Reporting -/
-
-def hex (b : ByteArray) : String := Ethereum.toHex b
 
 def printFailures (s : Summary) (limit : Nat := 10) : IO Unit := do
   for rep in s.failures.take limit do
     IO.println s!"  - [{rep.target}] {rep.label}"
-    IO.println s!"      calldata: 0x{hex rep.calldata}"
+    IO.println s!"      calldata: {hex rep.calldata}"
     IO.println s!"      {rep.verdict.describe}"
   if s.failures.length > limit then
     IO.println s!"  ... {s.failures.length - limit} more"

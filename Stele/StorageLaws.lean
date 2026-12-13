@@ -27,6 +27,9 @@ here is proven yet. The intended Solidity instance is sketched at the end.
 * **Mappings cannot be cleared or read whole.** Clear laws only promise a default value for
   mapping-free parts, and leave everything reached through a mapping step unchanged. The same holds
   for a popped element: mapping contents survive `pop`/`delete` and can reappear after `push`.
+* A backend acts on the storage map of the executing account alone (`SlotMap`), so locality (a
+  backend neither reads nor writes other accounts, nor anything else of the state) holds by its
+  type and is not a law.
 * Laws are stated in **partial-correctness form** (`op = .ok evm' → …`), with separate progress laws
   where an operation must not get stuck.
 -/
@@ -135,9 +138,9 @@ def CanonicalSteps (decls : List StorageDecl) (er : EvaledStorageRef) : Prop :=
 def Ref (decls : List StorageDecl) (er : EvaledStorageRef) (ty : StorageType) : Prop :=
   storageTypeAt? decls er = some ty ∧ CanonicalSteps decls er
 
-/-- Every array/bytes index on the path is below the length of what it indexes, in state `evm`.
+/-- Every array/bytes index on the path is below the length of what it indexes, in the storage `evm`.
     Backend operations do not bounds-check (evaluation does), so some laws need this explicitly. -/
-def InBounds (decls : List StorageDecl) (B : StorageBackend) (evm : EVM.State)
+def InBounds (decls : List StorageDecl) (B : StorageBackend) (evm : SlotMap)
     (er : EvaledStorageRef) : Prop :=
   ∀ pre (i : Int) post, er.steps = pre ++ .aindex (.int i) :: post →
     match storageTypeAt? decls { er with steps := pre } with
@@ -147,21 +150,6 @@ def InBounds (decls : List StorageDecl) (B : StorageBackend) (evm : EVM.State)
 
 /-- The element type of a byte of `bytes`/`string`, as given by `storageTypeStep?`. -/
 abbrev byteType : StorageType := .elem (.int (.uint ⟨8, by decide⟩))
-
-/-! ## State relations -/
-
-/-- Same executing contract, and its storage agrees everywhere. -/
-def SameOwnStorage (evm evm' : EVM.State) : Prop :=
-  evm.executionEnv.codeOwner = evm'.executionEnv.codeOwner ∧
-  ∀ slot, EVM.storageLoad evm evm.executionEnv.codeOwner slot =
-    EVM.storageLoad evm' evm'.executionEnv.codeOwner slot
-
-/-- `evm'` differs from `evm` at most in the storage of the executing contract. -/
-def OnlyOwnStorageChanged (evm evm' : EVM.State) : Prop :=
-  { evm with accountMap := evm'.accountMap } = evm' ∧
-  (∀ a, a ≠ evm.executionEnv.codeOwner → evm'.accountMap.get? a = evm.accountMap.get? a) ∧
-  ((evm'.accountMap.get? evm.executionEnv.codeOwner).map fun acc => { acc with storage := default }) =
-    ((evm.accountMap.get? evm.executionEnv.codeOwner).map fun acc => { acc with storage := default })
 
 /-! ## Mutations and separation -/
 
@@ -173,7 +161,7 @@ inductive Mutation where
   | pop
 
 def Mutation.run (B : StorageBackend) :
-    Mutation → EvaledStorageRef → StorageType → EVM.State → EvalResult EVM.State
+    Mutation → EvaledStorageRef → StorageType → SlotMap → EvalResult SlotMap
   | .write value, er, ty, evm => B.write er ty value evm
   | .clear, er, ty, evm => B.clear er ty evm
   | .push value, er, ty, evm => B.push er ty value evm
@@ -183,37 +171,26 @@ def Mutation.run (B : StorageBackend) :
     `r₂`. It sees both states because footprints of dynamic values depend on lengths, and a mutation
     may change them (a write of a longer array touches more elements than were there before). -/
 abbrev Separation :=
-  (evm evm' : EVM.State) → EvaledStorageRef → StorageType → EvaledStorageRef → StorageType → Prop
+  (evm evm' : SlotMap) → EvaledStorageRef → StorageType → EvaledStorageRef → StorageType → Prop
 
 /-! ## Read decomposition helpers -/
 
 /-- Read every field of a struct stored at `er`. -/
-def readFields (B : StorageBackend) (er : EvaledStorageRef) (evm : EVM.State)
+def readFields (B : StorageBackend) (er : EvaledStorageRef) (evm : SlotMap)
     (fields : List (Ident × StorageType)) : EvalResult (List (Ident × Value)) :=
   fields.mapM fun field => do
     let value <- B.read (er.child (.field field.1)) field.2 evm
     pure (field.1, value)
 
 /-- Read the first `n` elements of an array stored at `er`. -/
-def readElems (B : StorageBackend) (er : EvaledStorageRef) (evm : EVM.State)
+def readElems (B : StorageBackend) (er : EvaledStorageRef) (evm : SlotMap)
     (elem : StorageType) (n : Nat) : EvalResult (List Value) :=
-  (List.range n).mapM fun i => B.read (er.child (.aindex (.int i))) elem evm
+  (List.range n).mapM fun (i : Nat) => B.read (er.child (.aindex (.int (i : Int)))) elem evm
 
 /-! ## The laws -/
 
 structure LawfulStorageBackend (decls : List StorageDecl) (B : StorageBackend)
     (Sep : Separation) : Prop where
-
-  -- ### Locality: storage operations only see and touch the contract's own storage
-
-  read_congr : ∀ {er ty evm evm'},
-    SameOwnStorage evm evm' → B.read er ty evm = B.read er ty evm'
-
-  length_congr : ∀ {er ty evm evm'},
-    SameOwnStorage evm evm' → B.length er ty evm = B.length er ty evm'
-
-  mutation_local : ∀ {m : Mutation} {er ty evm evm'},
-    m.run B er ty evm = .ok evm' → OnlyOwnStorageChanged evm evm'
 
   -- ### Frame: a mutation leaves disjoint, separated references unchanged
 
@@ -385,7 +362,7 @@ structure LawfulStorageBackend (decls : List StorageDecl) (B : StorageBackend)
     header slot and data words of a bytes/string, and for a dynamic array its length slot plus the
     footprints of the elements below its current length. -/
 def solidityFootprint (layout : StorageLayout) (er : EvaledStorageRef) (ty : StorageType)
-    (evm : EVM.State) : Set (U256 × Fin 256)
+    (evm : SlotMap) : Set (U256 × Fin 256)
 
 def soliditySep (layout : StorageLayout) : Separation :=
   fun evm evm' r₁ t₁ r₂ t₂ =>

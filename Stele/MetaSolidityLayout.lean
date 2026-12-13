@@ -1,7 +1,6 @@
 import Lean
 import Stele.SolidityLayout
 import Stele.SolidityStorage
-import Stele.SolidityStorage
 
 /-!
 # Compile-time Solidity storage generation
@@ -143,7 +142,7 @@ private def slotPlusNat (slot : Term) (amount : Nat) : TermElabM Term :=
   if amount = 0 then
     pure slot
   else
-    `(term| $slot + (⟨$(natTerm amount)⟩ : U256))
+    `(term| $slot + BitVec.ofNat 256 $(natTerm amount))
 
 private def storageLocBody (loc : GeneratedLoc) (size : Nat) (elem : ElemType) :
     TermElabM Term := do
@@ -194,8 +193,7 @@ private partial def generateCases (structs : List StructDecl)
       let index := mkIdent indexName
       let mappedSlot := mkIdent slotName
       let slotValue <- `(term|
-        Ethereum.uInt256OfByteArray
-          (EthLib.Cryptography.Hash.Exports.keccak256 ((keyValueToWord $index).toByteArray ++ ($(loc.slot)).toByteArray)))
+        EthLib.Execution.Evm.keccak (wordBytes (keyValueToWord $index) ++ wordBytes $(loc.slot)))
       let zero <- finTerm 32 0
       let cases <- generateCases structs value
         { slot := mappedSlot, offset := zero } (path ++ [.mindex indexName])
@@ -255,7 +253,7 @@ private partial def generateCases (structs : List StructDecl)
       let elementSlot := mkIdent elementSlotName
       let indexNatValue <- `(term| (keyValueToWord $index).toNat)
       let dataBaseValue <- `(term|
-        Ethereum.uInt256OfByteArray (EthLib.Cryptography.Hash.Exports.keccak256 ($(loc.slot)).toByteArray))
+        EthLib.Execution.Evm.keccak (wordBytes $(loc.slot)))
       let (slotValue, offset) <-
         if elemSize <= 32 then
           let elemsPerWord := 32 / elemSize
@@ -323,7 +321,7 @@ private def generatedRawLayout (structs : List StructDecl)
   let ref := mkIdent refName
   let mut alts : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for allocation in allocations do
-    let slot <- `(term| (⟨$(natTerm allocation.slot)⟩ : U256))
+    let slot <- `(term| BitVec.ofNat 256 $(natTerm allocation.slot))
     let offset <- finTerm 32 allocation.offset
     let generated <- generateCases structs allocation.ty { slot := slot, offset := offset } []
     for generatedCase in generated do

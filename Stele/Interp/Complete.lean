@@ -23,8 +23,8 @@ variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 /-! ## The script oracle -/
 
-/-- A witness for one existential of the relation: the gas, reservoir and starting substate of a
-    call's or a creation's message, or the word of `letGas`. -/
+/-- A witness for one existential of the relation: the gas and the reservoir of a call's or a
+    creation's message, or the word of `letGas`. -/
 inductive Witness where
   | call : MessageWitness → Witness
   | create : MessageWitness → Witness
@@ -143,8 +143,8 @@ theorem messageCallRun_complete {kind : CallKind} {evm : Evm fork Meter} {target
       messageCallRun scriptOracle (ω₀ ++ ω) kind evm target value calldata =
         .ok ((z, evm', out), ω) := by
   cases h with
-  | callMade gas reservoir substate child hruns hrun =>
-    refine ⟨[.call ⟨gas, reservoir, substate⟩], fun ω => ?_⟩
+  | callMade gas reservoir child hruns hrun =>
+    refine ⟨[.call ⟨gas, reservoir⟩], fun ω => ?_⟩
     simp [messageCallRun, hruns, scriptOracle, hrun]
   | callNotMade hruns =>
     refine ⟨[], fun ω => ?_⟩
@@ -184,12 +184,12 @@ theorem newViaEVMRun_complete {cfg : Config} {evm : Evm fork Meter} {name : Iden
       newViaEVMRun scriptOracle (ω₀ ++ ω) cfg evm name value args salt =
         .ok ((addr, evm', z), ω) := by
   cases h with
-  | created gas reservoir substate child hcode hsize hruns haddr hdep hbump hrun =>
-    refine ⟨[.create ⟨gas, reservoir, substate⟩], fun ω => ?_⟩
+  | created gas reservoir child hcode hsize hruns haddr hdep hbump hrun =>
+    refine ⟨[.create ⟨gas, reservoir⟩], fun ω => ?_⟩
     simp [newViaEVMRun, hcode, hsize, hruns, haddr, hbump, hdep, scriptOracle, hrun]
   | collision hcode hsize hruns haddr hdep hbump =>
     refine ⟨[], fun ω => ?_⟩
-    simp [newViaEVMRun, hcode, hsize, hruns, haddr, hbump, hdep]
+    simp [newViaEVMRun, hcode, hsize, hruns, haddr, hbump, hdep, scriptOracle]
   | notCreated hcode hsize hruns =>
     refine ⟨[], fun ω => ?_⟩
     simp [newViaEVMRun, hcode, hsize, hruns, scriptOracle]

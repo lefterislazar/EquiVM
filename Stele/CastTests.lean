@@ -5,7 +5,7 @@ import Stele.Semantics
 
 variable {fork : Fork}
 
-open ABI
+open ABI EthLib.Base EthLib.Execution.Evm
 
 namespace Stele.CastTests
 
@@ -69,13 +69,13 @@ def unsignedNarrowExpr : Expr :=
 def signedNarrowExpr : Expr :=
   .cast (.cast (.intLit 255) int8Storage) int256Storage
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm unsignedNarrowExpr = .ok (.int 255) := by
   simp [unsignedNarrowExpr, evalExpr?, uint8Storage, uint256Storage, castValue?,
     EvalResult.bind, bind, pure, EvalResult.ofOption, normalizeInt]
   native_decide
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm signedNarrowExpr = .ok (.int (-1)) := by
   simp [signedNarrowExpr, evalExpr?, int8Storage, int256Storage, castValue?,
     EvalResult.bind, bind, pure, EvalResult.ofOption, normalizeInt]
@@ -94,7 +94,7 @@ example : surfaceContract.transitions[0]!.body =
 
 -- Widening a negative signed value before changing signedness differs from
 -- changing signedness at the narrow width before widening.
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm
       (.cast (.cast (.cast (.intLit 255) int8Storage) int256Storage) uint256Storage) =
       .ok (.int (EVM.wordModulus - 1)) := by
@@ -102,7 +102,7 @@ example (cfg : Config) (stele : Frame) (evm : EVM.State) :
     EvalResult.bind, bind, pure, EvalResult.ofOption, normalizeInt]
   native_decide
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm
       (.cast (.cast (.cast (.intLit 255) int8Storage) uint8Storage) uint256Storage) =
       .ok (.int 255) := by
@@ -110,11 +110,11 @@ example (cfg : Config) (stele : Frame) (evm : EVM.State) :
     EvalResult.bind, bind, pure, EvalResult.ofOption, normalizeInt]
   native_decide
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨8, by decide⟩) (.intLit 256)) = .revert := by
   simp [evalExpr?, pure, bind, EvalResult.bind]
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm (.cast (.boolLit true) uint8Storage) = .error .typeError := by
   simp [evalExpr?, uint8Storage, castValue?, pure, bind, EvalResult.bind, EvalResult.ofOption]
 
@@ -124,22 +124,23 @@ Only an explicit cast or range assertion handles overflow. -/
 def narrowSum : Expr :=
   .binary .add (.cast (.intLit 250) uint8Storage) (.cast (.intLit 10) uint8Storage)
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm narrowSum = .ok (.int 260) := by
   simp [narrowSum, evalExpr?, uint8Storage, castValue?, normalizeInt, EVM.twoPow,
     evalBinaryOp?, EvalResult.bind, bind, pure, EvalResult.ofOption]
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm (.cast narrowSum uint8Storage) = .ok (.int 4) := by
   simp [narrowSum, evalExpr?, uint8Storage, castValue?, normalizeInt, EVM.twoPow,
     evalBinaryOp?, EvalResult.bind, bind, pure, EvalResult.ofOption]
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨8, by decide⟩) narrowSum) = .revert := by
   simp [narrowSum, evalExpr?, uint8Storage, castValue?, normalizeInt, EVM.twoPow,
     evalBinaryOp?, EvalResult.bind, bind, pure, EvalResult.ofOption]
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    (evm : Evm fork Meter) :
     ExecStmt fork cfg stele evm
       (.letDecl "sum" (some (.elem (.int (.uint ⟨8, by decide⟩)))) narrowSum)
       (.ok { stele with locals := stele.locals.insert "sum" (.int 260) } evm) := by
@@ -161,7 +162,7 @@ example (cfg : Config) (stele : Frame) (evm : EVM.State) :
       castValue? value (.elem (.int (.sint bits)))) = some (.int (-half)))
 
 -- Cat permits the input 2^255: the outer cast is necessary at that equality.
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm
       (.unary .neg (.cast (.intLit (EVM.twoPow 255)) int256Storage)) =
       .ok (.int (EVM.twoPow 255)) := by
@@ -169,7 +170,7 @@ example (cfg : Config) (stele : Frame) (evm : EVM.State) :
     EvalResult.bind, bind, pure, EvalResult.ofOption]
   native_decide
 
-example (cfg : Config) (stele : Frame) (evm : EVM.State) :
+example (cfg : Config) (stele : Frame) {fork : Fork} {Meter : Type} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm
       (.cast (.unary .neg (.cast (.intLit (EVM.twoPow 255)) int256Storage)) int256Storage) =
       .ok (.int (-Int.ofNat (EVM.twoPow 255))) := by

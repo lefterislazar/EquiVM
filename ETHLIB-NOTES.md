@@ -94,8 +94,21 @@ quantify over the fork's own meter instead, if proofs about gas need the concret
 
 * A call runs EthLib's `processMessage` on a message built as EthLib's `callMessage` builds it
   (data given, not read from memory), with the callee's code resolved through a delegation
-  indicator from Pectra.  The gas, the reservoir and the starting substate are quantified, as on
-  `main` (gas and substate).  The caller takes the callee's state and substate.
+  indicator from Pectra.  Before it decides whether the message runs, it makes the accesses that
+  EthLib's call step makes and keeps on both paths (`callAccesses`): the target, then a delegate,
+  join the accessed addresses and the EIP-7928 reads, and the read of the current account is
+  recorded.  The message starts from that frame's state and a child of its substate, as EthLib's
+  `runChild` does, and the caller takes it back with EthLib's `incorporateChild`, so a failed
+  call keeps the caller's substate.  Only the gas and the reservoir of the message are quantified
+  (`main` quantified the gas and the whole starting substate, and took the callee's substate even
+  on failure).  The original `ForkTests` caught the missing delegate access on a call that is not
+  made.
+* A creation likewise records the read of the creator, then the access and the read of the new
+  address, bumps the nonce on that state, and runs the init code from a child of that frame's
+  substate (`createReader`, `createAccessed`, `createFrame`).
+* The frame a call or creation leaves is not EthLib's caller frame in every field: the return
+  data, the stack and the memory of the caller are not Stele's concern and are left as they were.
+  The state, the substate and the meter are EthLib's.
 * `new` follows EthLib's `launchCreate`: three outcomes, not two.  An address collision
   (EIP-684) is its own case, where the nonce of the creator still grows.  The new address comes
   from EthLib's `creationAddress`.
@@ -103,6 +116,11 @@ quantify over the fork's own meter instead, if proofs about gas need the concret
   `main` treated it as a creation that did not happen.  No `newViaEVM` rule covers it now, so a
   Stele `new` with such init code has no outcome.  **To discuss**: a Stele result for it
   (a halt of the caller, like `.staticViolation`)?
+
+* The interpreter's oracle now chooses only the gas and the reservoir of each message; the
+  interpreter runs the message with EthLib, so it is sound for every oracle (`Oracle.Sound` is
+  gone).  The differential harness traces the bytecode through EthLib's `RunObserver` and replays
+  the gas and the reservoir of each message.
 
 ## 8. Environment values
 

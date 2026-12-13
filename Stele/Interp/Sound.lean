@@ -34,7 +34,7 @@ theorem messageCallRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {kind : Ca
       · next child hrun =>
         simp only [Except.ok.injEq, Prod.mk.injEq] at h
         obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
-        exact messageCall.callMade w.gas w.reservoir w.substate child (of_decide_eq_true hg) hrun
+        exact messageCall.callMade w.gas w.reservoir child (of_decide_eq_true hg) hrun
       · cases h
     · cases h
   · next hg =>
@@ -82,24 +82,27 @@ theorem newViaEVMRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {cfg : Confi
       split at h
       · next hg =>
         split at h
-        · next a bumped haddr hbump =>
+        · next a haddr =>
           split at h
-          · next hdep =>
+          · next bumped hbump =>
             split at h
-            · next w ω'' hcreate =>
+            · next hdep =>
               split at h
-              · next child hrun =>
-                simp only [Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
-                exact newViaEVM.created w.gas w.reservoir w.substate child hcode hsize
-                  (of_decide_eq_true hg) haddr hdep hbump hrun
+              · next w ω'' hcreate =>
+                split at h
+                · next child hrun =>
+                  simp only [Except.ok.injEq, Prod.mk.injEq] at h
+                  obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+                  exact newViaEVM.created w.gas w.reservoir child hcode hsize
+                    (of_decide_eq_true hg) haddr hdep hbump hrun
+                · cases h
               · cases h
-            · cases h
-          · next hdep =>
-            simp only [Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
-            exact newViaEVM.collision hcode hsize (of_decide_eq_true hg) haddr
-              (Bool.not_eq_true _ ▸ hdep) hbump
+            · next hdep =>
+              simp only [Except.ok.injEq, Prod.mk.injEq] at h
+              obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+              exact newViaEVM.collision hcode hsize (of_decide_eq_true hg) haddr
+                (Bool.not_eq_true _ ▸ hdep) hbump
+          · cases h
         · cases h
       · next hg =>
         simp only [Except.ok.injEq, Prod.mk.injEq] at h
