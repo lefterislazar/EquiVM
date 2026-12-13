@@ -1,9 +1,80 @@
-import Ethereum.Semantics
+import EthLib.Execution.Evm.Interpreter
+import EthLib.Execution.Evm.Call.MessageCall
+
+/-!
+# The execution function `Ξ`
+
+EquiVM states the refinement of a contract over the Yellow Paper's `Ξ`, the run of the code of one
+message.  In EthLib that run is `runFrameWith`, started from `startFrame`: it is what
+`processMessageWith` runs for a call, after the value transfer and the precompile dispatch, and
+what `processCreateMessageWith` runs for a creation, between `prepareCreation` and `depositCode`.
+
+`runFrameWith` takes the runner of the messages that a step sends.  EthLib gives it inside
+`processMessageWith`, as a function with no name; `EVM.runChild` is that function, and
+`processMessage_eq_Ξ` says that `processMessage` runs `Ξ` on code that is not a precompile.
+-/
 
 namespace EVM
 
-abbrev Ξ := Ethereum.EVM.Ξ 
-abbrev X := Ethereum.EVM.X 
-abbrev Θ := Ethereum.EVM.Θ
-abbrev Λ := Ethereum.EVM.Lambda
-abbrev Υ := Ethereum.EVM.Υ
+open EthLib.Base (Fork)
+open EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
+
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+
+/-- The runner of the messages that the steps of a frame send: `Θ` for a call, `Λ` for a
+creation, each from the state of the caller and a child of its substate. -/
+def runChild (fork : Fork) (bound : Nat) : MessageRunner fork Meter bound :=
+  fun caller child _ =>
+    match child.target with
+    | some _ => processMessageWith fork (fun _ => pure ()) child caller.state caller.substate.child
+    | none =>
+      processCreateMessageWith fork (fun _ => pure ()) child caller.state caller.substate.child
+
+/-- `Ξ`: the run of the code of `message`, from the state, the substate and the meter it starts
+with, to the frame that ends it.
+
+The frame says how the code ended: `error = none` for success, `some .revert` for a revert, and
+any other error for an exceptional halt.  On a revert or a halt, its state is not yet rolled back.
+
+The run fails only with an error that aborts the whole execution (`EvmError.aborts`). -/
+def Ξ (fork : Fork) (message : Message fork) (state : TransactionState) (substate : Substate)
+    (meter : Meter) (held : GasMeter.gasHeld meter ≤ message.gas) :
+    Except EvmError (Evm fork Meter) :=
+  Subtype.val <$>
+    runFrameWith (fun _ => pure ()) (step fork) (step_decreases fork) message.gas
+      (runChild fork message.gas) (startFrame message state substate meter) held
+
+/-- `processMessage` on code that is not a precompile: the touch and the value transfer of
+`startState` and `moveEther`, the transfer log of EIP-7708, then `Ξ`, then the rollback of the state
+on a revert or a halt. -/
+theorem processMessage_eq_Ξ (fork : Fork) (message : Message fork) (state : TransactionState)
+    (substate : Substate) (meter : Meter) (held : GasMeter.gasHeld meter ≤ message.gas)
+    (code : precompileAddress fork message = none) :
+    Subtype.val <$> processMessage fork message state substate meter held =
+      (do
+        let entered := startState fork message state
+        let transfers := message.shouldTransferValue ∧ message.value ≠ 0
+        let entered ← if transfers then
+            (entered.moveEther fork message.caller message.currentTarget message.value).mapError
+              EvmError.state
+          else pure entered
+        let substate := if transfers then
+            { substate with
+              logs := pushTransferLog fork substate.logs message.caller message.currentTarget
+                message.value
+              simulatedLogs := pushSimulatedTransferLog fork substate.simulatedLogs message.caller
+                message.currentTarget message.value message.isCallCode }
+          else substate
+        rollbackOnError state <$> Ξ fork message entered substate meter held) := by
+  unfold processMessage Ξ runChild
+  rw [processMessageWith]
+  simp only [code]
+  split
+  · simp only [liftExcept]
+    cases (TransactionState.moveEther fork (startState fork message state) message.caller
+      message.currentTarget message.value).mapError EvmError.state with
+    | error e => rfl
+    | ok st => simp only [Functor.map_map]; rfl
+  · simp only [Functor.map_map]; rfl
+end EVM

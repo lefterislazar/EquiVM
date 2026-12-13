@@ -7,6 +7,9 @@ compiler-specific `DecodeMode` (`modern`, `legacySolc05`, `vyper`, `solc08Callda
 
 namespace ABI
 
+open EthLib.Base
+
+
 def solcMaxU64 : Nat := 18446744073709551615
 
 /-- The legacy solc decoders (0.5.16 / 0.7.6) cap dynamic offsets and lengths at `2^32` *inclusive*. Verified
@@ -54,8 +57,8 @@ def solcDynamicArrayElementTarget (mode : DecodeMode) (base relativeOffset : Nat
     solcRejectsDynamicArrayElementOffset DecodeMode.legacySolc05 relativeOffset =
       decide (solcMaxLen DecodeMode.legacySolc05 < relativeOffset) := rfl
 
-def bytesToWord (bytes : List UInt8) : EVM.Word :=
-  Ethereum.UInt256.ofNat <| Ethereum.fromByteArrayBigEndian <| ByteArray.mk bytes.toArray
+def bytesToWord (bytes : List UInt8) : U256 :=
+  BitVec.ofNat 256 (ByteOrder.ofBE bytes)
 
 def bytesToValues (bytes : List UInt8) : List Stele.Value :=
   bytes.map (λ b ↦ .int (Int.ofNat b.toNat))
@@ -64,13 +67,13 @@ def readBytes? (bytes : List UInt8) (offset size : Nat) : Option (List UInt8) :=
   let slice := (bytes.drop offset).take size
   if slice.length = size then some slice else none
 
-def readWord? (bytes : List UInt8) (offset : Nat) : Option EVM.Word := do
+def readWord? (bytes : List UInt8) (offset : Nat) : Option U256 := do
   let wordBytes <- readBytes? bytes offset 32
   some (bytesToWord wordBytes)
 
 def readNat? (bytes : List UInt8) (offset : Nat) : Option Nat := do
   let word <- readWord? bytes offset
-  some word.val
+  some word.toNat
 
 def rawBoolWordValue (n : Nat) : Stele.Value :=
   .tuple [.unit, .int (Int.ofNat n)]
@@ -90,7 +93,7 @@ namespace Solc0815
 index-failure representation: it is at least `2^160`, so array access rejects it as neither 0 nor 1.
 The raw word is retained and the shared evaluator is unchanged. -/
 def addressArrayWord (n : Nat) : Stele.Value :=
-  if n < EVM.addressModulus then .address (Ethereum.AccountAddress.ofNat n)
+  if n < EVM.addressModulus then .address (ByteOrder.toBE 20 n)
   else rawBoolWordValue n
 
 /-- Solidity 0.8.15 validates address-array elements on calldata access. Bounds are still checked
@@ -110,9 +113,9 @@ def zeroPadding? (bytes : List UInt8) (offset size : Nat) : Option Unit := do
   let padding <- readBytes? bytes offset size
   if padding.all (· == 0) then some () else none
 
-def decodeABIWord? (ty : ABIType) (word : EVM.Word) (mode : DecodeMode := DecodeMode.modern) :
+def decodeABIWord? (ty : ABIType) (word : U256) (mode : DecodeMode := DecodeMode.modern) :
     Option Stele.Value :=
-  let n : Nat := word.val
+  let n : Nat := word.toNat
   match ty with
   | .elem .bool =>
       match mode with
@@ -139,16 +142,16 @@ def decodeABIWord? (ty : ABIType) (word : EVM.Word) (mode : DecodeMode := Decode
       match mode with
       | DecodeMode.modern | DecodeMode.solc08Calldata _ | DecodeMode.solc0815 =>
           if n < EVM.addressModulus then
-            some (.address (Ethereum.AccountAddress.ofNat n))
+            some (.address (ByteOrder.toBE 20 n))
           else
             none
       | DecodeMode.vyper =>
           if n < EVM.addressModulus then
-            some (.address (Ethereum.AccountAddress.ofNat n))
+            some (.address (ByteOrder.toBE 20 n))
           else
             none
       | DecodeMode.legacySolc05 =>
-          some (.address (Ethereum.AccountAddress.ofNat n))
+          some (.address (ByteOrder.toBE 20 n))
   | .elem (.int (.uint bits)) =>
       match mode with
       | DecodeMode.modern | DecodeMode.solc08Calldata _ | DecodeMode.solc0815 =>
@@ -373,9 +376,9 @@ end
 -- (nonzero high bits, low byte `0xFF`) SIGNEXTENDs to `-1`; a dirty `bytes4` word masks to its high
 -- 4 bytes.  `modern` rejects both.
 #guard decodeABIWord? (.elem (.int (.sint ⟨8, by decide⟩)))
-    (EVM.Word.ofNat (0xAB * EVM.twoPow 248 + 0xFF)) DecodeMode.legacySolc05 = some (.int (-1))
+    (BitVec.ofNat 256 (0xAB * EVM.twoPow 248 + 0xFF)) DecodeMode.legacySolc05 = some (.int (-1))
 #guard decodeABIWord? (.elem (.int (.sint ⟨8, by decide⟩)))
-    (EVM.Word.ofNat (0xAB * EVM.twoPow 248 + 0xFF)) DecodeMode.modern = none
+    (BitVec.ofNat 256 (0xAB * EVM.twoPow 248 + 0xFF)) DecodeMode.modern = none
 #guard decodeABIValue? (.elem (.bytes ⟨3, by decide⟩))
     ([0xDE, 0xAD, 0xBE, 0xEF] ++ List.replicate 28 0xFF) 0 DecodeMode.legacySolc05
   = some (.fixedBytes ⟨3, by decide⟩ [0xDE, 0xAD, 0xBE, 0xEF], 32)
@@ -427,9 +430,9 @@ def retainFailure (plan : CalldataPlan) (value : Option Stele.Value) : Option St
   if plan.deferErrors.contains [] then some (value.getD decodeFailure) else value
 
 def solcAdd (a b : Nat) : Nat := (a + b) % EVM.wordModulus
-def solcSub (a b : Nat) : Nat := (EVM.Word.ofNat a - EVM.Word.ofNat b).toNat
+def solcSub (a b : Nat) : Nat := (BitVec.ofNat 256 a - BitVec.ofNat 256 b).toNat
 def solcSLT (a b : Nat) : Bool :=
-  decide (EVM.signed (EVM.Word.ofNat a) < EVM.signed (EVM.Word.ofNat b))
+  decide (U256.toSigned (BitVec.ofNat 256 a) < U256.toSigned (BitVec.ofNat 256 b))
 
 /-- CALLDATALOAD/CALLDATACOPY zero-fill beyond the input. Only the starting address wraps. -/
 def solcReadBytes (bytes : List UInt8) (start size : Nat) : List UInt8 :=

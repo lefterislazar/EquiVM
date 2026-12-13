@@ -4,12 +4,15 @@ import Stele.Syntax
 
 namespace Stele
 
+open EthLib.Base
+
+
 /- Stele in-memory value representation. -/
 inductive Value where
   /- Local variables can store unbounded integers -/
   | int : Int -> Value
   | bool : Bool -> Value
-  | address : EVM.Address -> Value
+  | address : Address -> Value
   | struct : Ident -> List (Ident × Value) -> Value
   | array : List Value -> Value /- arrays can be copied to memory, so we need array values -/
   | tuple : List Value -> Value

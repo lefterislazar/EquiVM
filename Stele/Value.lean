@@ -4,18 +4,21 @@ import Stele.Value.DecEq
 
 namespace Stele
 
-def valueToWord : Value -> Option EVM.Word
-  | .int i => pure $ EVM.wordOfInt i
+open EthLib.Base
+
+
+def valueToWord : Value -> Option U256
+  | .int i => pure $ U256.fromSigned i
   | .unit => .none
-  | .bool b => b.toUInt256
-  | .address a => pure $ .ofNat $ a.toNat
+  | .bool b => pure (if b then 1 else 0)
+  | .address a => pure a.toU256
   | .array _ => .none
   | .tuple _ => .none
   | .struct _ _ => .none
   | .bytes _ => .none
   | .fixedBytes n bs =>
       if bs.length = n.val + 1 then
-        some (.ofNat (Ethereum.fromBytesBigEndian bs))
+        some (BitVec.ofNat 256 (ByteOrder.ofBE bs))
       else
         none
   | .storageRef _ _ => .none
@@ -24,7 +27,7 @@ def valueToWord : Value -> Option EVM.Word
     it. -/
 def elemDefaultValue : ABI.ElemType -> Value
   | .bool => .bool false
-  | .address => .address (.ofNat 0)
+  | .address => .address (ByteOrder.toBE 20 0)
   | .bytes n => .fixedBytes n (List.replicate (n.val + 1) 0)
   | _ => .int 0
 
@@ -54,15 +57,14 @@ theorem normalizeInt_uint_eq_self (bits : ABI.BitWidth) (i : Int)
     normalizeInt (.uint bits) i = i := by
   exact Int.emod_eq_of_lt hnonneg hbound
 
-theorem normalizeInt_uint256_word (w : EVM.Word) :
+theorem normalizeInt_uint256_word (w : U256) :
     normalizeInt (.uint ⟨256, by decide⟩) (Int.ofNat w.toNat) = Int.ofNat w.toNat := by
   apply normalizeInt_uint_eq_self
   · exact Int.natCast_nonneg _
   · apply Int.ofNat_lt.mpr
-    rw [show EVM.twoPow 256 = Ethereum.UInt256.size by rfl]
-    exact w.val.isLt
+    exact w.isLt
 
-theorem normalizeInt_sint256_word (w : EVM.Word) :
+theorem normalizeInt_sint256_word (w : U256) :
     normalizeInt (.sint ⟨256, by decide⟩) (Int.ofNat w.toNat) =
       if w.toNat < EVM.twoPow 255 then Int.ofNat w.toNat
       else Int.ofNat w.toNat - Int.ofNat EVM.wordModulus := by
@@ -77,17 +79,16 @@ theorem normalizeInt_sint256_word (w : EVM.Word) :
       rw [show EVM.wordModulus = EVM.twoPow 256 by rfl]
   · exact Int.natCast_nonneg _
   · apply Int.ofNat_lt.mpr
-    rw [show EVM.twoPow 256 = Ethereum.UInt256.size by rfl]
-    exact w.val.isLt
+    exact w.isLt
 
-theorem normalizeInt_sint256_word_of_lt (w : EVM.Word)
+theorem normalizeInt_sint256_word_of_lt (w : U256)
     (hbound : w.toNat < EVM.twoPow 255) :
     normalizeInt (.sint ⟨256, by decide⟩) (Int.ofNat w.toNat) = Int.ofNat w.toNat := by
   rw [normalizeInt_sint256_word, if_pos hbound]
 
 /-- Explicit signed-256 casts around mathematical negation agree with EVM
 two's-complement negation, including the signed-minimum boundary. -/
-theorem normalizeInt_sint256_neg_word_of_le (w : EVM.Word)
+theorem normalizeInt_sint256_neg_word_of_le (w : U256)
     (hbound : w.toNat ≤ EVM.twoPow 255) :
     normalizeInt (.sint ⟨256, by decide⟩)
         (-normalizeInt (.sint ⟨256, by decide⟩) (Int.ofNat w.toNat)) =
@@ -98,13 +99,10 @@ theorem normalizeInt_sint256_neg_word_of_le (w : EVM.Word)
   have hnnonneg : 0 ≤ n := Int.natCast_nonneg _
   have hnltmod : n < modulus := by
     apply Int.ofNat_lt.mpr
-    rw [show EVM.twoPow 256 = Ethereum.UInt256.size by rfl]
-    exact w.val.isLt
+    exact w.isLt
   have hnle : n ≤ half := Int.ofNat_le.mpr hbound
   have hmodulusNat : EVM.twoPow 256 = 2 * EVM.twoPow 255 := by
     simp only [EVM.twoPow]
-    rw [show 256 = 255 + 1 by omega, pow_succ]
-    omega
   have hmodulus : modulus = 2 * half := by
     dsimp [modulus, half]
     exact_mod_cast hmodulusNat
@@ -118,9 +116,8 @@ theorem normalizeInt_sint256_neg_word_of_le (w : EVM.Word)
     rw [hinner]
     by_cases hnzero : n = 0
     · rw [hnzero]
-      simp only [neg_zero, normalizeInt, Int.zero_emod]
-      rw [if_pos]
-      exact Int.natCast_pos.mpr (by simp [EVM.twoPow])
+      simp only [Int.neg_zero, normalizeInt, Int.zero_emod]
+      simp [EVM.twoPow]
     · simp only [normalizeInt]
       rw [show 256 - 1 = 255 by omega]
       rw [Int.emod_eq_add_self_emod]
@@ -152,45 +149,42 @@ theorem normalizeInt_sint256_neg_word_of_le (w : EVM.Word)
 #guard normalizeInt (ABI.IntType.sint ⟨8, by decide⟩) 128 = -128
 #guard normalizeInt (ABI.IntType.sint ⟨256, by decide⟩) (-1) = -1
 
-def keyValueToWord : KeyValue -> EVM.Word
-  | .int i => EVM.wordOfInt i
-  | .bool b => b.toUInt256
-  | .address a =>
-    { val := (@Fin.castLE Ethereum.AccountAddress.size
-                          Ethereum.UInt256.size
-                            (by unfold Ethereum.AccountAddress.size Ethereum.UInt256.size; simp) a : Fin Ethereum.UInt256.size) }
+def keyValueToWord : KeyValue -> U256
+  | .int i => U256.fromSigned i
+  | .bool b => if b then 1 else 0
+  | .address a => a.toU256
   | .fixedBytes n bs =>
       -- `bytesN` keys are LEFT-aligned in the hashed word: `value * 2^(8·(31-n))` (solc 0.6.12 &
       -- 0.8.35 mask the key to its high bytes before `keccak256`).  `bytes32` (`n=31`) is `×1`.
       if bs.length = n.val + 1 then
-        EVM.Word.ofNat (Ethereum.fromBytesBigEndian bs * 2 ^ (8 * (31 - n.val)))
+        BitVec.ofNat 256 (ByteOrder.ofBE bs * 2 ^ (8 * (31 - n.val)))
       else
         -- Unreachable on the eval path (`valueToKey?` rejects length-mismatched keys); total fallback.
-        ⟨0⟩
+        0
 #guard keyValueToWord (.fixedBytes ⟨3, by decide⟩ [0xDE, 0xAD, 0xBE, 0xEF])
-  = EVM.Word.ofNat (0xDEADBEEF * 2 ^ 224)
+  = BitVec.ofNat 256 (0xDEADBEEF * 2 ^ 224)
 #guard keyValueToWord (.fixedBytes ⟨31, by decide⟩ (List.replicate 31 0 ++ [0x2A]))
-  = EVM.Word.ofNat 0x2A
+  = BitVec.ofNat 256 0x2A
 
-def wordToElem (t : ABI.ElemType) (w : EVM.Word) : Value :=
+def wordToElem (t : ABI.ElemType) (w : U256) : Value :=
   match t with
   | .int intType => .int (normalizeInt intType (Int.ofNat w.toNat))
-  | .bool => if w.val == 0 then .bool false else .bool true
-  | .address => .address (.ofNat $ w.toNat)
-  | .bytes n => .fixedBytes n (w.toBytesBE.drop (32 - (n.val + 1)))
+  | .bool => if w == 0 then .bool false else .bool true
+  | .address => .address (toAddressMasked w)
+  | .bytes n => .fixedBytes n ((U256.toBeBytes w).toList.drop (32 - (n.val + 1)))
   -- TODO: implement
   | .function => panic! "TODO: wordToElem: implement function"
   | .fixed _ => panic! "TODO: wordToElem: implement fixed"
 
 -- Packed integer loads normalize at the declared width; at full width the signed arm agrees with
--- `EVM.signed` (here: `2^255 ↦ -2^255`).
-#guard wordToElem (.int (.sint ⟨24, by decide⟩)) (EVM.Word.ofNat 0xFFFFFF) = .int (-1)
-#guard wordToElem (.int (.sint ⟨24, by decide⟩)) (EVM.Word.ofNat 0x7FFFFF) = .int 8388607
-#guard wordToElem (.int (.uint ⟨24, by decide⟩)) (EVM.Word.ofNat 0xFFFFFF) = .int 16777215
-#guard wordToElem (.int (.uint ⟨8, by decide⟩)) (EVM.Word.ofNat 511) = .int 255
-#guard wordToElem (.int (.sint ⟨256, by decide⟩)) (EVM.Word.ofNat (EVM.twoPow 255))
-  = .int (EVM.signed (EVM.Word.ofNat (EVM.twoPow 255)))
-#guard wordToElem (.int (.sint ⟨256, by decide⟩)) (EVM.Word.ofNat (EVM.twoPow 255))
+-- `U256.toSigned` (here: `2^255 ↦ -2^255`).
+#guard wordToElem (.int (.sint ⟨24, by decide⟩)) (BitVec.ofNat 256 0xFFFFFF) = .int (-1)
+#guard wordToElem (.int (.sint ⟨24, by decide⟩)) (BitVec.ofNat 256 0x7FFFFF) = .int 8388607
+#guard wordToElem (.int (.uint ⟨24, by decide⟩)) (BitVec.ofNat 256 0xFFFFFF) = .int 16777215
+#guard wordToElem (.int (.uint ⟨8, by decide⟩)) (BitVec.ofNat 256 511) = .int 255
+#guard wordToElem (.int (.sint ⟨256, by decide⟩)) (BitVec.ofNat 256 (EVM.twoPow 255))
+  = .int (U256.toSigned (BitVec.ofNat 256 (EVM.twoPow 255)))
+#guard wordToElem (.int (.sint ⟨256, by decide⟩)) (BitVec.ofNat 256 (EVM.twoPow 255))
   = .int (-(EVM.twoPow 255 : Int))
 
 abbrev Store := Std.HashMap Ident Value

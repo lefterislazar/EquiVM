@@ -6,8 +6,11 @@ import Stele.Value
 
 namespace ABI
 
+open EthLib.Base
+
+
 def natBytes (n : Nat) : List UInt8 :=
-  (EVM.Word.ofNat n).toBytesBE
+  (U256.toBeBytes (BitVec.ofNat 256 n)).toList
 
 def zeroBytes (n : Nat) : List UInt8 :=
   List.replicate n 0
@@ -30,17 +33,17 @@ def valuesToBytes? : List Stele.Value → Option (List UInt8)
       let bytes <- valuesToBytes? values
       some (byte :: bytes)
 
-def encodeABIWord? (ty : ABIType) (value : Stele.Value) : Option EVM.Word :=
+def encodeABIWord? (ty : ABIType) (value : Stele.Value) : Option U256 :=
   match ty, value with
   | .elem .bool, .bool b =>
-      some b.toUInt256
+      some (if b then 1 else 0)
   | .elem .address, .address a =>
-      some (EVM.word a)
+      some a.toU256
   | .elem (.int (.uint bits)), .int i =>
       if bits.val = 0 then
         none
       else if 0 ≤ i ∧ i < Int.ofNat (EVM.twoPow bits.val) then
-        some (EVM.word i.toNat)
+        some (BitVec.ofNat 256 i.toNat)
       else
         none
   | .elem (.int (.sint bits)), .int i =>
@@ -49,7 +52,7 @@ def encodeABIWord? (ty : ABIType) (value : Stele.Value) : Option EVM.Word :=
       else
         let positiveLimit := Int.ofNat (EVM.twoPow (bits.val - 1))
         if -positiveLimit ≤ i ∧ i < positiveLimit then
-          some (EVM.wordOfInt i)
+          some (U256.fromSigned i)
         else
           none
   | _, _ => none
@@ -75,7 +78,7 @@ mutual
               none
         | _, _ => do
             let word <- encodeABIWord? (.elem elemTy) value
-            some (word.toBytesBE)
+            some (U256.toBeBytes word).toList
     | .array elemTy n =>
         match value with
         | .array values =>
@@ -167,6 +170,6 @@ def encodeReturnValue? (ty : ABIType) (value : Stele.Value) : Option ByteArray :
 
 /-- ABI-encode call arguments and prefix them with a 4-byte selector. -/
 def encodeCallWithSelector? (sel : ByteArray) (tys : List ABIType)
-    (args : List Stele.Value) : Option EVM.Bytes := do
+    (args : List Stele.Value) : Option ByteArray := do
   let payload <- encodeABIValues? tys args
   some (sel ++ payload.toByteArray)

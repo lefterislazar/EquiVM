@@ -6,9 +6,12 @@ import ABI.Encode
 
 namespace ABI.CalldataTests
 
+open EthLib.Base
+
+
 open ABI.Solc08Calldata
 
-private def word (n : Nat) : ByteArray := (EVM.Word.ofNat n).toByteArray
+private def word (n : Nat) : ByteArray := (BitVec.ofNat 256 n).toByteArray
 private def words (ns : List Nat) : ByteArray := ns.foldl (fun b n => b ++ word n) .empty
 private def call (ns : List Nat) : ByteArray := ⟨#[0, 0, 0, 0]⟩ ++ words ns
 private def u256 : ABIType := .elem (.int (.uint ⟨256, by decide⟩))

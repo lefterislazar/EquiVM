@@ -15,6 +15,19 @@ and `processCreateMessageWith` (creations, between `prepareCreation` and `deposi
 `processMessageWith`, with an unnamed function.  EquiVM names that closure (`EVM.Ξ`) and proves
 it is the one `processMessageWith` runs.
 
+### 1a. `Ξ` or `processMessage` as the subject of refinement
+
+Alternatively the refinement can be stated over EthLib's closed entry points: `processMessage` for
+a runtime call and `processCreateMessage` for a constructor.  For them: no closure to name, the
+state after a revert is the rolled-back one, and the start state is the one a caller sees, before
+the value transfer.  Against them: two subjects instead of one, and the specification must then
+account for the value transfer (Stele now assumes it done: `balance(this)` includes `msg.value`),
+the transfer log of EIP-7708, a transfer that fails, and the dispatch to precompiles.
+
+Proofs reach `runFrameWith` either way; `EVM.processMessage_eq_Ξ` is the bridge.  **Recommended**:
+state refinement over `processMessage` / `processCreateMessage`, and use `Ξ` inside the proofs.
+For now the port keeps `Ξ`, as `main` does, until this is decided.
+
 ## 2. The outcomes of `Ξ`
 
 `Ξ` has four outcomes (success, revert, exceptional halt, and the out-of-gas halt the refinement

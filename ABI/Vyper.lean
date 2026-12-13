@@ -62,13 +62,13 @@ def VyperABIFunction.types (f : VyperABIFunction) : List ABIType :=
   f.params.map (fun p => p.2.toABIType)
 
 def VyperABIFunction.selector (f : VyperABIFunction) : ByteArray :=
-  (Ethereum.KEC (String.toByteArray (printSignature ⟨f.name, f.types⟩))).extract 0 4
+  (EthLib.Cryptography.Hash.Exports.keccak256 (String.toByteArray (printSignature ⟨f.name, f.types⟩))).extract 0 4
 
 /-- Decode a Vyper call using its capacity-bearing declaration. The ordinary ABI decoder
 handles layout and scalar checks; this layer rejects decoded values beyond Vyper capacities.
 Its arguments match `ExternalCallABI.decodeCalldata?`. -/
 def decodeVyperCalldata (functions : List VyperABIFunction)
-    (names : List Stele.Ident) (types : List ABIType) (calldata : EVM.Bytes) :
+    (names : List Stele.Ident) (types : List ABIType) (calldata : ByteArray) :
     Option Stele.Store := do
   let f ← functions.find? (fun f => f.selector == calldata.extract 0 4)
   if f.names != names || f.types != types then none
