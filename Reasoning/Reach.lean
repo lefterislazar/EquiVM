@@ -3001,6 +3001,74 @@ theorem RD.callcode {ga a i isz o osz : U256} {t : List U256} {calleeCode : Byte
   RD.callKind (kind := .callcode) hfork h hdec instruction_callcode messageInstruction_callcode
     hcode hroute hdepth
 
+/-- A call that sends no value, from Berlin, at the depth limit: it runs no message, pushes 0
+    and empties the return data (`messageCall.callNotMade`). -/
+theorem RD.callKindDepthLimit {kind : CallKind} {op : Op} {ga a i isz o osz : U256}
+    {t : List U256} {calleeCode : ByteArray} {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc
+      (ga :: a :: ((if kind.sendsValue then [0] else []) ++ i :: isz :: o :: osz :: t))
+      mem rdata st C)
+    (hdec : opAt fork code pc = some op)
+    (hnone : instruction (Meter := Nat) fork op = none)
+    (hmsg : messageInstruction (Meter := Nat) fork op = some (callStep kind))
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route)
+    (hdepth : STACK_DEPTH_LIMIT < msg.depth + 1) :
+    ∃ C', C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) (0 :: t) (grow mem [(i, isz), (o, osz)]) .empty st C' := by
+  refine RD.exists_next h fun e hp _ hb => ?_
+  have hlt : e.pc < e.code.size := by rw [hp.hPc, hp.hCode]; exact lt_size_of_opAt hdec
+  have hdec' : Op.ofByte fork e.code[e.pc] = some op := by
+    have := ofByte_of_opAt hdec
+    simp only [hp.hPc, hp.hCode]
+    exact this
+  have hs : step fork e = callStep kind e := step_of_messageInstruction hlt hdec' hnone hmsg
+  have hcode' : e.state.getCode (e.state.getAccount (toAddressMasked a)).codeHash =
+      .ok calleeCode := by
+    rw [← getCode_dropReads e.state, ← getAccount_dropReads e.state, hp.hState, getCode_dropReads,
+      getAccount_dropReads]; exact hcode
+  have hroute' : Routes fork e.state calleeCode route := routes_of_dropReads hp.hState hroute
+  have hlen : t.length < STACK_LIMIT := by
+    have := e.stack.property
+    rw [hp.hStack] at this
+    cases kind <;> simp [CallKind.sendsValue, STACK_LIMIT] at this ⊢ <;> omega
+  obtain ⟨stack, hstack, hcs⟩ := callStep_of_routes hfork hp.hStack hcode' hroute' rfl rfl rfl
+  rw [hcs] at hs
+  split at hs
+  · exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inl ⟨_, hs, Or.inl rfl⟩))
+  split at hs
+  · exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inr ⟨_, hs, rfl, rfl⟩))
+  split at hs
+  · exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inr ⟨_, hs, rfl, rfl⟩))
+  have hd : e.message.depth + 1 > STACK_DEPTH_LIMIT := by rw [hp.hMessage]; exact hdepth
+  have hroom : ¬ stack.val.length = STACK_LIMIT := by rw [hstack]; omega
+  simp [finishCall, finishCallUsing, genericCall, keepReads, hd, skipCall, pushWord, Stack.push,
+    hroom, advance, bind, Except.bind, pure, Except.pure, Functor.map, Except.map, callerFrame,
+    recordAccountRead, refillStateGas] at hs
+  obtain ⟨hr, hle⟩ := run_next_of_step (msg := msg) hb hp.hRunning hs
+  refine Or.inr ⟨_, hr, ⟨by simp [EthLib.Execution.Evm.advance, hp.hCode],
+    by simp [EthLib.Execution.Evm.advance, hp.hJumps],
+    by simp [EthLib.Execution.Evm.advance, hp.hMessage],
+    by simp [EthLib.Execution.Evm.advance, hp.hPc],
+    by simp [EthLib.Execution.Evm.advance, hstack],
+    by simp [EthLib.Execution.Evm.advance, grow, hp.hMemory],
+    by simp [EthLib.Execution.Evm.advance], ?_,
+    by simp [EthLib.Execution.Evm.advance, hp.hRunning],
+    by simp [EthLib.Execution.Evm.advance, hp.hError],
+    by simp [EthLib.Execution.Evm.advance, hp.hOutput]⟩, hle⟩
+  cases route <;> simp [EthLib.Execution.Evm.advance, routeState, hp.hState]
+
+theorem RD.callDepthLimit {ga a i isz o osz : U256} {t : List U256} {calleeCode : ByteArray}
+    {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc (ga :: a :: 0 :: i :: isz :: o :: osz :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .call)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route) (hdepth : STACK_DEPTH_LIMIT < msg.depth + 1) :
+    ∃ C', C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) (0 :: t) (grow mem [(i, isz), (o, osz)]) .empty st C' :=
+  RD.callKindDepthLimit (kind := .call) hfork h hdec instruction_call messageInstruction_call
+    hcode hroute hdepth
+
 end Calls
 
 end Reasoning.Reach
