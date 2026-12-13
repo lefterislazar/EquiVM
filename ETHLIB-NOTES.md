@@ -275,3 +275,7 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   back to kernel `decide`, practical only for short code.
 - **Constructor checked-add word lemmas are unconditional** (`BitVec.ofNat` wraps); call sites
   lose the `hno`/`h0`/`hlt` arguments.
+- **`solcErrorStringRevertTail` needs no memory facts**: it ends in REVERT, and `RDrev` holds
+  whatever the MLOADs read, so `hmem`/`hread64`/`hword` (and `word`) are gone from it and its
+  callers. The raw message word is pushed by `PUSHn`, stated with `n : Fin 33`, `n.val ≠ 0` (was
+  `op : Operation.POp`, `width`).

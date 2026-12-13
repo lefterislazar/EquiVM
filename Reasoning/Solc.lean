@@ -3083,4 +3083,638 @@ theorem RD.solcNestedMappingLoadAndJump {code : ByteArray} {g : Nat} {s0 : Evm f
 
 
 
+/-! ## Solc reentrancy-lock prefixes -/
+
+@[reducible] def solcLockEnterOkWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (okPc slot unlocked locked : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p4 := p3 + 1
+  let p6 := p4 + 2
+  let p7 := p6 + 1
+  let p10 := p7 + 3
+  let pOk1 := okPc.toNat + 1
+  let pOk3 := pOk1 + 2
+  let pOk5 := pOk3 + 2
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = slot
+  ∧ opAt fork code p3 = some .sload
+  ∧ opAt fork code p4 = some (.push 1)
+  ∧ pushData code p4 1 = unlocked
+  ∧ opAt fork code p6 = some .eq
+  ∧ opAt fork code p7 = some (.push 2)
+  ∧ pushData code p7 2 = okPc
+  ∧ opAt fork code p10 = some .jumpi
+  ∧ opAt fork code okPc.toNat = some .jumpdest
+  ∧ opAt fork code pOk1 = some (.push 1)
+  ∧ pushData code pOk1 1 = locked
+  ∧ opAt fork code pOk3 = some (.push 1)
+  ∧ pushData code pOk3 1 = slot
+  ∧ opAt fork code pOk5 = some .sstore
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcLockEnterOkSplit {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc slot unlocked locked : U256}
+    {R : List U256} {mem : ByteArray} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc R mem rdata σ C)
+    (hwf : solcLockEnterOkWf fork code pc okPc slot unlocked locked)
+    (hunlocked : solcSlotWord σ ee slot = unlocked)
+    (hok : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hov : R.length + 2 ≤ 1024) :
+    (ee.isStatic = false ∧
+    ∃ C', RD fork code ee g s0 (okPc.toNat + 6) R mem rdata (sstoreState σ ee.currentTarget (U256.toBeBytes slot) locked) C') ∨
+      (ee.isStatic = true ∧ RDstatic fork ee s0) := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, hd4, ha4, hd6, hd7, ha7, hd10, hdOk, hdOk1, haOk1, hdOk3, haOk3, hdOk5⟩
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 slot hd1 ha1 (by rd_ov)
+  obtain ⟨_, _, rd4₀⟩ := rd3.sload hd3 (by rd_ov)
+  have rd4 := rd4₀
+  have hunlockedRaw :
+      (σ.getStorage ee.currentTarget (U256.toBeBytes slot)) =
+        unlocked := by
+    simpa [solcSlotWord] using hunlocked
+  rw [hunlockedRaw] at rd4
+  have rd6 := rd4.push1 unlocked hd4 ha4 (by rd_ov)
+  have rd7₀ := rd6.eq hd6
+  have rd7 := rd7₀
+  rw [uInt256_eq_self] at rd7
+  have rd10 := rd7.push2 okPc hd7 ha7 (by rd_ov)
+  have rdOk := rd10.jumpiT hd10 (by decide) hok
+  have rdOk1 := rdOk.jumpdest hdOk
+  have rdOk3 := rdOk1.push1 locked hdOk1 haOk1 (by rd_ov)
+  have rdOk5 := rdOk3.push1 slot hdOk3 haOk3 (by rd_ov)
+  by_cases hperm : ee.isStatic = false
+  swap
+  · exact Or.inr ⟨by simpa using hperm,
+      rdOk5.sstoreStatic hdOk5 (by simpa using hperm)⟩
+  refine Or.inl ⟨hperm, ?_⟩
+  obtain ⟨_, _, rdAfter⟩ := rdOk5.sstore hdOk5 hperm
+  exact ⟨_, rdAfter⟩
+
+/-! ## Solc checked arithmetic success tails -/
+
+theorem RD.solcLockEnterOk {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc slot unlocked locked : U256}
+    {R : List U256} {mem : ByteArray} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc R mem rdata σ C)
+    (hwf : solcLockEnterOkWf fork code pc okPc slot unlocked locked)
+    (hperm : ee.isStatic = false)
+    (hunlocked : solcSlotWord σ ee slot = unlocked)
+    (hok : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hov : R.length + 2 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (okPc.toNat + 6) R mem rdata (sstoreState σ ee.currentTarget (U256.toBeBytes slot) locked) C' :=
+  staticSplit_live hperm (RD.solcLockEnterOkSplit h hwf hunlocked hok hov)
+
+@[reducible] def solcCheckedSubSuccessWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (okPc : U256) : Prop :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p11 := p8 + 3
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.dup 0)
+  ∧ opAt fork code p2 = some (.dup 2)
+  ∧ opAt fork code p3 = some .sub
+  ∧ opAt fork code p4 = some (.dup 2)
+  ∧ opAt fork code p5 = some (.dup 1)
+  ∧ opAt fork code p6 = some .gt
+  ∧ opAt fork code p7 = some .iszero
+  ∧ opAt fork code p8 = some (.push 2)
+  ∧ pushData code p8 2 = okPc
+  ∧ opAt fork code p11 = some .jumpi
+  ∧ opAt fork code okPc.toNat = some .jumpdest
+  ∧ opAt fork code (okPc.toNat + 1) = some (.swap 2)
+  ∧ opAt fork code (okPc.toNat + 1 + 1) = some (.swap 1)
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1 + 1 + 1) = some .jump
+
+@[reducible] def solcCheckedAddSuccessWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (okPc : U256) : Prop :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p11 := p8 + 3
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.dup 0)
+  ∧ opAt fork code p2 = some (.dup 2)
+  ∧ opAt fork code p3 = some .add
+  ∧ opAt fork code p4 = some (.dup 2)
+  ∧ opAt fork code p5 = some (.dup 1)
+  ∧ opAt fork code p6 = some .lt
+  ∧ opAt fork code p7 = some .iszero
+  ∧ opAt fork code p8 = some (.push 2)
+  ∧ pushData code p8 2 = okPc
+  ∧ opAt fork code p11 = some .jumpi
+  ∧ opAt fork code okPc.toNat = some .jumpdest
+  ∧ opAt fork code (okPc.toNat + 1) = some (.swap 2)
+  ∧ opAt fork code (okPc.toNat + 1 + 1) = some (.swap 1)
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (okPc.toNat + 1 + 1 + 1 + 1 + 1) = some .jump
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcCheckedSubSuccess {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc a b ret : U256} {R : List U256}
+    {mem : ByteArray} {rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (b :: a :: ret :: R) mem rdata acc C)
+    (hwf : solcCheckedSubSuccessWf fork code pc okPc)
+    (hle : b.toNat ≤ a.toNat)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hok : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hov : R.length + 9 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat ((a - b) :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, hd1, hd2, hd3, hd4, hd5, hd6, hd7, hd8, ha8, hd11, hdOk, hdOk1, hdOk2, hdOk3, hdOk4, hdOk5⟩
+  have hsubNat : ((a - b)).toNat = a.toNat - b.toNat := usub_toNat hle
+  have hgt : greaterThan ((a - b)) a = (0 : U256) :=
+    ugt_zero (by rw [hsubNat]; omega)
+  have rd6 := h
+      |>.jumpdest hd0
+      |>.dup1 hd1 (by rd_ov)
+      |>.dup3 hd2 (by rd_ov)
+      |>.sub hd3
+      |>.dup3 hd4 (by rd_ov)
+      |>.dup2 hd5 (by rd_ov)
+  have rd7₀ := rd6
+      |>.gt hd6
+  have rd7 := rd7₀
+  rw [hgt] at rd7
+  have rd8₀ := rd7
+      |>.iszero hd7
+  have rd8 := rd8₀
+  rw [show isZero (0 : U256) = (1 : U256) from by decide] at rd8
+  have rdOk := rd8
+      |>.push2 okPc hd8 ha8 (by rd_ov)
+      |>.jumpiT hd11 (by decide) hok
+  exact ⟨_, rdOk
+      |>.jumpdest hdOk
+      |>.swap3 hdOk1
+      |>.swap2 hdOk2
+      |>.pop hdOk3
+      |>.pop hdOk4
+      |>.jump hdOk5 hret⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcCheckedAddSuccess {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc a b ret : U256} {R : List U256}
+    {mem : ByteArray} {rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (b :: a :: ret :: R) mem rdata acc C)
+    (hwf : solcCheckedAddSuccessWf fork code pc okPc)
+    (hfit : a.toNat + b.toNat < 2 ^ 256)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hok : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hov : R.length + 9 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat ((a + b) :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, hd1, hd2, hd3, hd4, hd5, hd6, hd7, hd8, ha8, hd11, hdOk, hdOk1, hdOk2, hdOk3, hdOk4, hdOk5⟩
+  have haddNat : (a + b).toNat = a.toNat + b.toNat := by
+    rw [BitVec.toNat_add, Nat.mod_eq_of_lt hfit]
+  have hlt : lessThan (a + b) a = (0 : U256) :=
+    ult_zero (by rw [haddNat]; omega)
+  have rd6 := h
+      |>.jumpdest hd0
+      |>.dup1 hd1 (by rd_ov)
+      |>.dup3 hd2 (by rd_ov)
+      |>.add hd3
+      |>.dup3 hd4 (by rd_ov)
+      |>.dup2 hd5 (by rd_ov)
+  have rd7₀ := rd6
+      |>.lt hd6
+  have rd7 := rd7₀
+  rw [hlt] at rd7
+  have rd8₀ := rd7
+      |>.iszero hd7
+  have rd8 := rd8₀
+  rw [show isZero (0 : U256) = (1 : U256) from by decide] at rd8
+  have rdOk := rd8
+      |>.push2 okPc hd8 ha8 (by rd_ov)
+      |>.jumpiT hd11 (by decide) hok
+  exact ⟨_, rdOk
+      |>.jumpdest hdOk
+      |>.swap3 hdOk1
+      |>.swap2 hdOk2
+      |>.pop hdOk3
+      |>.pop hdOk4
+      |>.jump hdOk5 hret⟩
+
+@[reducible] def solcCheckedArithmeticRevertPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p11 := p8 + 3
+  p11 + 1
+
+/-- The tail of an `Error(string)` revert: build the payload at the free pointer and REVERT.
+    The raw message word is pushed by a `PUSHn` with `n ≠ 0`. -/
+@[reducible] def solcErrorStringRevertTailWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (len rawWord shift : U256) (n : Fin 33) : Prop :=
+  let p2 := pc + 2
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p8 := p4 + 4
+  let p10 := p8 + 2
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p15 := p13 + 2
+  let p17 := p15 + 2
+  let p18 := p17 + 1
+  let p19 := p18 + 1
+  let p20 := p19 + 1
+  let p22 := p20 + 2
+  let p24 := p22 + 2
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let pRawOut := p27 + (1 + n.val)
+  let pShl := pRawOut + 2
+  let p68 := pShl + 1
+  let pDup3 := p68 + 2
+  let pAdd := pDup3 + 1
+  let pMstore3 := pAdd + 1
+  let pSwap := pMstore3 + 1
+  let pMload := pSwap + 1
+  let pSwap2 := pMload + 1
+  let pDup2 := pSwap2 + 1
+  let pSwap3 := pDup2 + 1
+  let pSub := pSwap3 + 1
+  let p100 := pSub + 1
+  let pAdd2 := p100 + 2
+  let pSwap4 := pAdd2 + 1
+  let pRev := pSwap4 + 1
+  opAt fork code pc = some (.push 1)
+  ∧ pushData code pc 1 = 64
+  ∧ opAt fork code p2 = some (.dup 0)
+  ∧ opAt fork code p3 = some .mload
+  ∧ opAt fork code p4 = some (.push 3)
+  ∧ pushData code p4 3 = 4594637
+  ∧ opAt fork code p8 = some (.push 1)
+  ∧ pushData code p8 1 = 229
+  ∧ opAt fork code p10 = some .shl
+  ∧ opAt fork code p11 = some (.dup 1)
+  ∧ opAt fork code p12 = some .mstore
+  ∧ opAt fork code p13 = some (.push 1)
+  ∧ pushData code p13 1 = 32
+  ∧ opAt fork code p15 = some (.push 1)
+  ∧ pushData code p15 1 = 4
+  ∧ opAt fork code p17 = some (.dup 2)
+  ∧ opAt fork code p18 = some .add
+  ∧ opAt fork code p19 = some .mstore
+  ∧ opAt fork code p20 = some (.push 1)
+  ∧ pushData code p20 1 = len
+  ∧ opAt fork code p22 = some (.push 1)
+  ∧ pushData code p22 1 = 36
+  ∧ opAt fork code p24 = some (.dup 2)
+  ∧ opAt fork code p25 = some .add
+  ∧ opAt fork code p26 = some .mstore
+  ∧ opAt fork code p27 = some (.push n)
+  ∧ n.val ≠ 0
+  ∧ pushData code p27 n = rawWord
+  ∧ opAt fork code pRawOut = some (.push 1)
+  ∧ pushData code pRawOut 1 = shift
+  ∧ opAt fork code pShl = some .shl
+  ∧ opAt fork code p68 = some (.push 1)
+  ∧ pushData code p68 1 = 68
+  ∧ opAt fork code pDup3 = some (.dup 2)
+  ∧ opAt fork code pAdd = some .add
+  ∧ opAt fork code pMstore3 = some .mstore
+  ∧ opAt fork code pSwap = some (.swap 0)
+  ∧ opAt fork code pMload = some .mload
+  ∧ opAt fork code pSwap2 = some (.swap 0)
+  ∧ opAt fork code pDup2 = some (.dup 1)
+  ∧ opAt fork code pSwap3 = some (.swap 0)
+  ∧ opAt fork code pSub = some .sub
+  ∧ opAt fork code p100 = some (.push 1)
+  ∧ pushData code p100 1 = 100
+  ∧ opAt fork code pAdd2 = some .add
+  ∧ opAt fork code pSwap4 = some (.swap 0)
+  ∧ opAt fork code pRev = some .revert
+
+/-- The tail reverts. Nothing about memory is needed: whatever the MLOADs read, REVERT halts. -/
+theorem RD.solcErrorStringRevertTail {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {len rawWord shift : U256} {n : Fin 33}
+    {stk : List U256} {mem rdata : ByteArray} {acc : TransactionState}
+    (h : RD fork code ee g s0 pc stk mem rdata acc C)
+    (hwf : solcErrorStringRevertTailWf fork code pc len rawWord shift n)
+    (hov : stk.length + 5 ≤ 1024) :
+    RDrev fork ee s0 := by
+  rcases hwf with
+    ⟨hd0, ha0, hd2, hd3, hd4, ha4, hd8, ha8, hd10, hd11, hd12, hd13, ha13, hd15, ha15, hd17,
+      hd18, hd19, hd20, ha20, hd22, ha22, hd24, hd25, hd26, hd27, hn, ha27, hdRawOut, haRawOut,
+      hdShl, hd68, ha68, hdDup3, hdAdd, hdMstore3, hdSwap, hdMload, hdSwap2, hdDup2, hdSwap3,
+      hdSub, hd100, ha100, hdAdd2, hdSwap4, hdRev⟩
+  exact h
+      |>.push1 64 hd0 ha0 (by rd_ov)
+      |>.dup1 hd2 (by rd_ov)
+      |>.mloadWord hd3 rfl
+      |>.push3 4594637 hd4 ha4 (by rd_ov)
+      |>.push1 229 hd8 ha8 (by rd_ov)
+      |>.shl hd10
+      |>.dup2 hd11 (by rd_ov)
+      |>.mstoreW hd12
+      |>.push1 32 hd13 ha13 (by rd_ov)
+      |>.push1 4 hd15 ha15 (by rd_ov)
+      |>.dup3 hd17 (by rd_ov)
+      |>.add hd18
+      |>.mstoreW hd19
+      |>.push1 len hd20 ha20 (by rd_ov)
+      |>.push1 36 hd22 ha22 (by rd_ov)
+      |>.dup3 hd24 (by rd_ov)
+      |>.add hd25
+      |>.mstoreW hd26
+      |>.pushConst rawWord hd27 hn ha27 (by rd_ov)
+      |>.push1 shift hdRawOut haRawOut (by rd_ov)
+      |>.shl hdShl
+      |>.push1 68 hd68 ha68 (by rd_ov)
+      |>.dup3 hdDup3 (by rd_ov)
+      |>.add hdAdd
+      |>.mstoreW hdMstore3
+      |>.swap1 hdSwap
+      |>.mloadWord hdMload rfl
+      |>.swap1 hdSwap2
+      |>.dup2 hdDup2 (by rd_ov)
+      |>.swap1 hdSwap3
+      |>.sub hdSub
+      |>.push1 100 hd100 ha100 (by rd_ov)
+      |>.add hdAdd2
+      |>.swap1 hdSwap4
+      |>.rev hdRev
+
+@[reducible] def solcLockEnterGuardWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (okPc slot unlocked : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p4 := p3 + 1
+  let p6 := p4 + 2
+  let p7 := p6 + 1
+  let p10 := p7 + 3
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = slot
+  ∧ opAt fork code p3 = some .sload
+  ∧ opAt fork code p4 = some (.push 1)
+  ∧ pushData code p4 1 = unlocked
+  ∧ opAt fork code p6 = some .eq
+  ∧ opAt fork code p7 = some (.push 2)
+  ∧ pushData code p7 2 = okPc
+  ∧ opAt fork code p10 = some .jumpi
+
+@[reducible] def solcLockEnterRevertPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p4 := p3 + 1
+  let p6 := p4 + 2
+  let p7 := p6 + 1
+  let p10 := p7 + 3
+  p10 + 1
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcLockEnterLockedStringRevert {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {okPc slot unlocked len rawWord shift : U256}
+    {n : Fin 33}
+    {R : List U256} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc R solcFreePtrMem rdata σ C)
+    (hlock : solcLockEnterGuardWf fork code pc okPc slot unlocked)
+    (htail : solcErrorStringRevertTailWf fork code (solcLockEnterRevertPc pc) len rawWord shift n)
+    (hlocked : solcSlotWord σ ee slot ≠ unlocked)
+    (hov : R.length + 6 ≤ 1024) :
+    RDrev fork ee s0 := by
+  rcases hlock with ⟨hd0, hd1, ha1, hd3, hd4, ha4, hd6, hd7, ha7, hd10⟩
+  set lockedWord := solcSlotWord σ ee slot with hlockedWord
+  have hlockedWord_ne : lockedWord ≠ unlocked := by
+    simpa [hlockedWord] using hlocked
+  have heqZero : equal unlocked lockedWord = (0 : U256) := by
+    exact (by unfold equal; rw [if_neg (by intro hbad; exact hlockedWord_ne hbad.symm)])
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 slot hd1 ha1 (by rd_ov)
+  obtain ⟨_, _, rd4₀⟩ := rd3.sload hd3 (by rd_ov)
+  have rd4 := rd4₀
+  have hraw :
+      (σ.getStorage ee.currentTarget (U256.toBeBytes slot)) =
+        lockedWord := by
+    simpa [solcSlotWord] using hlockedWord.symm
+  rw [hraw] at rd4
+  have rd6 := rd4.push1 unlocked hd4 ha4 (by rd_ov)
+  have rd7₀ := rd6.eq hd6
+  have rd7 := rd7₀
+  rw [heqZero] at rd7
+  have rd10 := rd7.push2 okPc hd7 ha7 (by rd_ov)
+  have rdRevert₀ := rd10.jumpiNT hd10 (by decide : (0 : U256) = (0 : U256))
+  have rdRevert := by
+    simpa [solcLockEnterRevertPc] using rdRevert₀
+  exact RD.solcErrorStringRevertTail rdRevert htail (by rd_ov)
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcCheckedSubStringRevert {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc len rawWord shift : U256}
+    {n : Fin 33}
+    {a b ret : U256} {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (b :: a :: ret :: R) mem rdata acc C)
+    (hsub : solcCheckedSubSuccessWf fork code pc okPc)
+    (htail : solcErrorStringRevertTailWf fork code (solcCheckedArithmeticRevertPc pc) len rawWord shift n)
+    (hlt : a.toNat < b.toNat)
+    (hov : R.length + 9 ≤ 1024) :
+    RDrev fork ee s0 := by
+  rcases hsub with ⟨hd0, hd1, hd2, hd3, hd4, hd5, hd6, hd7, hd8, ha8, hd11, _, _, _, _, _, _⟩
+  have hsubNat : ((a - b)).toNat = 2 ^ 256 + a.toNat - b.toNat :=
+    usub_toNat_underflow hlt
+  have hgt : greaterThan ((a - b)) a = (1 : U256) := by
+    apply ugt_one
+    rw [hsubNat]
+    have hb : b.toNat < 2 ^ 256 := b.isLt
+    omega
+  have rd6 := h
+      |>.jumpdest hd0
+      |>.dup1 hd1 (by rd_ov)
+      |>.dup3 hd2 (by rd_ov)
+      |>.sub hd3
+      |>.dup3 hd4 (by rd_ov)
+      |>.dup2 hd5 (by rd_ov)
+  have rd7₀ := rd6
+      |>.gt hd6
+  have rd7 := rd7₀
+  rw [hgt] at rd7
+  have rd8₀ := rd7
+      |>.iszero hd7
+  have rd8 := rd8₀
+  rw [show isZero (1 : U256) = (0 : U256) from by decide] at rd8
+  have rdPush := rd8
+      |>.push2 okPc hd8 ha8 (by rd_ov)
+  have rdTail₀ := rdPush.jumpiNT hd11 (by decide)
+  have rdTail := by
+    simpa [solcCheckedArithmeticRevertPc] using rdTail₀
+  exact RD.solcErrorStringRevertTail rdTail htail (by rd_ov)
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcCheckedAddStringRevert {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {okPc len rawWord shift : U256}
+    {n : Fin 33}
+    {a b ret : U256} {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (b :: a :: ret :: R) mem rdata acc C)
+    (hadd : solcCheckedAddSuccessWf fork code pc okPc)
+    (htail : solcErrorStringRevertTailWf fork code (solcCheckedArithmeticRevertPc pc) len rawWord shift n)
+    (hover : 2 ^ 256 ≤ a.toNat + b.toNat)
+    (hov : R.length + 9 ≤ 1024) :
+    RDrev fork ee s0 := by
+  rcases hadd with ⟨hd0, hd1, hd2, hd3, hd4, hd5, hd6, hd7, hd8, ha8, hd11, _, _, _, _, _, _⟩
+  have hsum_lt2 : a.toNat + b.toNat < 2 * 2 ^ 256 := by
+    have ha : a.toNat < 2 ^ 256 := a.isLt
+    have hb : b.toNat < 2 ^ 256 := b.isLt
+    omega
+  have hmod : (a.toNat + b.toNat) % 2 ^ 256 =
+      a.toNat + b.toNat - 2 ^ 256 := by
+    rw [Nat.mod_eq_sub_mod hover]
+    exact Nat.mod_eq_of_lt (by omega)
+  have haddNat : (a + b).toNat = a.toNat + b.toNat - 2 ^ 256 := by
+    rw [BitVec.toNat_add, hmod]
+  have hlt : lessThan (a + b) a = (1 : U256) := by
+    apply ult_one
+    rw [haddNat]
+    have hb : b.toNat < 2 ^ 256 := b.isLt
+    omega
+  have rd6 := h
+      |>.jumpdest hd0
+      |>.dup1 hd1 (by rd_ov)
+      |>.dup3 hd2 (by rd_ov)
+      |>.add hd3
+      |>.dup3 hd4 (by rd_ov)
+      |>.dup2 hd5 (by rd_ov)
+  have rd7₀ := rd6
+      |>.lt hd6
+  have rd7 := rd7₀
+  rw [hlt] at rd7
+  have rd8₀ := rd7
+      |>.iszero hd7
+  have rd8 := rd8₀
+  rw [show isZero (1 : U256) = (0 : U256) from by decide] at rd8
+  have rdPush := rd8
+      |>.push2 okPc hd8 ha8 (by rd_ov)
+  have rdTail₀ := rdPush.jumpiNT hd11 (by decide)
+  have rdTail := by
+    simpa [solcCheckedArithmeticRevertPc] using rdTail₀
+  exact RD.solcErrorStringRevertTail rdTail htail (by rd_ov)
+
+theorem RD.solcSingleMappingLoadCheckedSubMem {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {routinePc baseSlot afterLoadPc checkedOkPc value aux key ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (value :: aux :: key :: ret :: R) mem rdata σ C)
+    (hload : solcSingleMappingLoadToRoutineMemWf fork code pc baseSlot afterLoadPc routinePc)
+    (hsub : solcCheckedSubSuccessWf fork code routinePc.toNat checkedOkPc)
+    (hmem : mem.size = 96)
+    (hcanonKey : key.toNat < 2 ^ 160)
+    (hbalance : value.toNat ≤ (solcSlotWord σ ee (solcMappingSlot baseSlot key)).toNat)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routinePc.toNat = true)
+    (hroutineMask : bitwiseAnd routinePc (0xffffffff : U256) = routinePc)
+    (hafterLoad : isValidJumpDest (validJumpDestinations code) afterLoadPc.toNat = true)
+    (hcheckedOk : isValidJumpDest (validJumpDestinations code) checkedOkPc.toNat = true)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 afterLoadPc.toNat (((solcSlotWord σ ee (solcMappingSlot baseSlot key)) - value) ::
+        value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot mem) rdata σ C' := by
+  obtain ⟨_, rdRoutine⟩ := RD.solcSingleMappingLoadToRoutineMem
+    (pc := pc) (baseSlot := baseSlot) (afterLoadPc := afterLoadPc)
+    (routinePc := routinePc) (value := value) (aux := aux) (key := key)
+    (ret := ret) (R := R) h hload hmem hcanonKey hroutine hroutineMask hov
+  obtain ⟨_, rdAfterLoad⟩ := RD.solcCheckedSubSuccess
+    (pc := routinePc.toNat) (okPc := checkedOkPc)
+    (a := solcSlotWord σ ee (solcMappingSlot baseSlot key)) (b := value)
+    (ret := afterLoadPc) (R := value :: aux :: key :: ret :: R)
+    rdRoutine hsub hbalance hafterLoad hcheckedOk
+    (by simp only [List.length_cons]; omega)
+  exact ⟨_, rdAfterLoad⟩
+
+/-! ## Solc boolean-success continuations -/
+
+@[reducible] def solcDiscard2ReturnTrueWf (fork : Fork) (code : ByteArray) (pc : Nat) : Prop :=
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code (pc + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1) = some (.push 1)
+  ∧ pushData code (pc + 1 + 1) 1 = 1
+  ∧ opAt fork code (pc + 1 + 1 + 2) = some .jumpdest
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1) = some (.swap 2)
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1) = some (.swap 1)
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1) = some .jump
+
+@[reducible] def solcDiscard4ReturnTrueWf (fork : Fork) (code : ByteArray) (pc : Nat) : Prop :=
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code (pc + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1) = some (.push 1)
+  ∧ pushData code (pc + 1 + 1) 1 = 1
+  ∧ opAt fork code (pc + 1 + 1 + 2) = some (.swap 3)
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1) = some (.swap 2)
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1 + 1) = some .pop
+  ∧ opAt fork code (pc + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1) = some .jump
+
+theorem RD.solcDiscard2ReturnTrue {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {discard a b ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (discard :: a :: b :: ret :: R) mem rdata acc C)
+    (hwf : solcDiscard2ReturnTrueWf fork code pc)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 5 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat ((1 : U256) :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, hd1, hd2, ha2, hd4, hd5, hd6, hd7, hd8, hd9⟩
+  exact ⟨_, h
+      |>.jumpdest hd0
+      |>.pop hd1
+      |>.push1 1 hd2 ha2 (by rd_ov)
+      |>.jumpdest hd4
+      |>.swap3 hd5
+      |>.swap2 hd6
+      |>.pop hd7
+      |>.pop hd8
+      |>.jump hd9 hret⟩
+
+theorem RD.solcDiscard4ReturnTrue {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {discard value toWord src ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (discard :: value :: toWord :: src :: ret :: R) mem rdata acc C)
+    (hwf : solcDiscard4ReturnTrueWf fork code pc)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 6 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat ((1 : U256) :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, hd1, hd2, ha2, hd4, hd5, hd6, hd7, hd8, hd9⟩
+  exact ⟨_, h
+      |>.jumpdest hd0
+      |>.pop hd1
+      |>.push1 1 hd2 ha2 (by rd_ov)
+      |>.swap4 hd4
+      |>.swap3 hd5
+      |>.pop hd6
+      |>.pop hd7
+      |>.pop hd8
+      |>.jump hd9 hret⟩
+
+
+
 end Reasoning.Reach
