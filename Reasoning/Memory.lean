@@ -131,27 +131,111 @@ theorem mload_after_mstore {mem : ByteArray} {a w : U256} (hmod : mem.size % 32 
   have hg : grow m [(a, 32)] = m := grow_of_le (by rw [hsz]; exact hle)
   exact ⟨hg, by rw [hg]; exact mload_mstore w hle⟩
 
+/-! ## The memory after MSTORE -/
+
+/-- The memory after MSTORE of `word` at `a`: the growth for the 32 bytes, then the write.  This is
+    the memory `RD.mstoreWord` produces. -/
+def writeWord (mem : ByteArray) (a word : U256) : ByteArray :=
+  memoryWrite (grow mem [(a, 32)]) a.toNat (wordBytes word)
+
+theorem le_size_grow_word {mem : ByteArray} (hmod : mem.size % 32 = 0) (a : U256) :
+    a.toNat + 32 ≤ (grow mem [(a, 32)]).size :=
+  le_size_grow (n := 32) hmod (by decide)
+
+theorem size_writeWord {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    (writeWord mem a w).size = max mem.size (ceil32 (a.toNat + 32)) := by
+  unfold writeWord
+  rw [size_memoryWrite_wordBytes w (le_size_grow_word hmod a)]
+  exact size_grow (n := 32) hmod (by decide)
+
+theorem size_writeWord_mod {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    (writeWord mem a w).size % 32 = 0 := by
+  unfold writeWord
+  rw [size_memoryWrite_wordBytes w (le_size_grow_word hmod a)]
+  exact size_grow_mod hmod _
+
+theorem le_size_writeWord {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    mem.size ≤ (writeWord mem a w).size := by
+  rw [size_writeWord hmod]; exact Nat.le_max_left _ _
+
+theorem add_le_size_writeWord {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    a.toNat + 32 ≤ (writeWord mem a w).size := by
+  rw [size_writeWord hmod]; exact Nat.le_trans (le_ceil32 _) (Nat.le_max_right _ _)
+
+/-- A word written inside memory needs no growth. -/
+theorem writeWord_of_le {mem : ByteArray} {a : U256} (w : U256) (h : a.toNat + 32 ≤ mem.size) :
+    writeWord mem a w = memoryWrite mem a.toNat (wordBytes w) := by
+  unfold writeWord; rw [grow_of_le h]
+
+/-- The 32 bytes at the written place are the word's. -/
+theorem memoryReadBytes_writeWord_self {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    memoryReadBytes (writeWord mem a w) a.toNat 32 = wordBytes w := by
+  have := memoryReadBytes_memoryWrite (memory := grow mem [(a, 32)]) (start := a.toNat)
+    (value := wordBytes w) (by rw [size_wordBytes]; exact le_size_grow_word hmod a)
+  rwa [size_wordBytes] at this
+
+/-- MLOAD at the written place gives the word. -/
+theorem loadWord_writeWord_self {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    loadWord (memoryReadBytes (writeWord mem a w) a.toNat 32) 0 32 = w := by
+  rw [memoryReadBytes_writeWord_self hmod, loadWord_wordBytes]
+
+/-- A read of memory that the write does not touch gives what memory held. -/
+theorem memoryReadBytes_writeWord_of_disjoint {mem : ByteArray} {a : U256} {s k : Nat}
+    (hmod : mem.size % 32 = 0) (w : U256) (hwin : s + k ≤ mem.size)
+    (hd : s + k ≤ a.toNat ∨ a.toNat + 32 ≤ s) :
+    memoryReadBytes (writeWord mem a w) s k = memoryReadBytes mem s k := by
+  unfold writeWord
+  rw [memoryReadBytes_memoryWrite_of_disjoint
+      (by rw [size_wordBytes]; exact le_size_grow_word hmod a) (by rw [size_wordBytes]; exact hd),
+    memoryReadBytes_grow _ hwin]
+
 /-! ## Scratch memory hashed for mapping slots
 
 solc writes a mapping key at offset 0 and the mapping's slot at offset 32, then hashes the 64
 bytes: the slot of `mapping[key]` is `keccak (wordBytes key ++ wordBytes slot)`. -/
 
-/-- Memory with `key` at offset 0 and `slot` at offset 32. -/
+/-- Memory after MSTORE of `key` at 0, then of `slot` at 32. -/
 def twoWordHashMem (key slot : U256) (mem : ByteArray) : ByteArray :=
-  memoryWrite (memoryWrite mem 0 (wordBytes key)) 32 (wordBytes slot)
+  writeWord (writeWord mem 0 key) 32 slot
 
-theorem size_twoWordHashMem {key slot : U256} {mem : ByteArray} (h : 64 ≤ mem.size) :
-    (twoWordHashMem key slot mem).size = mem.size := by
+theorem size_twoWordHashMem_mod {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
+    (twoWordHashMem key slot mem).size % 32 = 0 :=
+  size_writeWord_mod (size_writeWord_mod hmod _ _) _ _
+
+theorem size_twoWordHashMem {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0)
+    (h : 64 ≤ mem.size) : (twoWordHashMem key slot mem).size = mem.size := by
   unfold twoWordHashMem
-  rw [size_memoryWrite_wordBytes _ (by rw [size_memoryWrite_wordBytes _ (by omega)]; omega),
-    size_memoryWrite_wordBytes _ (by omega)]
+  rw [size_writeWord (size_writeWord_mod hmod _ _), size_writeWord hmod]
+  have h1 : ceil32 ((0 : U256).toNat + 32) = 32 := by decide
+  have h2 : ceil32 ((32 : U256).toNat + 32) = 64 := by decide
+  rw [h1, h2]; omega
+
+theorem le_size_twoWordHashMem {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
+    64 ≤ (twoWordHashMem key slot mem).size :=
+  add_le_size_writeWord (size_writeWord_mod hmod _ _) (32 : U256) slot
 
 /-- The 64 bytes hashed are the key's bytes then the slot's. -/
-theorem twoWordHashMem_read64 {key slot : U256} {mem : ByteArray} (h : 64 ≤ mem.size) :
+theorem twoWordHashMem_read64 {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
     memoryReadBytes (twoWordHashMem key slot mem) 0 64 = wordBytes key ++ wordBytes slot := by
-  have := memoryReadBytes_memoryWrite_memoryWrite (memory := mem) (s := 0)
-    (a := wordBytes key) (b := wordBytes slot) (by simp; omega)
-  simpa [twoWordHashMem] using this
+  have hm1 := size_writeWord_mod hmod (0 : U256) key
+  have hle1 := add_le_size_writeWord hmod (0 : U256) key
+  have hle2 := add_le_size_writeWord hm1 (32 : U256) slot
+  have h0 : (0 : U256).toNat = 0 := rfl
+  have h32 : (32 : U256).toNat = 32 := rfl
+  rw [h0] at hle1; rw [h32] at hle2
+  -- Split the 64 bytes into the two words.
+  have hsplit := memoryReadBytes_memoryWrite_eq_append (memory := grow (writeWord mem 0 key) [(32, 32)])
+    (value := wordBytes slot) (s := 0) (k := 32)
+    (by rw [size_wordBytes]; simpa [h32] using le_size_grow_word hm1 (32 : U256))
+  rw [size_wordBytes] at hsplit
+  unfold twoWordHashMem
+  unfold writeWord at hsplit ⊢
+  rw [h32]
+  simp only [Nat.zero_add] at hsplit
+  rw [hsplit, memoryReadBytes_grow _ (by simpa [writeWord] using hle1)]
+  have := memoryReadBytes_writeWord_self (mem := mem) hmod (0 : U256) key
+  unfold writeWord at this
+  exact congrArg (· ++ wordBytes slot) this
 
 /-! ## The function selector -/
 
