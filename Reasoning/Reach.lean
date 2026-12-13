@@ -90,6 +90,36 @@ theorem run_of_stopped {bound : Nat} {e : Evm fork Nat} (hb : e.gas ≤ bound)
 
 /-! ## Cursors -/
 
+/-- A transaction state without its EIP-7928 read records (`accountReads`, `storageReads`).
+    Reads are recorded by every access, at every fork, and no refinement observes them, so the
+    cursor pins the state only up to them. -/
+def dropReads (st : TransactionState) : TransactionState :=
+  { st with accountReads := ∅, storageReads := ∅ }
+
+@[simp] theorem dropReads_recordStorageRead (st : TransactionState) (a : Address) (k : Bytes32) :
+    dropReads (st.recordStorageRead a k) = dropReads st := rfl
+
+@[simp] theorem dropReads_recordAccountRead (st : TransactionState) (a : Address) :
+    dropReads (st.recordAccountRead a) = dropReads st := rfl
+
+@[simp] theorem dropReads_dropReads (st : TransactionState) : dropReads (dropReads st) = dropReads st :=
+  rfl
+
+theorem getStorage_dropReads (st : TransactionState) (a : Address) (k : Bytes32) :
+    (dropReads st).getStorage a k = st.getStorage a k := rfl
+
+theorem getTransientStorage_dropReads (st : TransactionState) (a : Address) (k : Bytes32) :
+    (dropReads st).getTransientStorage a k = st.getTransientStorage a k := rfl
+
+/-- States equal up to reads read the same storage. -/
+theorem getStorage_of_dropReads {a b : TransactionState} (h : dropReads a = dropReads b)
+    (addr : Address) (k : Bytes32) : a.getStorage addr k = b.getStorage addr k := by
+  rw [← getStorage_dropReads a, h, getStorage_dropReads]
+
+theorem getTransientStorage_of_dropReads {a b : TransactionState} (h : dropReads a = dropReads b)
+    (addr : Address) (k : Bytes32) : a.getTransientStorage addr k = b.getTransientStorage addr k := by
+  rw [← getTransientStorage_dropReads a, h, getTransientStorage_dropReads]
+
 /-- The opcode at `pc` of `code`, at `fork`; none past the end of the code. -/
 def opAt (fork : Fork) (code : ByteArray) (pc : Nat) : Option Op :=
   if h : pc < code.size then Op.ofByte fork code[pc] else none
@@ -119,9 +149,10 @@ structure Pinned (code : ByteArray) (msg : Message fork) (pc : Nat) (stk : List 
   hStack : e.stack.val = stk
   hMemory : e.memory = mem
   hReturnData : e.returnData = rdata
-  hState : e.state = st
+  hState : dropReads e.state = dropReads st
   hRunning : e.running = true
   hError : e.error = none
+  hOutput : e.output = .empty
 
 /-- The reach-cursor: the run of `e0` is unconstrained, or is the run of a frame pinned at the
     cursor with gas `g - C`. -/
@@ -163,7 +194,7 @@ theorem RD.initState {state : TransactionState} {substate : Substate}
     (hcode : msg.code = code) (hg : g ≤ msg.gas) :
     RD fork code msg g (startFrame msg state substate g) 0 [] .empty .empty state 0 := by
   subst hcode
-  refine RD.start rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ ?_ (Nat.zero_le _) hg
+  refine RD.start rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ ?_ (Nat.zero_le _) hg
   simp [startFrame]
 
 theorem RD.pack (h : RD fork code msg g e0 pc stk mem rdata st C) :
@@ -251,6 +282,31 @@ theorem RD.charged {op : Op} {run : Evm fork Nat → Except EvmError (Evm fork N
     rw [hs, hc]
     rfl
 
+/-- The most general stepper: the run of each pinned frame is unconstrained, or is the run of a
+    frame pinned at the next cursor holding at most its gas.  The new counter is existential:
+    it serves instructions whose price depends on what the cursor does not pin (the warm/cold
+    access sets of the substate). -/
+theorem RD.exists_next {pc' : Nat} {stk' : List U256} {mem' rdata' : ByteArray}
+    {st' : TransactionState}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hstep : ∀ e : Evm fork Nat, Pinned code msg pc stk mem rdata st e → e.gas = g - C →
+      e.gas ≤ msg.gas →
+      unconstrained (run fork msg.gas e) ∨
+      ∃ e', run fork msg.gas e = run fork msg.gas e' ∧
+        Pinned code msg pc' stk' mem' rdata' st' e' ∧ e'.gas ≤ e.gas) :
+    ∃ C', RD fork code msg g e0 pc' stk' mem' rdata' st' C' := by
+  rcases h with hu | ⟨e, hrun, hp, hgas, hC, hg⟩
+  · exact ⟨C, Or.inl hu⟩
+  rcases hstep e hp hgas (by omega) with hu | ⟨e', hrun', hp', hle⟩
+  · exact ⟨C, Or.inl (by rw [hrun]; exact hu)⟩
+  · exact ⟨g - e'.gas, Or.inr ⟨e', hrun.trans hrun', hp', by omega, by omega, hg⟩⟩
+
+/-- A step to the next frame, as a fact about runs. -/
+theorem run_next_of_step {e e' : Evm fork Nat} (hb : e.gas ≤ msg.gas) (hrun : e.running = true)
+    (hs : step fork e = .ok (.next e')) :
+    run fork msg.gas e = run fork msg.gas e' ∧ e'.gas ≤ e.gas :=
+  ⟨run_of_step_next hb hrun hs, Logic.Step.gasHeld_le (Logic.Step.next hrun hs)⟩
+
 end Basic
 
 /-- `instruction fork op` for a concrete opcode, by unfolding the table. -/
@@ -265,7 +321,7 @@ macro_rules
   | `(tactic| pinned_post $cons) =>
     `(tactic| (intro e hp _; exact ⟨_, $cons hp.hStack, fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp, by simp [hp.hMemory],
-        hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩))
+        hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩))
 
 section Ops
 
@@ -482,7 +538,7 @@ theorem RD.push {n : Fin 33} {stk : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, pushN_of_length_lt (room_of hp.hStack hov), fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp [hp.hStack, hp.hCode, hp.hPc],
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-- PUSHn with `n ≥ 1`, with its immediate given as `argv`. -/
 theorem RD.pushConst {n : Fin 33} {stk : List U256} (argv : U256)
@@ -516,7 +572,7 @@ theorem RD.dup (n : Fin 16) {x : U256} {stk : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, dupN_of_getElem? (by rw [hp.hStack]; exact hx) (room_of hp.hStack hov), fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp [hp.hStack],
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-- SWAP(n + 1): exchange the top with the word at depth `n + 1`. -/
 theorem RD.swap (n : Fin 16) {top x : U256} {rest : List U256}
@@ -526,7 +582,7 @@ theorem RD.swap (n : Fin 16) {top x : U256} {rest : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, swapN_of_getElem? hp.hStack hx, fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp,
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-! ### Control flow -/
 
@@ -537,7 +593,7 @@ theorem RD.jumpdest {stk : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, jumpdestStep_eq e, fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp [hp.hStack],
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-- JUMP to a valid destination, as a charge. -/
 theorem jumpStep_charged {e : Evm fork Nat} {d : U256} {rest : List U256}
@@ -576,7 +632,7 @@ theorem RD.jump {a : U256} {t : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, jumpStep_charged hp.hStack (by rw [hp.hJumps]; exact hjd), fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, rfl, rfl,
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-- JUMPI **taken** (condition `b ≠ 0`) to a valid destination `a`. -/
 theorem RD.jumpiT {a b : U256} {t : List U256}
@@ -587,7 +643,7 @@ theorem RD.jumpiT {a b : U256} {t : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, jumpiStep_charged hp.hStack hb (by rw [hp.hJumps]; exact hjd), fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, rfl, rfl,
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-- JUMPI **not taken** (condition `b = 0`): falls through to `pc + 1`. -/
 theorem RD.jumpiNT {a b : U256} {t : List U256}
@@ -598,7 +654,7 @@ theorem RD.jumpiNT {a b : U256} {t : List U256}
   exact RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, jumpiStep_zero hp.hStack, fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl,
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-! ### EXP and KECCAK256 -/
 
@@ -619,7 +675,7 @@ theorem RD.keccak256 {a b : U256} {t : List U256}
     have hq := keccak256Step_cons hp.hStack
     rw [hp.hMemory] at hq
     exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
-      hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+      hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-! ### Memory words -/
 
@@ -633,7 +689,7 @@ theorem RD.genMload {a : U256} {t : List U256}
     have hq := mloadStep_cons hp.hStack
     rw [hp.hMemory] at hq
     exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
-      hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+      hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 theorem RD.genMstore {a b : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
@@ -645,7 +701,7 @@ theorem RD.genMstore {a b : U256} {t : List U256}
     have hq := mstoreStep_cons hp.hStack
     rw [hp.hMemory] at hq
     exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
-      hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+      hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 theorem RD.genMstore8 {a b : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
@@ -657,7 +713,7 @@ theorem RD.genMstore8 {a b : U256} {t : List U256}
     have hq := mstore8Step_cons hp.hStack
     rw [hp.hMemory] at hq
     exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
-      hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+      hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 theorem RD.calldataload {a : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
@@ -666,7 +722,7 @@ theorem RD.calldataload {a : U256} {t : List U256}
   RD.charged h hdec (by instr_table) fun e hp _ =>
     ⟨_, calldataloadStep_cons hp.hStack, fun gas _ =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp [hp.hMessage],
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 /-! ### Reads of the frame -/
 
@@ -684,7 +740,7 @@ theorem RD.read {op : Op} {cost : Nat} {value : Evm fork Nat → U256} {v : U256
     ⟨_, readFrame_of_length_lt (room_of hp.hStack hov), fun gas hgas' =>
       ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc],
         by subst hgas'; simp [hp.hStack, hval e hp hgas],
-        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError⟩, rfl⟩⟩
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
 theorem RD.callvalue {stk : List U256}
     (h : RD fork code msg g e0 pc stk mem rdata st C)
@@ -786,4 +842,626 @@ theorem RD.prevrandao {stk : List U256} (hfork : .paris ≤ fork)
 
 end Ops
 
+/-! ## Terminals -/
+
+/-- The run of `e0` is unconstrained, or ends in a frame with `P`. -/
+def RDend (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) (P : Evm fork Nat → Prop) :
+    Prop :=
+  unconstrained (run fork msg.gas e0) ∨ ∃ r, run fork msg.gas e0 = .ok r ∧ P r
+
+/-- Halting success with output `o` and final state `st`. -/
+def RDret (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) (st : TransactionState)
+    (o : ByteArray) : Prop :=
+  RDend fork msg e0 fun r => r.error = none ∧ r.output = o ∧ dropReads r.state = dropReads st
+
+/-- Halting revert. -/
+def RDrev (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
+  RDend fork msg e0 fun r => r.error = some .revert
+
+/-- Halting on a state change in a static frame. -/
+def RDstatic (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
+  RDend fork msg e0 fun r => r.error = some .writeInStaticContext
+
+/-- Halting on `INVALID` (`0xFE`). -/
+def RDinvalid (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
+  RDend fork msg e0 fun r => r.error = some (.invalidOpcode 0xFE)
+
+section Terminals
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {stk : List U256} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+theorem RDend.mono {P Q : Evm fork Nat → Prop} (h : RDend fork msg e0 P)
+    (hpq : ∀ r, P r → Q r) : RDend fork msg e0 Q :=
+  h.imp id fun ⟨r, hr, hp⟩ => ⟨r, hr, hpq r hp⟩
+
+/-- End the fold: a pinned frame's run is unconstrained or ends with `P`. -/
+theorem RD.finish {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hend : ∀ e : Evm fork Nat, Pinned code msg pc stk mem rdata st e → e.gas = g - C →
+      e.gas ≤ msg.gas →
+      unconstrained (run fork msg.gas e) ∨ ∃ r, run fork msg.gas e = .ok r ∧ P r) :
+    RDend fork msg e0 P := by
+  rcases h with hu | ⟨e, hrun, hp, hgas, hC, hg⟩
+  · exact Or.inl hu
+  · rw [RDend, hrun]; exact hend e hp hgas (by omega)
+
+/-- A halting instruction: out of gas below `cost`, else a step to a stopped frame with `P`. -/
+theorem RD.halt {cost : Nat} {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hstep : ∀ e : Evm fork Nat, Pinned code msg pc stk mem rdata st e →
+      (e.gas < cost → step fork e = .error .outOfGas) ∧
+      (cost ≤ e.gas → ∃ e', step fork e = .ok (.next e') ∧ e'.running = false ∧ P e')) :
+    RDend fork msg e0 P := by
+  refine RD.finish h fun e hp _ hb => ?_
+  obtain ⟨hoog, hok⟩ := hstep e hp
+  by_cases gg : e.gas < cost
+  · exact Or.inl (Or.inl ⟨_, run_of_step_error hb hp.hRunning (hoog gg) rfl, rfl⟩)
+  · obtain ⟨e', hs, hstop, hP⟩ := hok (by omega)
+    have hle : e'.gas ≤ e.gas := Logic.Step.gasHeld_le (Logic.Step.next hp.hRunning hs)
+    exact Or.inr ⟨e', (run_of_step_next hb hp.hRunning hs).trans
+      (run_of_stopped (by omega) hstop), hP⟩
+
+/-- An instruction that fails without aborting, so the frame halts exceptionally. -/
+theorem RD.fail {err : EvmError} {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hstep : ∀ e : Evm fork Nat, Pinned code msg pc stk mem rdata st e →
+      step fork e = .error err ∨ step fork e = .error .outOfGas)
+    (hab : err.aborts = false) (hP : ∀ e : Evm fork Nat, P (exceptionalHalt e err)) :
+    RDend fork msg e0 P := by
+  refine RD.finish h fun e hp _ hb => ?_
+  rcases hstep e hp with hs | hs
+  · exact Or.inr ⟨_, run_of_step_error hb hp.hRunning hs hab, hP e⟩
+  · exact Or.inl (Or.inl ⟨_, run_of_step_error hb hp.hRunning hs rfl, rfl⟩)
+
+/-- A halting instruction whose run is a charge of `cost` mapped to a stopped frame. -/
+theorem RD.chargedHalt {op : Op} {run : Evm fork Nat → Except EvmError (Evm fork Nat)}
+    {cost : Nat} {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some op) (hrun : instruction fork op = some run)
+    (heq : ∀ e, Pinned code msg pc stk mem rdata st e →
+      ∃ f : Nat → Evm fork Nat, run e = (GasMeter.charge e.gas cost).map f ∧
+        ∀ gas, (f gas).running = false ∧ P (f gas)) :
+    RDend fork msg e0 P := by
+  refine RD.halt (cost := cost) h fun e hp => ?_
+  have hs := step_of_pinned hp hdec hrun
+  obtain ⟨f, hf, hpost⟩ := heq e hp
+  rw [hf] at hs
+  constructor
+  · intro hlt'
+    rw [hs]
+    simp [GasMeter.charge, hlt', Except.map, Functor.map]
+  · intro hle
+    have hc : GasMeter.charge e.gas cost = .ok (e.gas - cost) := by
+      simp [GasMeter.charge, Nat.not_lt.mpr hle]
+    refine ⟨f (e.gas - cost), ?_, (hpost _).1, (hpost _).2⟩
+    rw [hs, hc]
+    rfl
+
+/-- RETURN: halting success with the bytes of (grown) memory at `[off, off + len)`. -/
+theorem RD.genRet {off len : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .return) :
+    RDret fork msg e0 st (memoryReadBytes (grow mem [(off, len)]) off.toNat len.toNat) :=
+  RD.chargedHalt (cost := growCost mem [(off, len)]) h hdec (by instr_table) fun e hp => by
+    have hq := returnStep_cons hp.hStack
+    rw [hp.hMemory] at hq
+    exact ⟨_, hq, fun _ => ⟨rfl, hp.hError, rfl, hp.hState⟩⟩
+
+/-- RETURN, with its output given as `o`. -/
+theorem RD.ret {off len : U256} {t : List U256} (o : ByteArray)
+    (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .return)
+    (ho : memoryReadBytes (grow mem [(off, len)]) off.toNat len.toNat = o) :
+    RDret fork msg e0 st o :=
+  ho ▸ RD.genRet h hdec
+
+/-- STOP: halting success with empty output. -/
+theorem RD.stop (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .stop) :
+    RDret fork msg e0 st .empty :=
+  RD.chargedHalt (cost := 0) h hdec (by instr_table) fun e hp =>
+    ⟨fun _ => { e with running := false, pc := e.pc + 1 },
+      by simp [stopStep_eq, GasMeter.charge, Except.map], fun _ =>
+      ⟨rfl, hp.hError, hp.hOutput, hp.hState⟩⟩
+
+/-- REVERT (from Byzantium). -/
+theorem RD.genRev {off len : U256} {t : List U256} (hfork : .byzantium ≤ fork)
+    (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .revert) :
+    RDrev fork msg e0 :=
+  RD.chargedHalt (run := revertStep) (cost := growCost mem [(off, len)]) h hdec
+    (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep, hfork,
+      HOrElse.hOrElse, OrElse.orElse, Option.orElse])
+    fun e hp => by
+      have hq := returnStep_cons hp.hStack
+      rw [hp.hMemory] at hq
+      obtain ⟨f, hf, hstop⟩ : ∃ f : Nat → Evm fork Nat,
+          returnStep e = (GasMeter.charge e.gas (growCost mem [(off, len)])).map f ∧
+            ∀ gas, (f gas).running = false := ⟨_, hq, fun _ => rfl⟩
+      refine ⟨fun gas => { f gas with error := some .revert }, ?_, fun gas => ⟨hstop gas, rfl⟩⟩
+      rw [revertStep_eq, hf]
+      cases GasMeter.charge e.gas (growCost mem [(off, len)]) <;> rfl
+
+theorem RD.rev {off len : U256} {t : List U256} (hfork : .byzantium ≤ fork)
+    (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .revert) :
+    RDrev fork msg e0 :=
+  RD.genRev hfork h hdec
+
+/-- The byte `0xFE` is no opcode at any fork. -/
+theorem ofByte_fe : Op.ofByte fork 0xFE = none := by
+  have hd : Op.decode 0xFE = none := by decide
+  simp [Op.ofByte, hd]
+
+/-- INVALID (`0xFE`): the frame halts exceptionally with `invalidOpcode 0xFE`. -/
+theorem RD.invalid (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hlt : pc < code.size) (hbyte : code[pc] = 0xFE) :
+    RDinvalid fork msg e0 :=
+  RD.fail h (fun e hp => by
+    left
+    have hlt' : e.pc < e.code.size := by rw [hp.hPc, hp.hCode]; exact hlt
+    have hb : e.code[e.pc] = 0xFE := by simp only [hp.hPc, hp.hCode]; exact hbyte
+    rw [step_of_ofByte_eq_none hlt' (by rw [hb]; exact ofByte_fe), hb]) rfl (fun _ => rfl)
+
+end Terminals
+
+/-! ## From terminals to Stele refinement
+
+At the `Nat` meter, `EVM.Ξ` is the run of the frame the message starts with (`Ξ_eq_run`), so a
+terminal over `startFrame msg state substate g` is a fact about `Ξ`.  The eliminators fold the
+`unconstrained` alternative into `runtimeRefinementFor.unconstrained` once. -/
+
+section Refine
+
+open Stele
+
+variable {cfg : Config} {contract : ContractDecl} {immutables : Store}
+  {msg : Message fork} {state : TransactionState} {substate : Substate} {g : Nat}
+  {held : GasMeter.gasHeld g ≤ msg.gas}
+
+/-- When a contract has no `receive`/`fallback`, a successful `dispatchMsg` is a successful
+    selector dispatch. -/
+theorem selectorDispatchMsg_eq_some_of_dispatchMsg_eq_some
+    {calldata : ByteArray} {transition : TransitionDecl}
+    (hreceive : contract.receive = none) (hfallback : contract.fallback = none)
+    (h : dispatchMsg contract calldata = some transition) :
+    selectorDispatchMsg contract calldata = some transition := by
+  unfold dispatchMsg at h
+  cases hsel : selectorDispatchMsg contract calldata with
+  | none =>
+      have hrd : receiveDispatchMsg contract calldata = none := by
+        simp [receiveDispatchMsg, hreceive]
+      rw [hsel, hrd, hfallback] at h
+      simp at h
+  | some selected =>
+      rw [hsel] at h
+      simpa using h
+
+/-- A terminal over the starting frame, as a fact about `Ξ`. -/
+theorem RDend.xi {P : Evm fork Nat → Prop}
+    (h : RDend fork msg (startFrame msg state substate g) P) :
+    unconstrained (EVM.Ξ fork msg state substate g held)
+    ∨ ∃ r, EVM.Ξ fork msg state substate g held = .ok r ∧ P r := by
+  rw [Ξ_eq_run]; exact h
+
+/-- Eliminate a terminal into a `runtimeRefinementFor`: the unconstrained alternative is the
+    `unconstrained` case; the continuation receives the frame `Ξ` ends with. -/
+theorem RDend.reEquivElim {P : Evm fork Nat → Prop}
+    (h : RDend fork msg (startFrame msg state substate g) P)
+    (k : ∀ r, EVM.Ξ fork msg state substate g held = .ok r → P r →
+      runtimeRefinementFor fork cfg contract msg state substate g held immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables := by
+  rcases RDend.xi (held := held) h with hu | ⟨r, hr, hp⟩
+  · exact .unconstrained hu
+  · exact k r hr hp
+
+/-- A revert, where Stele finds no entry point. -/
+theorem RDrev.reEquivNoDispatch
+    (h : RDrev fork msg (startFrame msg state substate g))
+    (hd : dispatchMsg contract msg.data = none) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hrev => .execution (.noMatch hd) (.noMatch hr hrev rfl)
+
+/-- A revert, where Stele dispatches to `t` but its calldata does not decode. -/
+theorem RDrev.reEquivDecodingFailed {t : TransitionDecl}
+    (h : RDrev fork msg (startFrame msg state substate g))
+    (hd : dispatchMsg contract msg.data = some t)
+    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
+              (transitionSignature t).paramTypes msg.data = none)
+    (hfallback : contract.fallback = none := by rfl)
+    (hreceive : contract.receive = none := by rfl) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hrev =>
+    .execution (.decodingFailed
+      (selectorDispatchMsg_eq_some_of_dispatchMsg_eq_some hreceive hfallback hd) hdec)
+      (.decodingFailed hr hrev rfl)
+
+/-- The dispatched Stele body runs to `actRes`, and `Ξ`'s result is related to it. -/
+theorem reEquiv_execution {t : TransitionDecl} {callargs} {actRes : ExecResult fork Nat}
+    (hd : dispatchMsg contract msg.data = some t)
+    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs
+              t.body actRes immutables)
+    (hequiv : execResultsEquiv (EVM.Ξ fork msg state substate g held) actRes
+              (.abi t.returnType))
+    (hfallback : contract.fallback = none := by rfl)
+    (hreceive : contract.receive = none := by rfl) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  .execution
+    (.intro (selectorDispatchMsg_eq_some_of_dispatchMsg_eq_some hreceive hfallback hd) rfl hdec
+      hbody)
+    hequiv
+
+/-- The `receive` transition runs to `actRes`, and `Ξ`'s result is related to it. -/
+theorem reEquiv_receiveExecution {t : TransitionDecl} {actRes : ExecResult fork Nat}
+    (hreceive : receiveDispatchMsg contract msg.data = some t)
+    (hparams : t.params = []) (hreturn : t.returnType = [])
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) ∅ t.body
+              actRes immutables)
+    (hequiv : execResultsEquiv (EVM.Ξ fork msg state substate g held) actRes (.abi [])) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  .execution (.receive hreceive hparams hreturn hbody) hequiv
+
+/-- A static halt, where the dispatched Stele body halts in static mode too. -/
+theorem RDstatic.reEquivStaticHalt {t : TransitionDecl} {callargs}
+    (h : RDstatic fork msg (startFrame msg state substate g))
+    (hd : dispatchMsg contract msg.data = some t)
+    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs
+              t.body .staticViolation immutables)
+    (hfallback : contract.fallback = none := by rfl)
+    (hreceive : contract.receive = none := by rfl) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hst =>
+    reEquiv_execution hd hdec hbody (.staticHalt hr hst rfl) hfallback hreceive
+
+/-- The `receive` twin of `RDstatic.reEquivStaticHalt`. -/
+theorem RDstatic.reEquivReceiveStaticHalt {t : TransitionDecl}
+    (h : RDstatic fork msg (startFrame msg state substate g))
+    (hreceive : receiveDispatchMsg contract msg.data = some t)
+    (hparams : t.params = []) (hreturn : t.returnType = [])
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) ∅ t.body
+              .staticViolation immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hst =>
+    reEquiv_receiveExecution hreceive hparams hreturn hbody (.staticHalt hr hst rfl)
+
+/-- An `INVALID` halt, where the dispatched Stele body reverts. -/
+theorem RDinvalid.reEquivInvalidHalt {t : TransitionDecl} {callargs}
+    (h : RDinvalid fork msg (startFrame msg state substate g))
+    (hd : dispatchMsg contract msg.data = some t)
+    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs
+              t.body .reverted immutables)
+    (hfallback : contract.fallback = none := by rfl)
+    (hreceive : contract.receive = none := by rfl) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hinv =>
+    reEquiv_execution hd hdec hbody (.invalidHalt hr hinv rfl) hfallback hreceive
+
+/-- A revert, where the dispatched Stele body reverts. -/
+theorem RDrev.reEquivExecutionRevert {t : TransitionDecl} {callargs}
+    (h : RDrev fork msg (startFrame msg state substate g))
+    (hd : dispatchMsg contract msg.data = some t)
+    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs
+              t.body .reverted immutables)
+    (hfallback : contract.fallback = none := by rfl)
+    (hreceive : contract.receive = none := by rfl) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun _ hr hrev =>
+    reEquiv_execution hd hdec hbody (.revert hr hrev rfl) hfallback hreceive
+
+end Refine
+
 end Reasoning.Reach
+
+/-! ## Storage and transient storage -/
+
+section StorageSteps
+
+open EthLib.Base EthLib.Execution.Evm GasCosts
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork}
+
+/-- EIP-2929's access of a storage key, on the substate: whether it was cold, and the substate
+    after. -/
+def storageAccess (fork : Fork) (sub : Substate) (address : Address) (key : Bytes32) :
+    Bool × Substate :=
+  if fork ≥ .berlin then
+    let keys := sub.accessedStorageKeys.getD address ∅
+    let accessed := sub.accessedStorageKeys.insert address (keys.insert key)
+    (key ∉ keys, { sub with accessedStorageKeys := accessed })
+  else (false, sub)
+
+theorem accessStorageKey_eq {Meter : Type} [GasMeter Meter] (e : Evm fork Meter)
+    (address : Address) (key : Bytes32) :
+    accessStorageKey e address key =
+      ((storageAccess fork e.substate address key).1,
+        { e with substate := (storageAccess fork e.substate address key).2 }) := by
+  unfold accessStorageKey storageAccess
+  split <;> rfl
+
+theorem sloadStep_nat {e : Evm fork Nat} {a : U256} {t : List U256}
+    (h : e.stack.val = a :: t) (room : t.length < STACK_LIMIT) :
+    sloadStep e =
+      let acc := storageAccess fork e.substate e.message.currentTarget (U256.toBeBytes a)
+      if e.gas < sloadCost fork acc.1 then .error .outOfGas else
+        .ok { e with
+          stack := ⟨e.state.getStorage e.message.currentTarget (U256.toBeBytes a) :: t,
+            by simp only [List.length_cons]; omega⟩,
+          substate := acc.2, gas := e.gas - sloadCost fork acc.1,
+          state := e.state.recordStorageRead e.message.currentTarget (U256.toBeBytes a),
+          pc := e.pc + 1 } := by
+  have hstack : e.stack = ⟨a :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  have full : ¬ t.length = STACK_LIMIT := by omega
+  simp only [sloadStep, popWord, hstack, Stack.pop, bind, Except.bind, pure, Except.pure,
+    accessStorageKey_eq, chargeGas, GasMeter.charge, recordStorageRead, pushWord, Stack.push,
+    advance]
+  by_cases hg : e.gas < sloadCost fork (storageAccess fork e.substate e.message.currentTarget
+      (U256.toBeBytes a)).1 <;> simp [hg, full] <;> rfl
+
+theorem tloadStep_nat {e : Evm fork Nat} {a : U256} {t : List U256}
+    (h : e.stack.val = a :: t) :
+    tloadStep e = (GasMeter.charge e.gas OPCODE_TLOAD).map fun gas =>
+        { e with
+          stack := ⟨e.state.getTransientStorage e.message.currentTarget (U256.toBeBytes a) :: t,
+            length_cons_le (dropped := [a]) h (by simp)⟩,
+          gas, pc := e.pc + 1 } := by
+  have hstack : e.stack = ⟨a :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  have room : ¬ t.length = STACK_LIMIT := by
+    have := length_cons_le (x := a) (dropped := [a]) h (by simp)
+    simp only [List.length_cons] at this
+    omega
+  simp only [tloadStep, popWord, hstack, Stack.pop, chargeGas, pushWord, Stack.push, advance]
+  rcases hc : GasMeter.charge e.gas OPCODE_TLOAD with _ | _ <;>
+    simp [hc, bind, Except.bind, pure, Except.pure, Except.map, room]
+
+theorem tstoreStep_nat {e : Evm fork Nat} {a v : U256} {t : List U256}
+    (h : e.stack.val = a :: v :: t) (hstatic : e.message.isStatic = false) :
+    tstoreStep e = (GasMeter.charge e.gas OPCODE_TSTORE).map fun gas =>
+        { e with
+          stack := ⟨t, by have := e.stack.property; rw [h] at this; simp at this; omega⟩,
+          state := e.state.setTransientStorage e.message.currentTarget (U256.toBeBytes a) v,
+          gas, pc := e.pc + 1 } := by
+  have hstack : e.stack = ⟨a :: v :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  simp only [tstoreStep, popWord, hstack, Stack.pop, chargeGas, advance]
+  rcases hc : GasMeter.charge e.gas OPCODE_TSTORE with _ | _ <;>
+    simp [hc, hstatic, bind, Except.bind, pure, Except.pure, Except.map]
+
+theorem tstoreStep_static {e : Evm fork Nat} {a v : U256} {t : List U256}
+    (h : e.stack.val = a :: v :: t) (hstatic : e.message.isStatic = true) :
+    tstoreStep e = .error (if e.gas < OPCODE_TSTORE then .outOfGas else .writeInStaticContext) := by
+  have hstack : e.stack = ⟨a :: v :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  simp only [tstoreStep, popWord, hstack, Stack.pop, chargeGas, advance]
+  by_cases hg : e.gas < OPCODE_TSTORE <;>
+    simp [hg, hstatic, GasMeter.charge, bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw]
+
+theorem dropReads_setTransientStorage (x : TransactionState) (a : Address) (k : Bytes32) (v : U256) :
+    Reasoning.Reach.dropReads (x.setTransientStorage a k v) =
+      (Reasoning.Reach.dropReads x).setTransientStorage a k v := rfl
+
+/-- The state after SSTORE writes `v` at `key` of `address`, without its read records. -/
+def sstoreState (st : TransactionState) (address : Address) (key : Bytes32) (v : U256) :
+    TransactionState :=
+  let slots := (st.storageWrites.getD address ∅).insert key v
+  { st with storageWrites := st.storageWrites.insert address slots }
+
+theorem dropReads_of_setStorage {x y : TransactionState} {a : Address} {k : Bytes32} {v : U256}
+    (h : x.setStorage a k v = .ok y) :
+    Reasoning.Reach.dropReads y = Reasoning.Reach.dropReads (sstoreState x a k v) := by
+  unfold TransactionState.setStorage at h
+  split at h
+  · cases h
+  · cases h; rfl
+
+theorem dropReads_sstoreState {x y : TransactionState} (h : Reasoning.Reach.dropReads x = Reasoning.Reach.dropReads y)
+    (a : Address) (k : Bytes32) (v : U256) :
+    Reasoning.Reach.dropReads (sstoreState x a k v) = Reasoning.Reach.dropReads (sstoreState y a k v) := by
+  have : ∀ z : TransactionState, Reasoning.Reach.dropReads (sstoreState z a k v) =
+      sstoreState (Reasoning.Reach.dropReads z) a k v := fun _ => rfl
+  rw [this, this, h]
+
+/-- SSTORE in a frame that is not static: it fails with out of gas or an error that aborts,
+    halts out of gas (once its reads are kept), or writes the slot. -/
+theorem sstoreStep_nat {e : Evm fork Nat} {a v : U256} {t : List U256}
+    (h : e.stack.val = a :: v :: t) (hstatic : e.message.isStatic = false) :
+    (∃ err, sstoreStep e = .error err ∧ (err = .outOfGas ∨ err.aborts = true))
+    ∨ (∃ e', sstoreStep e = .ok e' ∧ e'.running = false ∧ e'.error = some .outOfGas)
+    ∨ (∃ e', sstoreStep e = .ok e' ∧ e'.code = e.code ∧
+        e'.validJumpDestinations = e.validJumpDestinations ∧ e'.message = e.message ∧
+        e'.pc = e.pc + 1 ∧ e'.stack.val = t ∧ e'.memory = e.memory ∧
+        e'.returnData = e.returnData ∧ e'.running = e.running ∧ e'.error = e.error ∧
+        e'.output = e.output ∧ e'.gas ≤ e.gas ∧
+        Reasoning.Reach.dropReads e'.state =
+          Reasoning.Reach.dropReads (sstoreState e.state e.message.currentTarget (U256.toBeBytes a) v)) := by
+  have hstack : e.stack = ⟨a :: v :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  simp only [sstoreStep, hstatic, Bool.false_eq_true, and_false, ite_false, popWord, hstack, Stack.pop,
+    bind, Except.bind, pure, Except.pure, accessStorageKey_eq, recordStorageRead]
+  split
+  · exact Or.inl ⟨_, by simp [throw, throwThe, MonadExceptOf.throw], Or.inl rfl⟩
+  · simp only [refillStateGas, chargeGas, chargeStateGas, GasMeter.refill, GasMeter.charge,
+      GasMeter.chargeState, bind, Except.bind, pure, Except.pure]
+    generalize sstoreCost fork _ _ _ _ = c1
+    generalize sstoreStateGas fork _ _ _ = c2
+    by_cases h1 : e.gas < c1
+    · right; left
+      have hab : EvmError.outOfGas.aborts = false := rfl
+      simp [h1, keepReads, exceptionalHalt, hab]
+    · by_cases h2 : e.gas - c1 < c2
+      · right; left
+        have hab : EvmError.outOfGas.aborts = false := rfl
+        simp [h1, h2, keepReads, exceptionalHalt, hab]
+      · simp only [h1, h2, ite_false, hstatic, Bool.false_eq_true]
+        cases hs : (e.state.recordStorageRead e.message.currentTarget a.toBeBytes).setStorage
+            e.message.currentTarget a.toBeBytes v with
+        | error se =>
+          left
+          exact ⟨.state se, by simp [Except.mapError, keepReads, EvmError.aborts], Or.inr rfl⟩
+        | ok st' =>
+          right; right
+          simp only [Except.mapError, keepReads]
+          refine ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+            by simp only [advance]; omega, ?_⟩
+          show Reasoning.Reach.dropReads st' = _
+          rw [dropReads_of_setStorage hs]
+          rfl
+
+/-- SSTORE in a static frame fails or halts, out of gas or with `writeInStaticContext`. -/
+theorem sstoreStep_static {e : Evm fork Nat} {a v : U256} {t : List U256}
+    (h : e.stack.val = a :: v :: t) (hstatic : e.message.isStatic = true) :
+    (∃ err, sstoreStep e = .error err ∧ (err = .outOfGas ∨ err = .writeInStaticContext))
+    ∨ (∃ e', sstoreStep e = .ok e' ∧ e'.running = false ∧
+        (e'.error = some .outOfGas ∨ e'.error = some .writeInStaticContext)) := by
+  have hstack : e.stack = ⟨a :: v :: t, h ▸ e.stack.property⟩ := Subtype.ext h
+  have hab : EvmError.outOfGas.aborts = false := rfl
+  have hab' : EvmError.writeInStaticContext.aborts = false := rfl
+  unfold sstoreStep
+  by_cases hg : fork ≥ .glamsterdam
+  · left
+    exact ⟨_, by simp [hg, hstatic, throw, throwThe, MonadExceptOf.throw, bind, Except.bind], Or.inr rfl⟩
+  simp only [hg, false_and, ite_false, popWord, hstack, Stack.pop,
+    bind, Except.bind, pure, Except.pure, accessStorageKey_eq, recordStorageRead]
+  split
+  · exact Or.inl ⟨_, by simp [throw, throwThe, MonadExceptOf.throw], Or.inl rfl⟩
+  · simp only [refillStateGas, chargeGas, chargeStateGas, GasMeter.refill, GasMeter.charge,
+      GasMeter.chargeState, bind, Except.bind, pure, Except.pure]
+    generalize sstoreCost fork _ _ _ _ = c1
+    generalize sstoreStateGas fork _ _ _ = c2
+    right
+    by_cases h1 : e.gas < c1
+    · simp [h1, keepReads, exceptionalHalt, hab]
+    · by_cases h2 : e.gas - c1 < c2
+      · simp [h1, h2, keepReads, exceptionalHalt, hab]
+      · simp [h1, h2, hstatic, keepReads, exceptionalHalt, hab', throw, throwThe,
+          MonadExceptOf.throw]
+
+namespace Reasoning.Reach
+open Stele (unconstrained)
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- A step that fails out of gas or with an aborting error, or steps to a frame halted out of gas,
+    leaves the run unconstrained. -/
+theorem unconstrained_of_step {e : Evm fork Nat} (hb : e.gas ≤ msg.gas) (hrun : e.running = true)
+    (h : (∃ err, step fork e = .error err ∧ (err = .outOfGas ∨ err.aborts = true)) ∨
+      (∃ e', step fork e = .ok (.next e') ∧ e'.running = false ∧ e'.error = some .outOfGas)) :
+    unconstrained (run fork msg.gas e) := by
+  rcases h with ⟨err, hs, rfl | hab⟩ | ⟨e', hs, hstop, herr⟩
+  · exact Or.inl ⟨_, run_of_step_error hb hrun hs rfl, rfl⟩
+  · exact Or.inr ⟨err, run_of_step_abort hb hrun hs hab, hab⟩
+  · obtain ⟨hr, hle⟩ := run_next_of_step (msg := msg) hb hrun hs
+    exact Or.inl ⟨e', hr.trans (run_of_stopped (by omega) hstop), herr⟩
+
+theorem RD.sload {a : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .sload) (hov : t.length + 1 ≤ 1024) :
+    ∃ C', RD fork code msg g e0 (pc + 1)
+      (st.getStorage msg.currentTarget (U256.toBeBytes a) :: t) mem rdata st C' :=
+  RD.exists_next h fun e hp _ hb => by
+    have hs := step_of_pinned (run := sloadStep) hp hdec (by instr_table)
+    rw [sloadStep_nat hp.hStack (by simp only [STACK_LIMIT]; omega)] at hs
+    by_cases hg : e.gas < sloadCost fork
+        (storageAccess fork e.substate e.message.currentTarget (U256.toBeBytes a)).1
+    · simp only [hg, ite_true, Functor.map, Except.map] at hs
+      exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inl ⟨_, hs, Or.inl rfl⟩))
+    · simp only [hg, ite_false, Functor.map, Except.map] at hs
+      obtain ⟨hr, hle⟩ := run_next_of_step (msg := msg) hb hp.hRunning hs
+      refine Or.inr ⟨_, hr, ⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], ?_, hp.hMemory,
+        hp.hReturnData, by simp [hp.hState], hp.hRunning, hp.hError, hp.hOutput⟩, hle⟩
+      simp [getStorage_of_dropReads hp.hState, hp.hMessage]
+
+theorem RD.sstore {a v : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .sstore) (hstatic : msg.isStatic = false) :
+    ∃ C', RD fork code msg g e0 (pc + 1) t mem rdata
+      (sstoreState st msg.currentTarget (U256.toBeBytes a) v) C' :=
+  RD.exists_next h fun e hp _ hb => by
+    have hs := step_of_pinned (run := sstoreStep) hp hdec (by instr_table)
+    rcases sstoreStep_nat hp.hStack (by rw [hp.hMessage]; exact hstatic) with
+      ⟨err, he, herr⟩ | ⟨e', he, hstop, herr⟩ | ⟨e', he, hc, hj, hm, hpc, hstk, hmem, hrd, hr, hE, hO,
+        hle, hst⟩
+    · rw [he] at hs
+      exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inl ⟨err, hs, herr⟩))
+    · rw [he] at hs
+      exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inr ⟨e', hs, hstop, herr⟩))
+    · rw [he] at hs
+      obtain ⟨hrun, hle'⟩ := run_next_of_step (msg := msg) hb hp.hRunning hs
+      refine Or.inr ⟨e', hrun, ⟨hc.trans hp.hCode, hj.trans hp.hJumps, hm.trans hp.hMessage,
+        by rw [hpc, hp.hPc], hstk, hmem.trans hp.hMemory, hrd.trans hp.hReturnData, ?_,
+        hr.trans hp.hRunning, hE.trans hp.hError, hO.trans hp.hOutput⟩, hle'⟩
+      rw [hst, hp.hMessage]
+      exact dropReads_sstoreState hp.hState _ _ _
+
+theorem RD.sstoreStatic {a v : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .sstore) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.finish h fun e hp _ hb => by
+    have hs := step_of_pinned (run := sstoreStep) hp hdec (by instr_table)
+    rcases sstoreStep_static hp.hStack (by rw [hp.hMessage]; exact hstatic) with
+      ⟨err, he, rfl | rfl⟩ | ⟨e', he, hstop, herr | herr⟩
+    · rw [he] at hs
+      exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inl ⟨_, hs, Or.inl rfl⟩))
+    · rw [he] at hs
+      exact Or.inr ⟨_, run_of_step_error hb hp.hRunning hs rfl, rfl⟩
+    · rw [he] at hs
+      exact Or.inl (unconstrained_of_step hb hp.hRunning (Or.inr ⟨e', hs, hstop, herr⟩))
+    · rw [he] at hs
+      obtain ⟨hr, hle⟩ := run_next_of_step (msg := msg) hb hp.hRunning hs
+      exact Or.inr ⟨e', hr.trans (run_of_stopped (by omega) hstop), herr⟩
+
+theorem RD.tload {a : U256} {t : List U256} (hfork : .dencun ≤ fork)
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .tload) :
+    RD fork code msg g e0 (pc + 1)
+      (st.getTransientStorage msg.currentTarget (U256.toBeBytes a) :: t) mem rdata st (C + 100) :=
+  RD.charged h hdec
+    (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+      environmentStep, accountStep, storageStep, transientStorageStep, hfork,
+      HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl)
+    fun e hp _ => ⟨_, tloadStep_nat hp.hStack, fun gas _ =>
+      ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc],
+        by simp [getTransientStorage_of_dropReads hp.hState, hp.hMessage],
+        by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+theorem RD.tstore {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
+    (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .tstore) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t mem rdata
+      (st.setTransientStorage msg.currentTarget (U256.toBeBytes a) v) (C + 100) :=
+  RD.charged h hdec
+    (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+      environmentStep, accountStep, storageStep, transientStorageStep, hfork,
+      HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl)
+    fun e hp _ => ⟨_, tstoreStep_nat hp.hStack (by rw [hp.hMessage]; exact hstatic), fun gas _ =>
+      ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl,
+        by simp [hp.hMemory], hp.hReturnData,
+        by simp only [dropReads_setTransientStorage, hp.hState, hp.hMessage],
+        hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+theorem RD.tstoreStatic {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
+    (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .tstore) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.fail h (fun e hp => by
+    have hs := step_of_pinned (run := tstoreStep) hp hdec
+      (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+        environmentStep, accountStep, storageStep, transientStorageStep, hfork,
+        HOrElse.hOrElse, OrElse.orElse, Option.orElse])
+    rw [tstoreStep_static hp.hStack (by rw [hp.hMessage]; exact hstatic)] at hs
+    by_cases hg : e.gas < OPCODE_TSTORE
+    · right; simpa [hg, Functor.map, Except.map] using hs
+    · left; simpa [hg, Functor.map, Except.map] using hs) rfl (fun _ => rfl)
+
+end Reasoning.Reach
+
+end StorageSteps
