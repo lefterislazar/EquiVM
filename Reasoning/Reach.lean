@@ -135,6 +135,15 @@ theorem getAccount_of_dropReads {a b : TransactionState} (h : dropReads a = drop
 def opAt (fork : Fork) (code : ByteArray) (pc : Nat) : Option Op :=
   if h : pc < code.size then Op.ofByte fork code[pc] else none
 
+/-- An opcode decodes only from the fork that adds it. -/
+theorem since_le_of_opAt {code : ByteArray} {pc : Nat} {op : Op} (h : opAt fork code pc = some op) :
+    op.since ≤ fork := by
+  unfold opAt at h
+  split at h
+  · simp only [Op.ofByte, Option.filter_eq_some_iff] at h
+    exact of_decide_eq_true h.2
+  · cases h
+
 theorem lt_size_of_opAt {code : ByteArray} {pc : Nat} {op : Op} (h : opAt fork code pc = some op) :
     pc < code.size := by
   unfold opAt at h
@@ -320,6 +329,11 @@ theorem run_next_of_step {e e' : Evm fork Nat} (hb : e.gas ≤ msg.gas) (hrun : 
 
 end Basic
 
+/-- Discharge a stepper's stack-depth bound: reduce concrete `length`s then `omega` (which also
+    picks up a variable tail's bound from context). -/
+macro "rd_ov" : tactic =>
+  `(tactic| first | (simp only [List.length_cons, List.length_nil]; omega) | omega | simp)
+
 /-- `instruction fork op` for a concrete opcode, by unfolding the table. -/
 macro "instr_table" : tactic =>
   `(tactic| simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
@@ -370,19 +384,19 @@ The first operand is the top of the stack, as in EthLib's `binaryOp`. -/
 theorem RD.add {a b : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .add) :
-    RD fork code msg g e0 (pc + 1) (add a b :: t) mem rdata st (C + 3) :=
+    RD fork code msg g e0 (pc + 1) ((a + b) :: t) mem rdata st (C + 3) :=
   RD.binop h hdec (by instr_table)
 
 theorem RD.mul {a b : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .mul) :
-    RD fork code msg g e0 (pc + 1) (mul a b :: t) mem rdata st (C + 5) :=
+    RD fork code msg g e0 (pc + 1) (a * b :: t) mem rdata st (C + 5) :=
   RD.binop h hdec (by instr_table)
 
 theorem RD.sub {a b : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .sub) :
-    RD fork code msg g e0 (pc + 1) (sub a b :: t) mem rdata st (C + 3) :=
+    RD fork code msg g e0 (pc + 1) ((a - b) :: t) mem rdata st (C + 3) :=
   RD.binop h hdec (by instr_table)
 
 theorem RD.div {a b : U256} {t : List U256}
@@ -834,12 +848,13 @@ theorem RD.gas {stk : List U256}
     simp [GasMeter.gasLeft, hgas, Nat.sub_sub]) hov
 
 /-- CHAINID (from Istanbul). -/
-theorem RD.chainid {stk : List U256} (hfork : .istanbul ≤ fork)
+theorem RD.chainid {stk : List U256}
     (h : RD fork code msg g e0 pc stk mem rdata st C)
     (hdec : opAt fork code pc = some .chainid) (hov : stk.length + 1 ≤ 1024) :
     RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 msg.blockEnv.chainId.toNat :: stk) mem
-      rdata st (C + 2) :=
-  RD.read h hdec (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+      rdata st (C + 2) := by
+  have hfork : (.istanbul : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.read h hdec (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
     environmentStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl) (fun e hp _ => by simp [hp.hMessage]) hov
 
 /-- PREVRANDAO (from Paris). -/
@@ -977,11 +992,12 @@ theorem RD.stop (h : RD fork code msg g e0 pc stk mem rdata st C)
       ⟨rfl, hp.hError, hp.hOutput, hp.hState⟩⟩
 
 /-- REVERT (from Byzantium). -/
-theorem RD.genRev {off len : U256} {t : List U256} (hfork : .byzantium ≤ fork)
+theorem RD.genRev {off len : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .revert) :
-    RDrev fork msg e0 :=
-  RD.chargedHalt (run := revertStep) (cost := growCost mem [(off, len)]) h hdec
+    RDrev fork msg e0 := by
+  have hfork : (.byzantium : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.chargedHalt (run := revertStep) (cost := growCost mem [(off, len)]) h hdec
     (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep, hfork,
       HOrElse.hOrElse, OrElse.orElse, Option.orElse])
     fun e hp => by
@@ -994,11 +1010,11 @@ theorem RD.genRev {off len : U256} {t : List U256} (hfork : .byzantium ≤ fork)
       rw [revertStep_eq, hf]
       cases GasMeter.charge e.gas (growCost mem [(off, len)]) <;> rfl
 
-theorem RD.rev {off len : U256} {t : List U256} (hfork : .byzantium ≤ fork)
+theorem RD.rev {off len : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .revert) :
     RDrev fork msg e0 :=
-  RD.genRev hfork h hdec
+  RD.genRev h hdec
 
 /-- The byte `0xFE` is no opcode at any fork. -/
 theorem ofByte_fe : Op.ofByte fork 0xFE = none := by
@@ -1459,12 +1475,13 @@ theorem RD.sstoreStatic {a v : U256} {t : List U256}
       obtain ⟨hr, hle⟩ := run_next_of_step (msg := msg) hb hp.hRunning hs
       exact Or.inr ⟨e', hr.trans (run_of_stopped (by omega) hstop), herr⟩
 
-theorem RD.tload {a : U256} {t : List U256} (hfork : .dencun ≤ fork)
+theorem RD.tload {a : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .tload) :
     RD fork code msg g e0 (pc + 1)
-      (st.getTransientStorage msg.currentTarget (U256.toBeBytes a) :: t) mem rdata st (C + 100) :=
-  RD.charged h hdec
+      (st.getTransientStorage msg.currentTarget (U256.toBeBytes a) :: t) mem rdata st (C + 100) := by
+  have hfork : (.dencun : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.charged h hdec
     (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
       environmentStep, accountStep, storageStep, transientStorageStep, hfork,
       HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl)
@@ -1473,12 +1490,13 @@ theorem RD.tload {a : U256} {t : List U256} (hfork : .dencun ≤ fork)
         by simp [getTransientStorage_of_dropReads hp.hState, hp.hMessage],
         by simp [hp.hMemory], hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
-theorem RD.tstore {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
+theorem RD.tstore {a v : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .tstore) (hstatic : msg.isStatic = false) :
     RD fork code msg g e0 (pc + 1) t mem rdata
-      (st.setTransientStorage msg.currentTarget (U256.toBeBytes a) v) (C + 100) :=
-  RD.charged h hdec
+      (st.setTransientStorage msg.currentTarget (U256.toBeBytes a) v) (C + 100) := by
+  have hfork : (.dencun : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.charged h hdec
     (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
       environmentStep, accountStep, storageStep, transientStorageStep, hfork,
       HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl)
@@ -1488,11 +1506,12 @@ theorem RD.tstore {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
         by simp only [dropReads_setTransientStorage, hp.hState, hp.hMessage],
         hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
 
-theorem RD.tstoreStatic {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
+theorem RD.tstoreStatic {a v : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .tstore) (hstatic : msg.isStatic = true) :
-    RDstatic fork msg e0 :=
-  RD.fail h (fun e hp => by
+    RDstatic fork msg e0 := by
+  have hfork : (.dencun : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.fail h (fun e hp => by
     have hs := step_of_pinned (run := tstoreStep) hp hdec
       (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
         environmentStep, accountStep, storageStep, transientStorageStep, hfork,
@@ -2394,10 +2413,11 @@ theorem RD.balance {a : U256} {t : List U256}
 
 theorem RD.extcodehash {a : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
-    (hdec : opAt fork code pc = some .extcodehash) (hfork : .constantinople ≤ fork) :
+    (hdec : opAt fork code pc = some .extcodehash) :
     ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1)
-      (codeHashWord (st.getAccount (toAddressMasked a)) :: t) mem rdata st C' :=
-  RD.exists_next h fun e hp _ hb => by
+      (codeHashWord (st.getAccount (toAddressMasked a)) :: t) mem rdata st C' := by
+  have hfork : (.constantinople : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.exists_next h fun e hp _ hb => by
     have hs := step_of_pinned (run := extcodehashStep) hp hdec
       (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
         environmentStep, accountStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse])
@@ -2410,12 +2430,13 @@ theorem RD.extcodehash {a : U256} {t : List U256}
       by simp [hp.hPc], by simp [getAccount_of_dropReads hp.hState], hp.hMemory, hp.hReturnData,
       by simp [hp.hState], hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩
 
-theorem RD.selfbalance (hfork : .istanbul ≤ fork)
+theorem RD.selfbalance
     (h : RD fork code msg g e0 pc stk mem rdata st C)
     (hdec : opAt fork code pc = some .selfbalance) (hov : stk.length + 1 ≤ 1024) :
     RD fork code msg g e0 (pc + 1) ((st.getAccount msg.currentTarget).balance :: stk) mem rdata
-      st (C + 5) :=
-  RD.charged h hdec
+      st (C + 5) := by
+  have hfork : (.istanbul : Fork) ≤ fork := since_le_of_opAt hdec
+  exact RD.charged h hdec
     (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
       environmentStep, accountStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse]; rfl)
     fun e hp _ => by

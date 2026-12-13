@@ -810,5 +810,669 @@ theorem solcGuardPrologueRD {code : ByteArray} {msg : Message fork} {g : Nat}
       hd4).callvalue hd5 (by simp)).dup1 hd6 (by simp) |>.iszero hd7
     |>.normalizeCounters (by rw [growCost_freePtr])
 
+/-! ## solc address cleanup (the 160-bit mask)
+
+Every solc-compiled function masks `address` values with the 160-bit mask `0xff…ff` (built by the
+optimizer as `PUSH1 1; PUSH1 160; SHL; SUB`) to clean the high 96 bits.  These facts couple that
+mask to address canonicality (`< 2^160`). -/
+
+/-- The address-cleanup mask literal `2^160 - 1`, shared by every solc contract. -/
+def solcAddrMask : U256 := 1461501637330902918203684832716283019655932542975
+
+theorem solcAddrMask_toNat : solcAddrMask.toNat = 2 ^ 160 - 1 := by decide
+
+/-- `PUSH1 1; PUSH1 160; SHL; SUB` builds the mask. -/
+@[simp] theorem solcAddrMask_build : bitwiseShl 160#256 1#256 - 1#256 = solcAddrMask := by decide
+
+/-- The word `CALLER` pushes. -/
+abbrev solcSourceWord (msg : Message fork) : U256 := msg.caller.toU256
+
+theorem solcSourceWord_canonical (msg : Message fork) : (solcSourceWord msg).toNat < 2 ^ 160 :=
+  Address.toNat_toU256_lt _
+
+theorem solcSource_toAddressMasked (msg : Message fork) :
+    toAddressMasked (solcSourceWord msg) = msg.caller :=
+  toAddressMasked_toU256 _
+
+/-- The mask keeps the low 160 bits. -/
+theorem solcAddrMask_and_toNat (w : U256) : (bitwiseAnd w solcAddrMask).toNat = w.toNat % 2 ^ 160 := by
+  rw [uland_toNat, solcAddrMask_toNat]; exact nat_land_mask_eq_mod _ _
+
+theorem solcMaskedAddress_eq_source_of_word_eq {w : U256} {msg : Message fork}
+    (h : bitwiseAnd w solcAddrMask = solcSourceWord msg) :
+    toAddressMasked (bitwiseAnd w solcAddrMask) = msg.caller := by
+  rw [h, solcSource_toAddressMasked]
+
+/-- Applying solc's address mask always yields a canonical address-sized word. -/
+theorem solcAddrMask_result_canonical (w : U256) : (bitwiseAnd w solcAddrMask).toNat < 2 ^ 160 := by
+  rw [solcAddrMask_and_toNat]; exact Nat.mod_lt _ (by decide)
+
+/-- A canonical address word is left unchanged by the solc address mask (mask on the right). -/
+theorem solcAddrMask_clean {w : U256} (hcanon : w.toNat < 2 ^ 160) : bitwiseAnd w solcAddrMask = w :=
+  BitVec.eq_of_toNat_eq (by rw [solcAddrMask_and_toNat]; exact Nat.mod_eq_of_lt hcanon)
+
+/-- Same, with the mask on the left (`AND` is commutative). -/
+theorem solcAddrMask_clean_left {w : U256} (hcanon : w.toNat < 2 ^ 160) :
+    bitwiseAnd solcAddrMask w = w := by
+  rw [show bitwiseAnd solcAddrMask w = bitwiseAnd w solcAddrMask from BitVec.and_comm _ _]
+  exact solcAddrMask_clean hcanon
+
+/-- A canonical address word (`< 2^160`) is unchanged by the solc address mask, so `EQ` returns `1`. -/
+theorem solcAddrCanon_eq {w : U256} (hcanon : w.toNat < 2 ^ 160) :
+    equal w (bitwiseAnd w solcAddrMask) = 1 := by
+  rw [solcAddrMask_clean hcanon]; exact uInt256_eq_self w
+
+/-- Conversely, a word the mask leaves unchanged (solc's `EQ = 1`) is a canonical address. -/
+theorem solcAddrCanonical_of_clean {w : U256} (hclean : equal w (bitwiseAnd w solcAddrMask) = 1) :
+    w.toNat < 2 ^ 160 := by
+  rw [uInt256_eq_one_eq hclean]; exact solcAddrMask_result_canonical w
+
+/-- The masked word is the word of the address it names. -/
+theorem solcAddrMask_toU256 (w : U256) :
+    (toAddressMasked (bitwiseAnd w solcAddrMask)).toU256 = bitwiseAnd w solcAddrMask :=
+  BitVec.eq_of_toNat_eq (by
+    rw [toNat_toU256_toAddressMasked]
+    exact Nat.mod_eq_of_lt (solcAddrMask_result_canonical w))
+
+/-- ABI-encoding a solc-masked address return is exactly the masked 32-byte word. -/
+theorem solcAddressReturnEncoding (w : U256) :
+    encodeReturnValue? (.elem .address) (.address (toAddressMasked (bitwiseAnd w solcAddrMask))) =
+      some (wordBytes (bitwiseAnd w solcAddrMask)) :=
+  scalarReturnEncoding (t := .address) rfl
+    (by simp only [abiTupleHeadSize?, staticABIEncodedSize?, isDynamicABIType, bind, Option.bind]
+        decide)
+    (by simp [encodeABIValue?, encodeABIWord?, solcAddrMask_toU256])
+
+/-- An address depends only on the low 160 bits of its word, so applying solc's address-cleanup
+    mask first gives the same address. -/
+theorem solcAddressValue_masked (w : U256) :
+    toAddressMasked w = toAddressMasked (bitwiseAnd solcAddrMask w) := by
+  apply Address.toU256_injective
+  apply BitVec.eq_of_toNat_eq
+  rw [toNat_toU256_toAddressMasked, toNat_toU256_toAddressMasked,
+    show bitwiseAnd solcAddrMask w = bitwiseAnd w solcAddrMask from BitVec.and_comm _ _,
+    solcAddrMask_and_toNat, Nat.mod_mod]
+
+/-! ## String object memory
+
+A `string` with at most 32 bytes, built in memory then ABI-encoded for return: the free pointer
+`0xc0` at `0x40`, the length at `0x80`, the payload word at `0xa0`; then the offset `0x20` at
+`0xc0`, the length at `0xe0` and the payload at `0x100`, cleaned of the bytes past the length. -/
+
+def solcStringObjectMem0 : ByteArray := writeWord solcFreePtrMem 64 192
+
+def solcStringObjectMem1 (len : U256) : ByteArray := writeWord solcStringObjectMem0 128 len
+
+def solcStringObjectMem (len payloadWord : U256) : ByteArray :=
+  writeWord (solcStringObjectMem1 len) 160 payloadWord
+
+def solcStringAbiMem0 (len payloadWord : U256) : ByteArray :=
+  writeWord (solcStringObjectMem len payloadWord) 192 32
+
+def solcStringAbiMem1 (len payloadWord : U256) : ByteArray :=
+  writeWord (solcStringAbiMem0 len payloadWord) 224 len
+
+def solcStringAbiMem2 (len payloadWord : U256) : ByteArray :=
+  writeWord (solcStringAbiMem1 len payloadWord) 256 payloadWord
+
+def solcStringTailMask (len : U256) : U256 := bitwiseNot (sub (exp 256 (sub 32 len)) 1)
+
+def solcStringCleanWord (len payloadWord : U256) : U256 :=
+  bitwiseAnd (solcStringTailMask len) payloadWord
+
+def solcStringAbiMem3 (len payloadWord : U256) : ByteArray :=
+  writeWord (solcStringAbiMem2 len payloadWord) 256 (solcStringCleanWord len payloadWord)
+
 
 end Reasoning.Theory
+
+namespace Reasoning.Reach
+open ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory
+open EthLib.Execution.Evm.Logic (Holds holds_memoryWrite size_bufferRead)
+open EthLib.Execution.State (TransactionState)
+
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcExternalStaticArgsLenOk {σ : TransactionState} {I : Message fork}
+    {s0 : Evm fork Nat} {g : Nat}
+    {code : ByteArray} {entry : Nat} {sel ret decoded need : U256}
+    (hreach : ∃ C, RD fork code I g s0 entry [sel] solcFreePtrMem ByteArray.empty σ C)
+    (hd0 : opAt fork code entry = some .jumpdest)
+    (hd1 : opAt fork code (entry + 1) = some (.push 2))
+    (ha1 : pushData code (entry + 1) 2 = ret)
+    (hd4 : opAt fork code (entry + 1 + 3) = some (.push 1))
+    (ha4 : pushData code (entry + 1 + 3) 1 = 4)
+    (hd6 : opAt fork code (entry + 1 + 3 + 2) = some (.dup 0))
+    (hd7 : opAt fork code (entry + 1 + 3 + 2 + 1) = some .calldatasize)
+    (hd8 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1) = some .sub)
+    (hd9 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1) = some (.push 1))
+    (ha9 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1) 1 = need)
+    (hd11 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd12 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1) = some .lt)
+    (hd13 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1) = some .iszero)
+    (hd14 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha14 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = decoded)
+    (hd17 : opAt fork code ((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hdecoded : isValidJumpDest (validJumpDestinations code) decoded.toNat = true)
+    (hlt : lessThan (((BitVec.ofNat 256 I.data.size) - (4 : U256))) need = (0 : U256)) :
+    ∃ C, RD fork code I g s0 decoded.toNat (((BitVec.ofNat 256 I.data.size) - (4 : U256)) :: (4 : U256) :: ret :: [sel]) solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨_, rdEntry⟩ := hreach
+  have hjumpCond :
+      isZero (lessThan (((BitVec.ofNat 256 I.data.size) - (4 : U256))) need) ≠
+        (0 : U256) := by
+    rw [hlt]
+    decide
+  have rd1 := rdEntry.jumpdest hd0
+  have rd4 := rd1.push2 ret hd1 ha1 (by rd_ov)
+  have rd6 := rd4.push1 4 hd4 ha4 (by rd_ov)
+  have rd7 := rd6.dup1 hd6 (by rd_ov)
+  have rd8 := rd7.calldatasize hd7 (by rd_ov)
+  have rd9 := rd8.sub hd8
+  have rd11 := rd9.push1 need hd9 ha9 (by rd_ov)
+  have rd12 := rd11.dup2 hd11 (by rd_ov)
+  have rd13 := rd12.lt hd12
+  have rd14 := rd13.iszero hd13
+  have rd17 := rd14.push2 decoded hd14 ha14 (by rd_ov)
+  exact ⟨_, rd17.jumpiT hd17 hjumpCond hdecoded⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcOneAddressExternalLenOk {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {entry : Nat} {sel ret decoded : U256}
+    (hreach : ∃ C, RD fork code I g (startFrame I σ A g) entry [sel] solcFreePtrMem ByteArray.empty σ C)
+    (hd0 : opAt fork code entry = some .jumpdest)
+    (hd1 : opAt fork code (entry + 1) = some (.push 2))
+    (ha1 : pushData code (entry + 1) 2 = ret)
+    (hd4 : opAt fork code (entry + 1 + 3) = some (.push 1))
+    (ha4 : pushData code (entry + 1 + 3) 1 = 4)
+    (hd6 : opAt fork code (entry + 1 + 3 + 2) = some (.dup 0))
+    (hd7 : opAt fork code (entry + 1 + 3 + 2 + 1) = some .calldatasize)
+    (hd8 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1) = some .sub)
+    (hd9 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1) = some (.push 1))
+    (ha9 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1) 1 = 32)
+    (hd11 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd12 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1) = some .lt)
+    (hd13 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1) = some .iszero)
+    (hd14 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha14 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = decoded)
+    (hd17 : opAt fork code ((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hdecoded : isValidJumpDest (validJumpDestinations code) decoded.toNat = true)
+    (hsz36 : 36 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256) :
+    ∃ C, RD fork code I g (startFrame I σ A g) decoded.toNat (((BitVec.ofNat 256 I.data.size) - (4 : U256)) :: (4 : U256) :: ret :: [sel]) solcFreePtrMem ByteArray.empty σ C := by
+  have hlt :
+      lessThan (((BitVec.ofNat 256 I.data.size) - (4 : U256))) (32 : U256) = (0 : U256) := by
+    exact solcDecodeLenCheckOkUnsigned (by simpa using hsz36) hsize
+  exact RD.solcExternalStaticArgsLenOk hreach hd0 hd1 ha1 hd4 ha4 hd6 hd7 hd8 hd9 ha9 hd11 hd12 hd13 hd14 ha14 hd17 hdecoded hlt
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcOneAddressExternalMaskAndJumpMasked {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some .calldataload)
+    (hd3 : opAt fork code (decoded + 1 + 1 + 1) = some (.push 1))
+    (ha3 : pushData code (decoded + 1 + 1 + 1) 1 = 1)
+    (hd5 : opAt fork code (decoded + 1 + 1 + 1 + 2) = some (.push 1))
+    (ha5 : pushData code (decoded + 1 + 1 + 1 + 2) 1 = 1)
+    (hd7 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha7 : pushData code (decoded + 1 + 1 + 1 + 2 + 2) 1 = 160)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd11 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some .and)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha12 : pushData code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) 2 = routine)
+    (hd15 : opAt fork code ((decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) + 3) = some .jump)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 5 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (bitwiseAnd solcAddrMask (calldataWord ee.data 4) :: ret :: R) mem rdata acc C' := by
+  have rd1 := h.jumpdest hd0
+  have rd2 := rd1.pop hd1
+  have rd3 := rd2.calldataload hd2
+  have rd5 := rd3.push1 1 hd3 ha3 (by rd_ov)
+  have rd7 := rd5.push1 1 hd5 ha5 (by rd_ov)
+  have rd9 := rd7.push1 160 hd7 ha7 (by rd_ov)
+  have rd10 := rd9.shl hd9
+  have rd11 := rd10.sub hd10
+  have rd12 := rd11.and hd11
+  have rd15 := rd12.push2 routine hd12 ha12 (by rd_ov)
+  exact ⟨_, by
+    simpa [calldataWord, show (4 : U256).toNat = 4 from by decide]
+      using rd15.jump hd15 hroutine⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcOneAddressExternalMaskAndJump {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256} {R : List U256}
+    {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some .calldataload)
+    (hd3 : opAt fork code (decoded + 1 + 1 + 1) = some (.push 1))
+    (ha3 : pushData code (decoded + 1 + 1 + 1) 1 = 1)
+    (hd5 : opAt fork code (decoded + 1 + 1 + 1 + 2) = some (.push 1))
+    (ha5 : pushData code (decoded + 1 + 1 + 1 + 2) 1 = 1)
+    (hd7 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha7 : pushData code (decoded + 1 + 1 + 1 + 2 + 2) 1 = 160)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd11 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some .and)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha12 : pushData code (decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) 2 = routine)
+    (hd15 : opAt fork code ((decoded + 1 + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) + 3) = some .jump)
+    (hcanon : (calldataWord ee.data 4).toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 5 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 4 :: ret :: R) mem rdata acc C' := by
+  obtain ⟨C', h'⟩ :=
+    RD.solcOneAddressExternalMaskAndJumpMasked h hd0 hd1 hd2 hd3 ha3 hd5 ha5 hd7 ha7 hd9 hd10 hd11 hd12 ha12 hd15 hroutine hov
+  have hmask :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 4) =
+        calldataWord ee.data 4 :=
+    solcAddrMask_clean_left hcanon
+  exact ⟨C', by simpa [hmask] using h'⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcTwoAddressExternalLenOk {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {entry : Nat} {sel ret decoded : U256}
+    (hreach : ∃ C, RD fork code I g (startFrame I σ A g) entry [sel] solcFreePtrMem ByteArray.empty σ C)
+    (hd0 : opAt fork code entry = some .jumpdest)
+    (hd1 : opAt fork code (entry + 1) = some (.push 2))
+    (ha1 : pushData code (entry + 1) 2 = ret)
+    (hd4 : opAt fork code (entry + 1 + 3) = some (.push 1))
+    (ha4 : pushData code (entry + 1 + 3) 1 = 4)
+    (hd6 : opAt fork code (entry + 1 + 3 + 2) = some (.dup 0))
+    (hd7 : opAt fork code (entry + 1 + 3 + 2 + 1) = some .calldatasize)
+    (hd8 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1) = some .sub)
+    (hd9 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1) = some (.push 1))
+    (ha9 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1) 1 = 64)
+    (hd11 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd12 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1) = some .lt)
+    (hd13 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1) = some .iszero)
+    (hd14 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha14 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = decoded)
+    (hd17 : opAt fork code ((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hdecoded : isValidJumpDest (validJumpDestinations code) decoded.toNat = true)
+    (hsz68 : 68 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256) :
+    ∃ C, RD fork code I g (startFrame I σ A g) decoded.toNat (((BitVec.ofNat 256 I.data.size) - (4 : U256)) :: (4 : U256) :: ret :: [sel]) solcFreePtrMem ByteArray.empty σ C := by
+  have hlt :
+      lessThan (((BitVec.ofNat 256 I.data.size) - (4 : U256))) (64 : U256) = (0 : U256) := by
+    exact solcDecodeLenCheckOkUnsigned (by simpa using hsz68) hsize
+  exact RD.solcExternalStaticArgsLenOk hreach hd0 hd1 ha1 hd4 ha4 hd6 hd7 hd8 hd9 ha9 hd11 hd12 hd13 hd14 ha14 hd17 hdecoded hlt
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcExternalStaticArgsShortReverts {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {entry : Nat} {sel ret decoded need : U256}
+    (hreach : ∃ C, RD fork code I g (startFrame I σ A g) entry [sel] solcFreePtrMem ByteArray.empty σ C)
+    (hd0 : opAt fork code entry = some .jumpdest)
+    (hd1 : opAt fork code (entry + 1) = some (.push 2))
+    (ha1 : pushData code (entry + 1) 2 = ret)
+    (hd4 : opAt fork code (entry + 1 + 3) = some (.push 1))
+    (ha4 : pushData code (entry + 1 + 3) 1 = 4)
+    (hd6 : opAt fork code (entry + 1 + 3 + 2) = some (.dup 0))
+    (hd7 : opAt fork code (entry + 1 + 3 + 2 + 1) = some .calldatasize)
+    (hd8 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1) = some .sub)
+    (hd9 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1) = some (.push 1))
+    (ha9 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1) 1 = need)
+    (hd11 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd12 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1) = some .lt)
+    (hd13 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1) = some .iszero)
+    (hd14 : opAt fork code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha14 : pushData code (entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = decoded)
+    (hd17 : opAt fork code ((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hd18 : opAt fork code (((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) + 1) = some (.push 1))
+    (ha18 : pushData code (((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) + 1) 1 = 0)
+    (hd20 : opAt fork code ((((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) + 1) + 2) = some (.dup 0))
+    (hd21 : opAt fork code ((((entry + 1 + 3 + 2 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) + 1) + 2 + 1) = some .revert)
+    (hlt : lessThan (((BitVec.ofNat 256 I.data.size) - (4 : U256))) need = (1 : U256)) :
+    RDrev fork I (startFrame I σ A g) := by
+  obtain ⟨_, rdEntry⟩ := hreach
+  have rd1 := rdEntry.jumpdest hd0
+  have rd4 := rd1.push2 ret hd1 ha1 (by rd_ov)
+  have rd6 := rd4.push1 4 hd4 ha4 (by rd_ov)
+  have rd7 := rd6.dup1 hd6 (by rd_ov)
+  have rd8 := rd7.calldatasize hd7 (by rd_ov)
+  have rd9 := rd8.sub hd8
+  have rd11 := rd9.push1 need hd9 ha9 (by rd_ov)
+  have rd12 := rd11.dup2 hd11 (by rd_ov)
+  have rd13₀ := rd12.lt hd12
+  have rd13 := rd13₀
+  rw [hlt] at rd13
+  have rd14₀ := rd13.iszero hd13
+  have rd14 := rd14₀
+  rw [show isZero (1 : U256) = (0 : U256) from by decide] at rd14
+  have rd17 := rd14.push2 decoded hd14 ha14 (by rd_ov)
+  have rd18 := rd17.jumpiNT hd17 (by decide : (0 : U256) = (0 : U256))
+  have rd20 := rd18.push1 0 hd18 ha18 (by rd_ov)
+  have rd21 := rd20.dup1 hd20 (by rd_ov)
+  exact rd21.rev hd21
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcTwoAddressExternalMaskAndJumpMasked {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some (.dup 1))
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd15 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha15 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd19 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some .and)
+    (hd20 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha20 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = routine)
+    (hd23 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jump)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (bitwiseAnd solcAddrMask (calldataWord ee.data 36) ::
+        bitwiseAnd solcAddrMask (calldataWord ee.data 4) :: ret :: R) mem rdata acc C' := by
+  have rd1 := h.jumpdest hd0
+  have rd2 := rd1.pop hd1
+  have rd4 := rd2.push1 1 hd2 ha2 (by rd_ov)
+  have rd6 := rd4.push1 1 hd4 ha4 (by rd_ov)
+  have rd8 := rd6.push1 160 hd6 ha6 (by rd_ov)
+  have rd9 := rd8.shl hd8
+  have rd10 := rd9.sub hd9
+  have rd11 := rd10.dup2 hd10 (by rd_ov)
+  have rd12 := rd11.calldataload hd11
+  have rd13 := rd12.dup2 hd12 (by rd_ov)
+  have rd14 := rd13.and hd13
+  have rd15 := rd14.swap2 hd14
+  have rd17 := rd15.push1 32 hd15 ha15 (by rd_ov)
+  have rd18 := rd17.add hd17
+  have rd19 := rd18.calldataload hd18
+  have rd20 := rd19.and hd19
+  have rd23 := rd20.push2 routine hd20 ha20 (by rd_ov)
+  exact ⟨_, by
+    simpa [calldataWord, show (4 : U256).toNat = 4 from by decide,
+      show ((32 : U256) + (4 : U256)).toNat = 36 from by decide,
+      show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+        solcAddrMask from by decide, u256_land_comm]
+      using rd23.jump hd23 hroutine⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcTwoAddressExternalMaskAndJump {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some (.dup 1))
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd15 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha15 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd19 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some .and)
+    (hd20 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.push 2))
+    (ha20 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) 2 = routine)
+    (hd23 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) + 3) = some .jump)
+    (hcanon0 : (calldataWord ee.data 4).toNat < 2 ^ 160)
+    (hcanon1 : (calldataWord ee.data 36).toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 36 :: calldataWord ee.data 4 :: ret :: R) mem rdata acc C' := by
+  obtain ⟨C', h'⟩ :=
+    RD.solcTwoAddressExternalMaskAndJumpMasked h hd0 hd1 hd2 ha2 hd4 ha4 hd6 ha6 hd8 hd9 hd10 hd11 hd12 hd13 hd14 hd15 ha15 hd17 hd18 hd19 hd20 ha20 hd23 hroutine hov
+  have hmask0 :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 4) =
+        calldataWord ee.data 4 :=
+    solcAddrMask_clean_left hcanon0
+  have hmask1 :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 36) =
+        calldataWord ee.data 36 :=
+    solcAddrMask_clean_left hcanon1
+  exact ⟨C', by simpa [hmask0, hmask1] using h'⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcAddressUint256ExternalMaskAndJumpMasked {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some .and)
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some (.swap 0))
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha14 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd16 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some (.push 2))
+    (ha18 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) 2 = routine)
+    (hd21 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) + 3) = some .jump)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 6 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 36 :: bitwiseAnd solcAddrMask (calldataWord ee.data 4) ::
+        ret :: R) mem rdata acc C' := by
+  have rd1 := h.jumpdest hd0
+  have rd2 := rd1.pop hd1
+  have rd4 := rd2.push1 1 hd2 ha2 (by rd_ov)
+  have rd6 := rd4.push1 1 hd4 ha4 (by rd_ov)
+  have rd8 := rd6.push1 160 hd6 ha6 (by rd_ov)
+  have rd9 := rd8.shl hd8
+  have rd10 := rd9.sub hd9
+  have rd11 := rd10.dup2 hd10 (by rd_ov)
+  have rd12 := rd11.calldataload hd11
+  have rd13 := rd12.and hd12
+  have rd14 := rd13.swap1 hd13
+  have rd16 := rd14.push1 32 hd14 ha14 (by rd_ov)
+  have rd17 := rd16.add hd16
+  have rd18 := rd17.calldataload hd17
+  have rd21 := rd18.push2 routine hd18 ha18 (by rd_ov)
+  exact ⟨_, by
+    simpa [calldataWord, show (4 : U256).toNat = 4 from by decide,
+      show ((32 : U256) + (4 : U256)).toNat = 36 from by decide,
+      show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+        solcAddrMask from by decide, u256_land_comm]
+      using rd21.jump hd21 hroutine⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcAddressUint256ExternalMaskAndJump {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some .and)
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some (.swap 0))
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha14 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd16 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some (.push 2))
+    (ha18 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) 2 = routine)
+    (hd21 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) + 3) = some .jump)
+    (hcanon : (calldataWord ee.data 4).toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 6 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 36 :: calldataWord ee.data 4 :: ret :: R) mem rdata acc C' := by
+  obtain ⟨C', h'⟩ :=
+    RD.solcAddressUint256ExternalMaskAndJumpMasked h hd0 hd1 hd2 ha2 hd4 ha4 hd6 ha6 hd8 hd9 hd10 hd11 hd12 hd13 hd14 ha14 hd16 hd17 hd18 ha18 hd21 hroutine hov
+  have hmask :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 4) =
+        calldataWord ee.data 4 :=
+    solcAddrMask_clean_left hcanon
+  exact ⟨C', by simpa [hmask] using h'⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcAddressAddressUint256ExternalMaskAndJumpMasked {code : ByteArray}
+    {g : Nat} {s0 : Evm fork Nat} {ee : Message fork} {C : Nat}
+    {decoded : Nat} {ret routine de : U256} {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some (.dup 1))
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd15 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha15 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .add)
+    (hd19 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some .calldataload)
+    (hd20 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.swap 0))
+    (hd21 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd22 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd23 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 0))
+    (hd24 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha24 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 64)
+    (hd26 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd27 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd28 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some (.push 2))
+    (ha28 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) 2 = routine)
+    (hd31 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) + 3) = some .jump)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 68 :: bitwiseAnd solcAddrMask (calldataWord ee.data 36) ::
+        bitwiseAnd solcAddrMask (calldataWord ee.data 4) :: ret :: R) mem rdata acc C' := by
+  have rd1 := h.jumpdest hd0
+  have rd2 := rd1.pop hd1
+  have rd4 := rd2.push1 1 hd2 ha2 (by rd_ov)
+  have rd6 := rd4.push1 1 hd4 ha4 (by rd_ov)
+  have rd8 := rd6.push1 160 hd6 ha6 (by rd_ov)
+  have rd9 := rd8.shl hd8
+  have rd10 := rd9.sub hd9
+  have rd11 := rd10.dup2 hd10 (by rd_ov)
+  have rd12 := rd11.calldataload hd11
+  have rd13 := rd12.dup2 hd12 (by rd_ov)
+  have rd14 := rd13.and hd13
+  have rd15 := rd14.swap2 hd14
+  have rd17 := rd15.push1 32 hd15 ha15 (by rd_ov)
+  have rd18 := rd17.dup2 hd17 (by rd_ov)
+  have rd19 := rd18.add hd18
+  have rd20 := rd19.calldataload hd19
+  have rd21 := rd20.swap1 hd20
+  have rd22 := rd21.swap2 hd21
+  have rd23 := rd22.and hd22
+  have rd24 := rd23.swap1 hd23
+  have rd26 := rd24.push1 64 hd24 ha24 (by rd_ov)
+  have rd27 := rd26.add hd26
+  have rd28 := rd27.calldataload hd27
+  have rd31 := rd28.push2 routine hd28 ha28 (by rd_ov)
+  exact ⟨_, by
+    simpa [calldataWord, show (4 : U256).toNat = 4 from by decide,
+      show ((4 : U256) + (32 : U256)).toNat = 36 from by decide,
+      show ((32 : U256) + (4 : U256)).toNat = 36 from by decide,
+      show ((64 : U256) + (4 : U256)).toNat = 68 from by decide,
+      show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+        solcAddrMask from by decide, u256_land_comm]
+      using rd31.jump hd31 hroutine⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcAddressAddressUint256ExternalMaskAndJump {code : ByteArray} {g : Nat}
+    {s0 : Evm fork Nat} {ee : Message fork} {C : Nat} {decoded : Nat} {ret routine de : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 decoded (de :: (4 : U256) :: ret :: R) mem rdata acc C)
+    (hd0 : opAt fork code decoded = some .jumpdest)
+    (hd1 : opAt fork code (decoded + 1) = some .pop)
+    (hd2 : opAt fork code (decoded + 1 + 1) = some (.push 1))
+    (ha2 : pushData code (decoded + 1 + 1) 1 = 1)
+    (hd4 : opAt fork code (decoded + 1 + 1 + 2) = some (.push 1))
+    (ha4 : pushData code (decoded + 1 + 1 + 2) 1 = 1)
+    (hd6 : opAt fork code (decoded + 1 + 1 + 2 + 2) = some (.push 1))
+    (ha6 : pushData code (decoded + 1 + 1 + 2 + 2) 1 = 160)
+    (hd8 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2) = some .shl)
+    (hd9 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1) = some .sub)
+    (hd10 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1) = some (.dup 1))
+    (hd11 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1) = some .calldataload)
+    (hd12 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1) = some (.dup 1))
+    (hd13 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd14 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd15 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha15 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 32)
+    (hd17 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some (.dup 1))
+    (hd18 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .add)
+    (hd19 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some .calldataload)
+    (hd20 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1) = some (.swap 0))
+    (hd21 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1) = some (.swap 1))
+    (hd22 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1) = some .and)
+    (hd23 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1) = some (.swap 0))
+    (hd24 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) = some (.push 1))
+    (ha24 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 1 = 64)
+    (hd26 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2) = some .add)
+    (hd27 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1) = some .calldataload)
+    (hd28 : opAt fork code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) = some (.push 2))
+    (ha28 : pushData code (decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) 2 = routine)
+    (hd31 : opAt fork code ((decoded + 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 1) + 3) = some .jump)
+    (hcanon0 : (calldataWord ee.data 4).toNat < 2 ^ 160)
+    (hcanon1 : (calldataWord ee.data 36).toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routine.toNat (calldataWord ee.data 68 :: calldataWord ee.data 36 ::
+        calldataWord ee.data 4 :: ret :: R) mem rdata acc C' := by
+  obtain ⟨C', h'⟩ :=
+    RD.solcAddressAddressUint256ExternalMaskAndJumpMasked h hd0 hd1 hd2 ha2 hd4 ha4 hd6 ha6 hd8 hd9 hd10 hd11 hd12 hd13 hd14 hd15 ha15 hd17 hd18 hd19 hd20 hd21 hd22 hd23 hd24 ha24 hd26 hd27 hd28 ha28 hd31 hroutine hov
+  have hmask0 :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 4) =
+        calldataWord ee.data 4 :=
+    solcAddrMask_clean_left hcanon0
+  have hmask1 :
+      bitwiseAnd solcAddrMask (calldataWord ee.data 36) =
+        calldataWord ee.data 36 :=
+    solcAddrMask_clean_left hcanon1
+  exact ⟨C', by simpa [hmask0, hmask1] using h'⟩
+
+
+
+end Reasoning.Reach

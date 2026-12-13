@@ -547,6 +547,8 @@ theorem natLorLowMiddleHigh112_224 (low mid high : Nat)
 theorem u256_lor_toNat_exact (a b : U256) : (bitwiseOr a b).toNat = a.toNat ||| b.toNat :=
   BitVec.toNat_or a b
 
+theorem u256_land_comm (a b : U256) : bitwiseAnd a b = bitwiseAnd b a := BitVec.and_comm a b
+
 theorem uland_toNat (a b : U256) : (bitwiseAnd a b).toNat = a.toNat &&& b.toNat :=
   BitVec.toNat_and a b
 
