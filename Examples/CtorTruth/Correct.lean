@@ -1,183 +1,79 @@
-import Reasoning.ABI
 import Examples.CtorTruth.Bytecode
+import Examples.CtorTruth.Selectors
 import Examples.Truth.Correct
-import Reasoning.Memory
-import Reasoning.Solc
-import Reasoning.Dispatch
-import Reasoning.SteleBody
-import Reasoning.Reach
-import Stele.Refine
-
-variable {fork : Ethereum.Fork}
 
 /-!
-# CtorTruth — whole-contract equivalence smoke test
+# CtorTruth — whole-contract refinement smoke test
 
-The runtime proof reuses the existing `Truth` symbolic trace because the deployed runtime bytecode is
-the same metadata-free code.  The constructor proof exercises the new constructor-equivalence API and
-the Solidity `selfDeployment` hook; the initcode proof is a direct `CODECOPY`/`RETURN` trace for the
-empty payable constructor.
+The deployed runtime code is the metadata-free code of `Truth`, so the runtime proof reuses
+`Truth`'s bytecode runs; only the Stele side (`CtorTruth.contract`) differs.  The constructor is
+empty and payable: the initcode copies the runtime code to memory and returns it.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+namespace Examples.CtorTruth
 
-set_option maxRecDepth 10000
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach Examples.Truth
+open EthLib.Execution.State (TransactionState)
 
-theorem ctorTruthRuntime_eq_truthBytecode :
-    ctorTruthRuntimeBytecode = truthBytecode := rfl
+variable {fork : Fork}
 
-/-! ## Runtime side -/
+theorem ctorTruthRuntime_eq_truthBytecode : ctorTruthRuntimeBytecode = truthBytecode := rfl
 
-/-- Single-selector dispatch bundle for the `truth()` selector. -/
+/-- The single-selector dispatch bundle for `truth()`. -/
 theorem ctorTruthDispatch :
-    SingleSelectorDispatch CtorTruth.contract CtorTruth.truthTransition ⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ :=
+    SingleSelectorDispatch CtorTruth.contract CtorTruth.truthTransition
+      ⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ :=
   singleSelectorDispatch rfl rfl ctorTruthSelectorBytes rfl
 
-/-- `CtorTruth` has exactly one transition, so any successful dispatch yields it. -/
-theorem ctorTruthDispatch_unique {cd : ByteArray} {t : TransitionDecl}
-    (h : dispatchMsg CtorTruth.contract cd = some t) : t = CtorTruth.truthTransition :=
-  dispatch_unique rfl rfl h
-
-
-/-- With zero call value, the Stele body returns `true`. -/
-theorem ctorTruthBodyReturns (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+/-- With zero call value, the body returns `true`. -/
+theorem ctorTruthBodyReturns {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    {imms : Store} (evm : Evm fork Meter) (locals : Store) (h : evm.message.value = 0) :
     ExecTransitionBody fork ctorTruthConfig CtorTruth.contract evm locals
       CtorTruth.truthTransition.body
-      (.returned { contract := CtorTruth.contract, locals := locals } evm (some [(.bool true)])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by simp only [evalExpr?]; rfl)
+      (.returned { contract := CtorTruth.contract, locals := locals, immutables := imms } evm
+        (some [(.bool true)]))
+      imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by simp [evalExpr?]; rfl)
 
+/-- Every message to the runtime code at the meter `Nat` refines the spec. -/
+theorem ctorTruthReEquiv {msg : Message fork} {state : TransactionState} {substate : Substate}
+    {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas} (hF : Fork.dencun ≤ fork)
+    (hcode : msg.code = ctorTruthRuntimeBytecode) (hsize : msg.data.size < 2 ^ 256) :
+    runtimeRefinementFor fork ctorTruthConfig CtorTruth.contract msg state substate g held := by
+  have hg : g ≤ msg.gas := held
+  by_cases hwv : msg.value = 0
+  · by_cases hsz : msg.data.size < 4
+    · exact (truthShortRevert hF hcode hg hwv hsz).reEquivNoDispatch
+        (ctorTruthDispatch.none_short hsz)
+    · rw [Nat.not_lt] at hsz
+      cases hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == msg.data.extract 0 4)
+      · exact (truthNoMatchRevert hF hcode hg hwv hsz hsize hmatch).reEquivNoDispatch
+          (ctorTruthDispatch.none_nomatch hmatch)
+      · have hd : dispatchMsg CtorTruth.contract msg.data = some CtorTruth.truthTransition := by
+          rw [ctorTruthDispatch.eq, hmatch]; rfl
+        exact (truthSuccess hF hcode hg hwv hsz hsize hmatch).reEquivExecution hd
+          (decodeCalldata_empty_ok hsz)
+          (ctorTruthBodyReturns _ ∅ hwv)
+          (returnEquiv_of_encode boolTrueReturnEncoding)
+  · exact (truthCallvalueRevert hF hcode hg hwv).reEquivNonPayable (htr := rfl)
+      (hbody := fun _ => bodyReverts_nonPayable hwv)
 
-/-- The EVM selector test agrees with the dispatcher comparison. -/
-theorem ctorTruthEvmSelector {cd : ByteArray} (hsz : 4 ≤ cd.size) :
-    UInt256.eq ⟨2661241298⟩
-        (UInt256.shiftRight (uInt256OfByteArray (cd.readBytes 0 32)) ⟨224⟩)
-      = if ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == cd.extract 0 4) then ⟨1⟩ else ⟨0⟩ :=
-  truthEvmSelector hsz
-
-/-- Decoding `truth()`'s empty argument list succeeds with the empty store. -/
-theorem ctorTruthDecode_empty {I : Ethereum.ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
-    decodeCalldata (CtorTruth.truthTransition.params.map Param.name)
-      (transitionSignature CtorTruth.truthTransition).paramTypes I.calldata = some ∅ := by
-  simpa [CtorTruth.truthTransition] using truthDecode_empty (I := I) hsz
-
-theorem ctorTruthReEquiv_callvalueZero
-    {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = ctorTruthRuntimeBytecode) (hsize : I.calldata.size < Ethereum.UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) :
-    runtimeRefinementFor fork ctorTruthConfig CtorTruth.contract σ σ₀ g.toUInt256 A I := by
-  have hcode' : I.code = truthBytecode := by
-    rw [← ctorTruthRuntime_eq_truthBytecode]
-    exact hcode
-  by_cases hsz : I.calldata.size < 4
-  · exact (truthX_cvz_short hcode' hwv hsz).reEquivNoDispatch hcode'
-      (ctorTruthDispatch.none_short hsz)
-  · rw [not_lt] at hsz
-    by_cases hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) = true
-    · have hd : dispatchMsg CtorTruth.contract I.calldata = some CtorTruth.truthTransition := by
-        rw [ctorTruthDispatch.eq, if_pos hmatch]
-      exact (truthX_cvz_success hcode' hwv hsz hsize hmatch).reEquivExecution hcode' hd
-        (ctorTruthDecode_empty hsz)
-        (ctorTruthBodyReturns (initState σ σ₀ g A I) ∅
-          (by simp only [initState]; exact hwv))
-        (returnEquiv_of_encode Reasoning.Theory.boolTrueReturnEncoding)
-    · rw [Bool.not_eq_true] at hmatch
-      exact (truthX_cvz_revertB hcode' hwv hsz hsize hmatch).reEquivNoDispatch hcode'
-        (ctorTruthDispatch.none_nomatch hmatch)
-
-/-- Runtime bytecode refines the Stele runtime specification. -/
+/-- The runtime code refines the spec, at every supported fork, at the meter `Nat`. -/
 theorem ctorTruthRuntimeCorrect :
-    runtimeRefinement ctorTruthConfig ctorTruthRuntimeBytecode CtorTruth.contract := by
-  refine ⟨fun fork _hfork σ σ₀ g A I hcode hsize => ?_⟩
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · exact ctorTruthReEquiv_callvalueZero (g := Sat256.ofUInt256 g) hcode hsize hwv
-  · have hcode' : I.code = truthBytecode := by
-      rw [← ctorTruthRuntime_eq_truthBytecode]
-      exact hcode
-    exact (truthX_callvalue_ne (g := Sat256.ofUInt256 g) hcode' hwv).reEquivNonPayable hcode' rfl rfl
-      fun _ca => bodyReverts_nonPayable (by simp only [initState]; exact hwv)
+    runtimeRefinementNat ctorTruthConfig ctorTruthRuntimeBytecode CtorTruth.contract :=
+  runtimeRefinementNatOn.intro fun _ hfork _ _ _ _ _ hcode hsize =>
+    ctorTruthReEquiv hfork hcode hsize
 
-/-! ## Constructor side -/
-
-def ctorTruthInitReturnMem : ByteArray :=
-  ctorTruthRuntimeBytecode.write 0 solcFreePtrMem 0 123
-
-theorem ctorTruthRuntime_size : ctorTruthRuntimeBytecode.size = 123 := by
-  native_decide
-
-theorem ctorTruthRuntime_extract_all :
-    ctorTruthRuntimeBytecode.extract 0 123 = ctorTruthRuntimeBytecode := by
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by native_decide)
-
-theorem ctorTruthInitcode_runtime_window :
-    ctorTruthInitcode.extract 15 (15 + 123) = ctorTruthRuntimeBytecode := by
-  native_decide
-
-theorem ctorTruthInitcode_codecopy_mem :
-    ctorTruthInitcode.write 15 solcFreePtrMem 0 123 = ctorTruthInitReturnMem := by
-  unfold ctorTruthInitReturnMem
-  apply ByteArray.ext
-  rw [write0_data_from ctorTruthInitcode solcFreePtrMem 15 123 (by decide) (by native_decide)]
-  rw [write0_data ctorTruthRuntimeBytecode solcFreePtrMem 123 (by decide)
-    (by rw [ctorTruthRuntime_size])]
-  have hwindow :
-      ctorTruthInitcode.data.extract 15 (15 + 123)
-        = ctorTruthRuntimeBytecode.data.extract 0 123 := by
-    have h1 := congrArg ByteArray.data ctorTruthInitcode_runtime_window
-    have h2 := congrArg ByteArray.data ctorTruthRuntime_extract_all
-    simpa [ByteArray.data_extract] using h1.trans h2.symm
-  rw [hwindow]
-
-theorem ctorTruthFinal_read :
-    ctorTruthInitReturnMem.readWithPadding 0 123 = ctorTruthRuntimeBytecode := by
-  unfold ctorTruthInitReturnMem
-  rw [write0_read_back_gen ctorTruthRuntimeBytecode solcFreePtrMem 123
-    (by decide) (by rw [ctorTruthRuntime_size]) (by decide)]
-  exact ctorTruthRuntime_extract_all
-
-set_option maxHeartbeats 400000 in
-theorem ctorTruthInitcodeRun {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = ctorTruthInitcode) :
-    RDret fork ctorTruthInitcode g
-      (initState σ σ₀ g A I) σ
-      ctorTruthRuntimeBytecode := by
-  set s0 := initState σ σ₀ g A I with hs0
-  have rd0 :
-      RD fork ctorTruthInitcode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    raw push1 ⟨128⟩ ctorTruthDecode0 (by evm_ov),
-    raw push1 ⟨64⟩ ctorTruthDecode2 (by evm_ov),
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) ctorTruthDecode4
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    raw push1 ⟨123⟩ ctorTruthDecode5 (by evm_ov),
-    raw dup1 ctorTruthDecode7 (by evm_ov),
-    raw push1 ⟨15⟩ ctorTruthDecode8 (by evm_ov),
-    raw push0 ctorTruthDecode10 (by evm_ov),
-    raw codecopy 3 ctorTruthInitReturnMem (UInt256.ofNat 4) ctorTruthDecode11
-      mem_cost
-      ctorTruthInitcode_codecopy_mem
-      (by decide) (by evm_ov),
-    raw push0 ctorTruthDecode12 (by evm_ov),
-    raw ret 0 ctorTruthRuntimeBytecode ctorTruthDecode13
-      mem_cost
-      ctorTruthFinal_read
-      (by evm_ov)]
-
-/-- The creation/initcode bytecode refines the Stele constructor specification. -/
+/-- The initcode refines the (empty) constructor. -/
 theorem ctorTruthConstructorCorrect :
-    typedConstructorRefinement ctorTruthConfig ctorTruthInitcode CtorTruth.contract
+    typedConstructorRefinementNat ctorTruthConfig ctorTruthInitcode CtorTruth.contract
       (fun _ => ctorTruthRuntimeBytecode) :=
-  emptyConstructorCorrect_of_RDret rfl rfl rfl (fun hcode => ctorTruthInitcodeRun hcode)
+  emptyConstructorCorrect_of_RDret rfl rfl rfl
+    fun _ _ _ _ hfork hcode hg => truthInitcodeRun hfork hcode hg
 
-/-- The full contract equivalence combines constructor/initcode and runtime equivalence. -/
-theorem ctorTruthCorrect :
-    contractRefinement ctorTruthConfig ctorTruthInitcode
-      CtorTruth.contract :=
-  contractRefinement.of_constant ctorTruthConstructorCorrect ctorTruthRuntimeCorrect
+/-- **Whole-contract refinement** at the meter `Nat`. -/
+theorem ctorTruthCorrect : contractRefinementNat ctorTruthConfig ctorTruthInitcode CtorTruth.contract :=
+  contractRefinementNat.of_constant ctorTruthConstructorCorrect ctorTruthRuntimeCorrect
+
+end Examples.CtorTruth

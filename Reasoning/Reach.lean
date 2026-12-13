@@ -359,6 +359,11 @@ syntax "op_at " term : tactic
 macro_rules
   | `(tactic| op_at $hF) => `(tactic| exact opAt_mono $hF (by decide +kernel))
 
+/-- Term form of the `op_at` tactic, for a stepper's decode argument. -/
+syntax "op_at " term:max : term
+macro_rules
+  | `(op_at $hF) => `(opAt_mono $hF (by decide +kernel))
+
 /-- `instruction fork op` for a concrete opcode, by unfolding the table. -/
 macro "instr_table" : tactic =>
   `(tactic| simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,

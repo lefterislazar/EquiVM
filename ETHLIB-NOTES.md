@@ -508,3 +508,12 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - `op_at hF` proves a concrete `opAt fork code pc = some op` by evaluating it at Dencun in the
     kernel and lifting it (`opAt_mono`). The examples use it in place of the old per-pc decode
     theorems.
+- **Examples: the Truth pilot.** Truth and CtorTruth are rebuilt on the RD steppers, with `op_at`
+  decode facts and the generic solc dispatcher lemmas. `truthContractCorrect` covers constructor
+  and runtime at every supported fork, at the meter `Nat`. It uses only the standard axioms and
+  checks in about 8 s. The old per-pc decode theorems in `Initcode.lean` are gone.
+- **Module-name clash: `Examples`.** VCVio, a dependency of EthLib, declares
+  `lean_lib Examples`. Lake therefore resolves an import of `Examples.X` inside our `Examples`
+  to VCVio's package, and `lake build` fails ("no such file … VCVio/Examples/…"). Lean's own
+  search finds our oleans, so `lake env lean -o` works as a stopgap. *(to decide: rename our
+  `Examples` root, e.g. `EquiVMExamples/` or `Examples` → `Contracts`, or patch upstream)*
