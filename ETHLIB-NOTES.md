@@ -517,3 +517,18 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   to VCVio's package, and `lake build` fails ("no such file … VCVio/Examples/…"). Lean's own
   search finds our oleans, so `lake env lean -o` works as a stopgap. *(to decide: rename our
   `Examples` root, e.g. `EquiVMExamples/` or `Examples` → `Contracts`, or patch upstream)*
+- **Generated block summaries (`scripts/generate_rd_blocks.py`, ported).** Summaries quantify
+  `hF : Fork.dencun ≤ fork` and take decode facts from the contract's disassembly
+  (`decodes_code hF`), or from `op_at` when there is none.
+  - Counters are exact (`C + n + growCost …`). Warm/cold blocks end in `∃ C', C ≤ C' ∧ RD …`.
+  - MLOAD, KECCAK and RETURN take `Holds` hypotheses on quantified words. Callers discharge them
+    with lemmas like `solcReturnMem_holds64`.
+  - Truth and CtorTruth now use generated summaries (`RuntimeBlocks.lean`, `InitcodeBlocks.lean`).
+  - Still unsupported in summaries: CALL*, CREATE*, SELFDESTRUCT, PC, GASPRICE, EXTCODECOPY and
+    BLOBHASH/BLOBBASEFEE. Immutable mode handles 32-byte sites only.
+  - `decodes_code` checks the fork per section, so one late opcode makes the whole section need
+    that fork.
+  - The RETURNDATACOPY full-copy guard is a hypothesis: it holds only when
+    `rdata.size < 2^256`.
+  - Stale: `proof_skeleton.py` still emits the old API, and 3 of its tests fail.
+    `audit_rd_steppers.py` imports a module that no longer exists.

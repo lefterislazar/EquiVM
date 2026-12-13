@@ -24,31 +24,35 @@ class GeneratorTests(unittest.TestCase):
     def test_unrelated_sequences_use_primitive_steps(self) -> None:
         rendered = units("60806040525f3560e01c")
         self.assertIn(".push1", rendered)
-        self.assertIn("RD.genMstore", rendered)
+        self.assertIn(".mstoreW", rendered)
         self.assertIn(".calldataload", rendered)
         self.assertIn(".shr", rendered)
         self.assertNotIn("solcSummary", rendered)
 
     def test_cursor_uses_current_account_map_interface(self) -> None:
         rendered = units("5b00")
-        self.assertIn("{σ : AccountMap}", rendered)
-        self.assertIn("rdata σ k C", rendered)
-        self.assertIn("RDret fork sampleCode g s0 σ ByteArray.empty", rendered)
-        self.assertNotIn("cA", rendered)
+        self.assertIn("(hF : Fork.dencun ≤ fork)", rendered)
+        self.assertIn("{st : TransactionState}", rendered)
+        self.assertIn("(h : RD fork sampleCode msg g e0 0 R mem rdata st C)", rendered)
+        self.assertIn(": RDret fork msg e0 st .empty", rendered)
+        self.assertNotIn("UInt256", rendered)
 
     def test_sload_uses_current_map_operations(self) -> None:
         rendered = units("54")
-        self.assertIn("σ.get? ee.codeOwner", rendered)
-        self.assertIn("ac.storage.getD", rendered)
+        self.assertIn("st.getStorage msg.currentTarget (U256.toBeBytes x0)", rendered)
+        # SLOAD is warm or cold: the block's counter is existential
+        self.assertIn("obtain ⟨C1, hC1, r1⟩ := r0.sload (op_at hF) (by rd_ov)", rendered)
+        self.assertIn("∃ (C' : Nat), C ≤ C' ∧ RD fork", rendered)
 
     def test_new_local_opcodes_and_transient_storage(self) -> None:
         rendered = units("600160025d60015c434445600360020553")
         for step in (".tstore", ".tload", ".number", ".prevrandao",
                      ".gaslimit", ".sdiv", "RD.genMstore8"):
             self.assertIn(step, rendered)
-        self.assertIn("tstoreAccountMap ee.codeOwner", rendered)
-        self.assertIn("ac.tstorage.getD", rendered)
-        self.assertIn("(hperm : ee.perm = true)", rendered)
+        self.assertIn("st.setTransientStorage msg.currentTarget", rendered)
+        self.assertIn(".getTransientStorage msg.currentTarget", rendered)
+        self.assertIn("(hstatic : msg.isStatic = false)", rendered)
+        self.assertIn(".prevrandao (Nat.le_trans (by decide) hF)", rendered)
         self.assertNotIn("Unsupported instruction boundary", rendered)
 
     def test_cancun_arith_and_account_opcodes(self) -> None:
@@ -59,64 +63,63 @@ class GeneratorTests(unittest.TestCase):
             "6020600060405e" "60206000a0")
         for step in (".sar", ".byte", ".signextend", ".addmod", ".mulmod",
                      ".balance", ".extcodehash", ".blockhash", ".basefee",
-                     "RD.genMcopy", "RD.genLog0"):
+                     "RD.genMcopy", ".log0"):
             self.assertIn(step, rendered)
-        self.assertIn("balanceWord", rendered)
-        self.assertIn("extCodeHashWord", rendered)
-        self.assertIn("blockHashWord ee", rendered)
-        self.assertIn("Mmcopy aw", rendered)
-        self.assertIn("(hperm : ee.perm = true)", rendered)
+        self.assertIn("(st.getAccount (toAddressMasked (1 : U256))).balance", rendered)
+        self.assertIn("codeHashWord (st.getAccount", rendered)
+        self.assertIn("blockHash msg.blockEnv.blockHashes msg.blockEnv.number", rendered)
+        self.assertIn("(hstatic : msg.isStatic = false)", rendered)
         self.assertNotIn("Unsupported instruction boundary", rendered)
         # Without warm/cold operations the block keeps exact counters, so the MCOPY cost shows.
         rendered = units("6020600060405e")
         self.assertIn("RD.genMcopy", rendered)
-        self.assertIn("mcopyExpansionCost aw", rendered)
+        self.assertIn("3 * wordCount (32 : U256).toNat + growCost mem "
+                      "[((0 : U256), (32 : U256)), ((64 : U256), (32 : U256))]", rendered)
 
     def test_osaka_clz_requires_the_fork(self) -> None:
-        # Two CLZs in one block that ends in STOP: a single summary theorem, whose one fork
-        # hypothesis is shared by every CLZ of the block.
+        # Below the minimum fork that adds it, CLZ is a boundary.
         rendered = units("60011e60021e00")
-        self.assertEqual(rendered.count("(hfork : fork ≥ .osaka)"), 1)
-        self.assertEqual(rendered.count(".clz hfork (by native_decide) (by evm_ov)"), 2)
+        self.assertEqual(rendered.count("Unsupported instruction boundary"), 2)
+        self.assertIn("It is added at fusaka", rendered)
+        # From Fusaka on, two CLZs in one block that ends in STOP make a single summary, whose
+        # one fork hypothesis serves every CLZ of the block.
+        rendered = units("60011e60021e00", min_fork="fusaka")
+        self.assertEqual(rendered.count("theorem sample_block_0 (hF : Fork.fusaka ≤ fork)"), 1)
+        self.assertEqual(rendered.count(".clz (op_at hF)"), 2)
         self.assertNotIn("Unsupported instruction boundary", rendered)
-        # A block that falls through keeps the count on its output stack.
-        rendered = units("60011e")
-        self.assertIn("(UInt256.clz (UInt256.ofNat 1))", rendered)
 
     def test_immutable_mode_uses_deployed_code_and_symbolic_push(self) -> None:
         code = bytes([0x7F, *([0] * 32), 0x56])
         sites = rd.validate_immutable_sites(
             [{"offset": 1, "length": 32, "key": "owner"}], code)
+        disassembly = rd.Disassembly.of("Contract.Bytecode", code)
         rendered = rd.generate(code, "imm", "template", ["Contract.Immutables"],
-                               immutable_sites=sites, layout_term="Contract.layout")
-        self.assertIn("RD fork (Contract.layout.runtime template immWords) ee g s0", rendered)
+                               immutable_sites=sites, layout_term="Contract.layout",
+                               disassembly=disassembly)
+        self.assertIn("{immWords : String → U256}", rendered)
+        self.assertIn("RD fork (Contract.layout.runtime template immWords) msg g e0", rendered)
         self.assertNotIn("def immutableLayout", rendered)
-        self.assertIn('immWords "owner"', rendered)
-        self.assertIn("Layout.decodeSite", rendered)
-        self.assertIn("immutable_decode(", rendered)
-        self.assertIn("theorem immutableLayout_inBounds", rendered)
-        self.assertIn("theorem immutableTemplate_size64", rendered)
-        self.assertIn("theorem immutableDecode_0", rendered)
-        self.assertNotIn("theorem immutableDecode_33", rendered)
-        self.assertIn("(D_J (Contract.layout.runtime template immWords) 0)", rendered)
-        self.assertIn("immutableRuntime_size", rendered)
+        self.assertIn("Contract.Bytecode.decodes_code immWords hF (t := 0) rfl", rendered)
+        self.assertIn('.push32 (immWords "owner") d0.head d0.data', rendered)
+        self.assertIn("(hvalid : isValidJumpDest (validJumpDestinations "
+                      '(Contract.layout.runtime template immWords)) (immWords "owner").toNat = true)',
+                      rendered)
 
     def test_disassembly_mode_peels_the_section(self) -> None:
         code = bytes.fromhex("60806040525f3560e01c5b5033ff")
-        disassembly = rd.Disassembly("Sample.Bytecode", rd.section_positions(code))
+        disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
         # first block: the section at 0, one instruction per rule
-        self.assertIn("have d0 := Sample.Bytecode.decodes_code (t := 0) rfl\n",
+        self.assertIn("have d0 := Sample.Bytecode.decodes_code hF (t := 0) rfl\n",
                       rendered)
-        self.assertIn("have r1 := r0.push1 (UInt256.ofNat 128) d0.head (by evm_ov)", rendered)
+        self.assertIn("have r1 := r0.push1 (128 : U256) d0.head d0.data (by rd_ov)", rendered)
         self.assertIn("have d1 := d0.next 2 rfl", rendered)
-        self.assertIn("have r3 := RD.genMstore r2 d2.head (by evm_ov)", rendered)
+        self.assertIn("have r3 := r2.mstoreW d2.head", rendered)
         self.assertIn("have d3 := d2.next 1 rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
-        self.assertNotIn("normalizePC", rendered)
+        self.assertNotIn("op_at", rendered)
         self.assertNotIn("__DEC__", rendered)
         # the second block starts at the JUMPDEST at 10
-        self.assertIn("have d0 := Sample.Bytecode.decodes_code (t := 10) rfl\n", rendered)
+        self.assertIn("have d0 := Sample.Bytecode.decodes_code hF (t := 10) rfl\n", rendered)
         self.assertEqual(rd.section_positions(code)[11], (10, 1))
 
     def test_disassembly_mode_enters_mid_section(self) -> None:
@@ -124,72 +127,74 @@ class GeneratorTests(unittest.TestCase):
         code = bytes.fromhex("5f600557005b00")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("(Sample.Bytecode.decodes_code (t := 0) rfl).drop 3 4 rfl", rendered)
+        self.assertIn("(Sample.Bytecode.decodes_code hF (t := 0) rfl).drop 3 4 rfl", rendered)
         # the literal target of the taken branch is looked up in the disassembly
         self.assertIn(".jumpiT d2.head hcond (Sample.Bytecode.jumpdest_code (t := 5) rfl rfl)",
                       rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_transient_storage(self) -> None:
         # PUSH0; TLOAD; PUSH0; TSTORE; STOP
         code = bytes.fromhex("5f5c5f5d00")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertIn("hperm", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertIn("hstatic", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_mod_sdiv_mcopy(self) -> None:
         # PUSH0; PUSH0; MOD; PUSH0; SDIV; PUSH0; PUSH0; PUSH0; MCOPY; STOP
         code = bytes.fromhex("5f5f065f055f5f5f5e00")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_byte(self) -> None:
         # PUSH0; PUSH0; BYTE; STOP
         code = bytes.fromhex("5f5f1a00")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_sar_signextend_mulmod(self) -> None:
         # PUSH0; PUSH0; SAR; PUSH0; SIGNEXTEND; PUSH0; PUSH0; MULMOD; STOP
         code = bytes.fromhex("5f5f1d5f0b5f5f0900")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_exp(self) -> None:
         # PUSH0; PUSH0; EXP; STOP
         code = bytes.fromhex("5f5f0a00")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_covers_basefee_and_mstore8(self) -> None:
         # BASEFEE; PUSH0; MSTORE8; STOP
         code = bytes.fromhex("485f5300")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("Sample.Bytecode.decodes_code (t := 0) rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("Sample.Bytecode.decodes_code hF (t := 0) rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_copies_the_whole_return_data(self) -> None:
         # RETURNDATASIZE; PUSH0; PUSH0; RETURNDATACOPY; RETURNDATASIZE; PUSH0; REVERT
         code = bytes.fromhex("3d5f5f3e3d5ffd")
         disassembly = rd.Disassembly.of("Sample.Bytecode", code)
         rendered = units(code.hex(), disassembly=disassembly)
-        self.assertIn("returnDataCopyFullGuard rdata", rendered)
-        self.assertNotIn("native_decide", rendered)
+        # the guard of a full copy is a hypothesis (it needs `rdata.size < 2 ^ 256`)
+        self.assertIn("(hguard3 : 0 + (BitVec.ofNat 256 rdata.size).toNat ≤ rdata.size)",
+                      rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_keeps_the_statement(self) -> None:
         code = "60806040525f3560e01c"
-        disassembly = rd.Disassembly("Sample.Bytecode", rd.section_positions(bytes.fromhex(code)))
+        disassembly = rd.Disassembly.of("Sample.Bytecode", bytes.fromhex(code))
         statement = lambda text: text.split(" := by")[0]
         self.assertEqual(statement(units(code)), statement(units(code, disassembly=disassembly)))
 
@@ -202,11 +207,13 @@ class GeneratorTests(unittest.TestCase):
         code = bytes.fromhex("5b600356")
         disassembly = rd.Disassembly.of("Sample.CreationBytecode", code, "tail")
         rendered = units(code.hex(), creation_code=True, disassembly=disassembly)
-        self.assertIn("Sample.CreationBytecode.decodes_code tail (t := 0) rfl", rendered)
+        self.assertIn("{tail : ByteArray}", rendered)
+        self.assertIn("Sample.CreationBytecode.decodes_code tail hF (t := 0) rfl", rendered)
         # 3 does not start a section, so `hvalid` stays
-        self.assertIn(".jump d2.head (j tail (UInt256.ofNat 3) hvalid)", rendered)
-        self.assertNotIn("private abbrev d ", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("(hvalid : isValidJumpDest (validJumpDestinations (sampleCode ++ tail)) 3 "
+                      "= true)", rendered)
+        self.assertIn(".jump d2.head hvalid", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_enters_a_cut_short_last_section_through_its_prefix(self) -> None:
         # JUMPDEST, POP, then a PUSH2 with only one data byte
@@ -214,8 +221,8 @@ class GeneratorTests(unittest.TestCase):
         disassembly = rd.Disassembly.of("Sample.CreationBytecode", code, "tail")
         self.assertEqual((disassembly.limit, disassembly.last_count), (0, 2))
         rendered = units(code.hex(), creation_code=True, disassembly=disassembly)
-        self.assertIn("(Sample.CreationBytecode.decodes_last tail).drop 0 0 rfl", rendered)
-        self.assertNotIn("native_decide", rendered)
+        self.assertIn("(Sample.CreationBytecode.decodes_last tail hF).drop 0 0 rfl", rendered)
+        self.assertNotIn("op_at", rendered)
 
     def test_disassembly_mode_proves_literal_jump_targets(self) -> None:
         # PUSH1 3; JUMP; JUMPDEST; then a jump through a stack word
@@ -227,10 +234,11 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn("hvalid", first)
         self.assertIn(".jump d1.head (Sample.Bytecode.jumpdest_code (t := 3) rfl rfl)", first)
         # a target taken from the stack still needs it
-        self.assertIn("(hvalid : (D_J sampleCode 0).contains x0 = true)", second)
+        self.assertIn("(hvalid : isValidJumpDest (validJumpDestinations sampleCode) x0.toNat = true)",
+                      second)
         self.assertIn(".jump d1.head hvalid", second)
-        # without a disassembly the statement is as before
-        self.assertIn("(hvalid : (D_J sampleCode 0).contains (UInt256.ofNat 3) = true)", units(code.hex()))
+        # without a disassembly a literal JUMPDEST target is proved by `jump_dest`
+        self.assertIn(".jump (op_at hF) (by jump_dest)", units(code.hex()))
 
     def test_bytecode_file_is_imported_once_under_its_namespace(self) -> None:
         # `Bytecode.lean` also defines the bytecode constant, so it is imported only once
@@ -241,7 +249,8 @@ class GeneratorTests(unittest.TestCase):
         text = rd.render_module("sample", ["Sample.Bytecode", "Other"], units_,
                                 disassembly=disassembly)
         imports = [line for line in text.splitlines() if line.startswith("import ")]
-        self.assertEqual(imports, ["import Reasoning.Reach", "import Other",
+        self.assertEqual(imports, ["import Reasoning.Reach", "import Reasoning.Memory",
+                                   "import Reasoning.JumpDest", "import Other",
                                    "import Sample.Bytecode"])
         self.assertIn("Sample.Bytecode.jumpdest_code (t := 3) rfl rfl", text)
 
@@ -276,18 +285,22 @@ class GeneratorTests(unittest.TestCase):
     def test_runtime_suffix_reads_appended_data_symbolically(self) -> None:
         # CODECOPY reads 32 bytes starting at the end of the 10-byte template.
         code = bytes.fromhex("6020600a600039600051")
-        rendered = rd.generate(code, "suffix", "template", [],
-                               runtime_suffix=True)
+        rendered = rd.generate(code, "suffix", "template", [], runtime_suffix=True,
+                               disassembly=rd.Disassembly.of("T.Bytecode", code, "suffix"))
         self.assertIn("{suffix : ByteArray}", rendered)
-        self.assertIn("RD fork (template ++ suffix) ee g s0", rendered)
-        self.assertIn("(template ++ suffix).write", rendered)
-        self.assertIn("append_decode(template, suffix,", rendered)
+        self.assertIn("RD fork (template ++ suffix) msg g e0", rendered)
+        self.assertIn("bufferRead (template ++ suffix) 10 32", rendered)
+        self.assertIn("T.Bytecode.decodes_code suffix hF (t := 0) rfl", rendered)
+        # the loaded word is named, and its bytes are a hypothesis
+        self.assertIn(".mloadHolds d5.head hm9", rendered)
         self.assertNotIn("immWords", rendered)
         self.assertNotIn("Layout.runtime", rendered)
 
     def test_runtime_suffix_covers_codesize(self) -> None:
         rendered = rd.generate(bytes.fromhex("38"), "suffix", "template", [],
-                               runtime_suffix=True)
+                               runtime_suffix=True,
+                               disassembly=rd.Disassembly.of("T.Bytecode", bytes.fromhex("38"),
+                                                             "suffix"))
         self.assertIn("(template ++ suffix).size", rendered)
         self.assertIn("(suffix := suffix)", rendered)
 
@@ -317,12 +330,12 @@ class GeneratorTests(unittest.TestCase):
         code = bytes([0x73, *([0] * 20), 0x50, 0x00])
         sites = rd.validate_immutable_sites(
             [{"offset": 1, "length": 20, "key": "owner"}], code)
-        rendered = rd.generate(code, "imm20", "template", ["Contract.Immutables"],
-                               immutable_sites=sites, layout_term="Contract.layout")
-        self.assertIn("RD fork (Contract.layout.runtimeN template immWords)", rendered)
-        self.assertIn('Layout.siteWord 20 (immWords "owner")', rendered)
-        self.assertIn("Layout.decodeSite20", rendered)
-        self.assertIn("immutable_decode_n(", rendered)
+        self.assertEqual(sites, {1: (20, "owner")})
+        # the bytecode file's immutable facts cover 32-byte sites only
+        with self.assertRaisesRegex(ValueError, "32-byte immutables only"):
+            rd.generate(code, "imm20", "template", ["Contract.Immutables"],
+                        immutable_sites=sites, layout_term="Contract.layout",
+                        disassembly=rd.Disassembly.of("Contract.Bytecode", code))
 
     def test_full_copy_variants_discharge_guard(self) -> None:
         variants = (
@@ -335,9 +348,8 @@ class GeneratorTests(unittest.TestCase):
                 rendered = units(code)
                 self.assertIn(".returndatasize", rendered)
                 self.assertIn("RD.genReturndatacopy", rendered)
-                self.assertIn("returnDataCopyFullGuard rdata", rendered)
+                self.assertIn("(BitVec.ofNat 256 rdata.size).toNat ≤ rdata.size)", rendered)
                 self.assertNotIn("genReturndatacopyFull", rendered)
-                self.assertNotIn("hguard", rendered)
 
     def test_generic_copy_keeps_semantic_guard(self) -> None:
         rendered = units("3e")
@@ -352,8 +364,7 @@ class GeneratorTests(unittest.TestCase):
                     code, "push", "pushCode", keep_metadata=True,
                     fail_on_unsupported=True,
                 ))
-                step = f".push{width} " if width in {1, 2, 4, 20} else ".pushConst "
-                self.assertIn(step, rendered)
+                self.assertIn(f"have r1 := r0.push{width} ", rendered)
                 self.assertNotIn("Unsupported instruction boundary", rendered)
 
     def test_incomplete_push_is_explicit_boundary(self) -> None:
@@ -363,13 +374,18 @@ class GeneratorTests(unittest.TestCase):
     def test_copy_is_not_split_by_small_bound(self) -> None:
         rendered = units("3d5f5f3e", max_summary_instructions=2)
         self.assertEqual(1, rendered.count("/-- Automatically generated RD summary"))
-        self.assertIn("returnDataCopyFullGuard rdata", rendered)
+        self.assertIn("RD.genReturndatacopy r3 (op_at hF) hguard3", rendered)
 
     def test_creation_mode_lifts_concrete_decodes(self) -> None:
-        rendered = rd.generate(bytes.fromhex("600100"), "sample", "sampleCode",
-                               ["Sample.Bytecode"], keep_metadata=True,
-                               creation_code=True)
-        self.assertIn("decode_append_left_of_decode", rendered)
+        code = bytes.fromhex("600100")
+        with self.assertRaisesRegex(ValueError, "need --disassembly"):
+            rd.generate(code, "sample", "sampleCode", ["Sample.Bytecode"], keep_metadata=True,
+                        creation_code=True)
+        rendered = rd.generate(code, "sample", "sampleCode", ["Sample.Bytecode"],
+                               keep_metadata=True, creation_code=True,
+                               disassembly=rd.Disassembly.of("Sample.CreationBytecode", code,
+                                                             "tail"))
+        self.assertIn("Sample.CreationBytecode.decodes_code tail hF (t := 0) rfl", rendered)
         self.assertIn("RD fork (sampleCode ++ tail)", rendered)
 
     def test_creation_jump_destination_substitutes_codecopy_source(self) -> None:
@@ -377,8 +393,11 @@ class GeneratorTests(unittest.TestCase):
         creation = read_bytecode(Path(__file__).resolve().parent.parent /
                                  "Examples/VyperImmutable/creation.hex")
         rendered = "\n".join(rd.generate_units(
-            creation, "sample", "sampleCode", creation_code=True))
-        self.assertIn("(j tail (memLoad", rendered)
+            creation, "sample", "sampleCode", creation_code=True,
+            disassembly=rd.Disassembly.of("Sample.CreationBytecode", creation, "tail")))
+        # a jump through a loaded word is checked against the code with its tail
+        self.assertIn("(hvalid : isValidJumpDest (validJumpDestinations (sampleCode ++ tail)) m",
+                      rendered)
         self.assertNotIn("__CODE__", rendered)
 
     def test_index_covers_generated_theorems(self) -> None:

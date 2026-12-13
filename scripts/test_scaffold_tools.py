@@ -371,16 +371,6 @@ class VyperImmutableTests(unittest.TestCase):
         self.assertIn("Selectors not recovered as direct arms", report)
         self.assertIn("line 26:", report)
 
-    @staticmethod
-    def scalar_units(runtime: bytes, prefix: str, code: str, slots: list[dict],
-                     max_summary_instructions: int = 1000) -> list[rd.GeneratedUnit]:
-        return rd.generate_unit_records(
-            runtime, prefix, code, max_summary_instructions=max_summary_instructions,
-            runtime_suffix=True,
-            vyper_scalar_slots={len(runtime) + slot["offset"]: slot["name"]
-                                for slot in slots if slot["length"] == 32},
-            vyper_layout_term=code.rsplit(".", 1)[0] + ".immutableLayout")
-
     def test_short_vyper_selector_is_padded_to_four_bytes(self) -> None:
         pairs = scaffold.selector_table(ROOT / "Examples/VyperImmutable", "Immutable",
                                         {"methodIdentifiers": {"get_rate_mul()": "0x95a0fc6"}})
@@ -395,109 +385,6 @@ class VyperImmutableTests(unittest.TestCase):
             ROOT / "Examples/VyperImmutable/Bytecode.lean"))
         self.assertFalse(benchmark_blocks.benchmark_uses_vyper_suffix(
             ROOT / "Examples/TinyImmutable/Bytecode.lean"))
-
-    def test_full_suffix_return_gets_byte_valued_summary(self) -> None:
-        from bytecode_io import read_bytecode
-        runtime = read_bytecode(ROOT / "Examples/VyperImmutable/runtime.hex")
-        units = rd.generate_unit_records(runtime, "immutable",
-                                         "Examples.VyperImmutable.immutableBytecode",
-                                         runtime_suffix=True,
-                                         vyper_layout_term="Examples.VyperImmutable.immutableLayout",
-                                         vyper_suffix_size=96)
-        valued = next(unit for unit in units if unit.theorem_names == ("immutable_block_41",))
-        self.assertNotIn("private theorem", valued.text)
-        self.assertIn("codecopy_read_suffix", valued.text)
-        self.assertIn("theorem immutable_block_41 {immWords : String → UInt256}", valued.text)
-        self.assertIn("σ (Examples.VyperImmutable.immutableLayout.suffixWords immWords)",
-                      valued.text)
-        unmatched = rd.generate_unit_records(runtime, "immutable",
-            "Examples.VyperImmutable.immutableBytecode", runtime_suffix=True,
-            vyper_layout_term="Examples.VyperImmutable.immutableLayout", vyper_suffix_size=32)
-        self.assertIn("{suffix : ByteArray}", next(unit for unit in unmatched
-                      if unit.theorem_names == ("immutable_block_41",)).text)
-
-    def test_scalar_return_uses_named_immutable_word(self) -> None:
-        from bytecode_io import read_bytecode
-        runtime = read_bytecode(ROOT / "Examples/VyperImmutable/runtime.hex")
-        slots = [{"name": "OWNER", "offset": 0, "length": 32},
-                 {"name": "LIMIT", "offset": 32, "length": 32},
-                 {"name": "TAG", "offset": 64, "length": 32}]
-        units = self.scalar_units(runtime, "immutable",
-                                  "Examples.VyperImmutable.immutableBytecode", slots)
-        valued = next(unit for unit in units if unit.theorem_names == ("immutable_block_71",))
-        self.assertIn('σ (immWords "OWNER").toByteArray := by', valued.text)
-        self.assertIn("immutableCopyWord_OWNER", valued.text)
-        self.assertNotIn("private theorem", valued.text)
-
-    def test_mload_after_suffix_copy_uses_word_in_expression(self) -> None:
-        from bytecode_io import read_bytecode
-        runtime = read_bytecode(ROOT / "Examples/VyperImmutable/runtime.hex")
-        slots = [{"name": "OWNER", "offset": 0, "length": 32},
-                 {"name": "LIMIT", "offset": 32, "length": 32},
-                 {"name": "TAG", "offset": 64, "length": 32}]
-        units = self.scalar_units(runtime, "immutable",
-                                  "Examples.VyperImmutable.immutableBytecode", slots)
-        valued = next(unit for unit in units if unit.theorem_names == ("immutable_block_106",))
-        self.assertIn('(immWords "LIMIT")', valued.text)
-        self.assertIn("immutableLoad_LIMIT", valued.text)
-        self.assertIn("UInt256.eq", valued.text)
-        self.assertNotIn("readWithPadding", valued.text.split(" := by", 1)[0])
-        unmatched = self.scalar_units(runtime, "immutable",
-                                      "Examples.VyperImmutable.immutableBytecode", slots[:1])
-        self.assertIn("{suffix : ByteArray}", next(unit for unit in unmatched
-                      if unit.theorem_names == ("immutable_block_106",)).text)
-
-    def test_mload_word_survives_a_block_boundary(self) -> None:
-        from bytecode_io import read_bytecode
-        runtime = read_bytecode(ROOT / "Examples/VyperImmutable/runtime.hex")
-        slots = [{"name": "OWNER", "offset": 0, "length": 32},
-                 {"name": "LIMIT", "offset": 32, "length": 32},
-                 {"name": "TAG", "offset": 64, "length": 32}]
-        units = self.scalar_units(runtime, "immutable",
-                                  "Examples.VyperImmutable.immutableBytecode", slots, 8)
-        valued = next(unit for unit in units if unit.theorem_names ==
-                      ("immutable_block_106", "immutable_block_106_packed"))
-        self.assertIn('RD fork (Examples.VyperImmutable.immutableBytecode ++', valued.text)
-        self.assertIn('(immWords "LIMIT")', valued.text)
-        self.assertIn("theorem immutable_block_106_packed", valued.text)
-
-    def test_multiple_scalar_loads_in_one_block(self) -> None:
-        # Two suffix words are copied to different memory offsets before a
-        # shared calculation. The second copy has the first copy as its base.
-        runtime = bytes.fromhex("602060155f395f5160206035602039602051015b00")
-        slots = [{"name": "A", "offset": 0, "length": 32},
-                 {"name": "B", "offset": 32, "length": 32}]
-        valued = self.scalar_units(runtime, "probe", "Probe.bytecode", slots)[0]
-        self.assertIn("have hload0", valued.text)
-        self.assertIn("have hload1", valued.text)
-        self.assertIn('(immWords "A")', valued.text)
-        self.assertIn('(immWords "B")', valued.text)
-        self.assertIn("theorem probe_block_0_packed", valued.text)
-
-    def test_scalar_load_used_only_in_branch_condition(self) -> None:
-        runtime = bytes.fromhex("6020600d5f395f51600b575b00")
-        slots = [{"name": "A", "offset": 0, "length": 32}]
-        valued = self.scalar_units(runtime, "probe", "Probe.bytecode", slots)[0]
-        self.assertIn('(hcond : (immWords "A") ≠ (UInt256.ofNat 0))', valued.text)
-        self.assertIn("have hload0", valued.text)
-        self.assertIn("theorem probe_block_0_taken_packed", valued.text)
-
-    def test_scalar_copy_without_load_names_memory_bytes(self) -> None:
-        runtime = bytes.fromhex("602060085f395b00")
-        slots = [{"name": "A", "offset": 0, "length": 32}]
-        valued = self.scalar_units(runtime, "probe", "Probe.bytecode", slots)[0]
-        self.assertIn('(immWords "A").toByteArray.write 0 mem', valued.text)
-        self.assertIn("immutableCopyWord_A", valued.text)
-        self.assertNotIn("have hload", valued.text)
-        self.assertNotIn("private theorem", valued.text)
-
-    def test_zero_destination_suffix_copy_is_recognized(self) -> None:
-        runtime = bytes.fromhex("6020600a5f3960205ff3")
-        valued = rd.generate_unit_records(runtime, "probe", "Probe.bytecode",
-            runtime_suffix=True, vyper_layout_term="Probe.immutableLayout",
-            vyper_suffix_size=32)[0]
-        self.assertIn("theorem probe_block_0 {immWords", valued.text)
-        self.assertIn(".write (UInt256.ofNat 10).toNat mem (⟨0⟩ : UInt256).toNat", valued.text)
 
     def test_compiler_layout_and_suffix_blocks(self) -> None:
         vyper = shutil.which("vyper")

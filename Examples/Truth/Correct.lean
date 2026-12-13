@@ -1,7 +1,9 @@
 import Examples.Truth.Bytecode
+import Examples.Truth.RuntimeBlocks
 import Examples.Truth.Selectors
 import Examples.Truth.Spec
 import Examples.CtorTruth.Initcode
+import Examples.CtorTruth.InitcodeBlocks
 import Reasoning.ABI
 import Reasoning.Dispatch
 import Reasoning.SteleBody
@@ -15,9 +17,9 @@ import Reasoning.VyperImmutables
 # Truth — refinement proof for `truth()`
 
 Every call (`callvalue ≠ 0`, short call data, wrong selector, and the `truth()` success path) is
-shown to refine the Stele spec through the generic `Reasoning` library.  The bytecode runs are `RD`
-cursors stepped instruction by instruction; each decode fact is evaluated at Dencun and lifted to
-the run's fork (`op_at`).
+shown to refine the Stele spec through the generic `Reasoning` library.  The bytecode runs compose
+the generated block summaries of `RuntimeBlocks.lean`, whose decode facts come from the
+disassembly in `Bytecode.lean`.
 -/
 
 namespace Examples.Truth
@@ -53,9 +55,14 @@ theorem truthSelectorEq (msg : Message fork) (hsz : 4 ≤ msg.data.size) :
       if ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == msg.data.extract 0 4) then 1 else 0 :=
   solcSelectorWord_equal msg hsz (sel := ⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩) rfl
 
-/-! ## The bytecode runs -/
+/-! ## The bytecode runs
+
+The runs compose the generated block summaries of `RuntimeBlocks.lean`
+(`scripts/generate_rd_blocks.py`), from the frame the message starts with. -/
 
 section Runs
+
+open RuntimeBlocks
 
 variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
   {substate : Substate} {g : Nat}
@@ -72,8 +79,15 @@ theorem truthPrologue (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas) :
 theorem truthCallvalueRevert (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
     (hwv : msg.value ≠ 0) :
     RDrev fork msg (startFrame msg state substate g) :=
-  solcGuardCallvalueNonzeroRevert (truthPrologue hF hcode hg) hwv (wC := 1) (ctgt := 14)
-    (by decide) (op_at hF) (by decide +kernel) (op_at hF) (op_at hF) (op_at hF) (op_at hF)
+  truth_block_11 hF (by rd_ov)
+    (truth_block_0_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv) (RD.initState hcode hg))
+
+/-- `callvalue = 0`: the guard jumps to pc 14, the free pointer stored. -/
+theorem truthGuard (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0) :
+    ∃ C, RD fork truthBytecode msg g (startFrame msg state substate g) 14 [msg.value]
+      solcFreePtrMem .empty state C :=
+  ⟨_, truth_block_0_taken hF (by rd_ov) (by rw [hwv, isZero_zero]; decide)
+    (RD.initState hcode hg)⟩
 
 /-- `callvalue = 0`: through the guard to the dispatcher body at pc 16. -/
 theorem truthGuardPassed (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
@@ -87,10 +101,8 @@ theorem truthGuardPassed (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
 theorem truthShortRevert (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
     (hwv : msg.value = 0) (hsz : msg.data.size < 4) :
     RDrev fork msg (startFrame msg state substate g) :=
-  let ⟨_, h⟩ := truthGuardPassed hF (state := state) (substate := substate) hcode hg hwv
-  solcCalldataShortRevert h hsz (wR := 1) (rtgt := 38) (op_at hF) (by decide +kernel) (op_at hF)
-    (op_at hF) (by decide) (op_at hF) (by decide +kernel) (op_at hF) (op_at hF) (by jump_dest)
-    (op_at hF) (op_at hF) (op_at hF)
+  let ⟨_, h⟩ := truthGuard hF (state := state) (substate := substate) hcode hg hwv
+  truth_block_38 hF (by rd_ov) (truth_block_14_taken hF (by rd_ov) (lt_four_ne_zero_of_lt hsz) h)
 
 omit hF in
 /-- The dispatcher prefix, as solc lays it out, at Dencun. -/
@@ -104,103 +116,54 @@ theorem truthAtArm (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas) (hwv 
       [solcSelectorWord msg] solcFreePtrMem .empty state C :=
   solcDispatchReachSelector hcode hg hwv hsz hsize (truthPrefix.mono hF) (by jump_dest)
 
+/-- `callvalue = 0` with a selector: past the size check, at the selector load (pc 23). -/
+theorem truthAtSelector (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
+    (hwv : msg.value = 0) (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256) :
+    ∃ C, RD fork truthBytecode msg g (startFrame msg state substate g) 23 [] solcFreePtrMem
+      .empty state C :=
+  let ⟨_, h⟩ := truthGuard hF (state := state) (substate := substate) hcode hg hwv
+  ⟨_, truth_block_14_fallthrough hF (by rd_ov) (lt_four_eq_zero_of_ge hsz hsize) h⟩
+
 /-- A wrong selector: the arm is not taken and the fallthrough reverts. -/
 theorem truthNoMatchRevert (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
     (hwv : msg.value = 0) (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
     (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == msg.data.extract 0 4) = false) :
     RDrev fork msg (startFrame msg state substate g) :=
-  let ⟨_, h⟩ := truthAtArm hF (state := state) (substate := substate) hcode hg hwv hsz hsize
-  (h.selectorArmNotTaken (sw := 4) (tw := 1) (sel := 0x9e9f51d2) (tgt := 42) (op_at hF)
-      (op_at hF) (by decide) (by decide +kernel) (op_at hF) (op_at hF) (by decide)
-      (by decide +kernel) (op_at hF) (by rw [truthSelectorEq msg hsz, hmatch]; rfl) (by rd_ov)
-    |>.jumpdest (op_at hF)).revertStub (op_at hF) (op_at hF) (op_at hF) (by rd_ov)
+  let ⟨_, h⟩ := truthAtSelector hF (state := state) (substate := substate) hcode hg hwv hsz hsize
+  truth_block_38 hF (by rd_ov)
+    (truth_block_23_fallthrough hF (by rd_ov)
+      ((truthSelectorEq msg hsz).trans (by rw [hmatch]; rfl)) h)
+
+omit hF in
+/-- The memory `truth()` returns from: the word `1` at the free pointer `128`. -/
+theorem truthReturnMem :
+    writeWord (writeWord .empty 64 128) (128 + 0) (isZero (isZero 1)) = solcReturnMem 1 := by
+  rw [solcReturnMem]; rfl
 
 /-- The matching selector: `truth()` returns the word `1`, the state untouched. -/
 theorem truthSuccess (hcode : msg.code = truthBytecode) (hg : g ≤ msg.gas)
     (hwv : msg.value = 0) (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
     (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == msg.data.extract 0 4) = true) :
     RDret fork msg (startFrame msg state substate g) state (wordBytes 1) := by
-  obtain ⟨_, h⟩ := truthAtArm hF (state := state) (substate := substate) hcode hg hwv hsz hsize
-  have hb := h.selectorArmTaken (sw := 4) (tw := 1) (sel := 0x9e9f51d2) (tgt := 42) (op_at hF)
-    (op_at hF) (by decide) (by decide +kernel) (op_at hF) (op_at hF) (by decide)
-    (by decide +kernel) (op_at hF)
-    (by rw [truthSelectorEq msg hsz, hmatch]; decide) (by jump_dest) (by rd_ov)
-  -- `truth()`: abi-encode `true` through solc's helpers, store it at the free pointer, return it
-  have hr := hb
-    |>.jumpdest (op_at hF)
-    |>.push1 48 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.push1 68 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.push1 1 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.swap1 (op_at hF)
-    |>.pop (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push1 64 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.mloadHolds (op_at hF) solcFreePtrMem_holds64
-    |>.push1 59 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.swap2 (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.push1 100 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.push1 32 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.dup3 (op_at hF) (by rd_ov)
-    |>.add (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.pop (op_at hF)
-    |>.push1 117 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.dup4 (op_at hF) (by rd_ov)
-    |>.add (op_at hF)
-    |>.dup5 (op_at hF) (by rd_ov)
-    |>.push1 87 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push1 94 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.dup2 (op_at hF) (by rd_ov)
-    |>.push1 76 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.dup2 (op_at hF) (by rd_ov)
-    |>.iszero (op_at hF)
-    |>.iszero (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.pop (op_at hF)
-    |>.swap2 (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.pop (op_at hF)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.dup3 (op_at hF) (by rd_ov)
-    |>.mstoreW (op_at hF)
-    |>.pop (op_at hF)
-    |>.pop (op_at hF)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.swap3 (op_at hF)
-    |>.swap2 (op_at hF)
-    |>.pop (op_at hF)
-    |>.pop (op_at hF)
-    |>.jump (op_at hF) (by jump_dest)
-    |>.jumpdest (op_at hF)
-    |>.push1 64 (op_at hF) (by decide +kernel) (by rd_ov)
-  -- the stored word is `isZero (isZero 1) = 1` at `128 + 0`: the return memory of `1`
-  have hmem : writeWord solcFreePtrMem (128 + 0) (isZero (isZero 1)) = solcReturnMem 1 := by
-    rw [solcReturnMem]; rfl
-  rw [hmem] at hr
-  exact hr
-    |>.mloadHolds (op_at hF) (solcReturnMem_holds64 1)
-    |>.dup1 (op_at hF) (by rd_ov)
-    |>.swap2 (op_at hF)
-    |>.sub (op_at hF)
-    |>.swap1 (op_at hF)
-    |>.retHolds (op_at hF) (solcReturnMem_holds128 1) (by decide +kernel)
+  obtain ⟨_, h23⟩ := truthAtSelector hF (state := state) (substate := substate) hcode hg hwv hsz
+    hsize
+  -- the arm jumps to `truth()`, which abi-encodes `true` through solc's helpers, stores it at the
+  -- free pointer and returns it
+  have h42 := truth_block_23_taken hF (by rd_ov)
+    (ne_of_eq_of_ne (truthSelectorEq msg hsz) (by rw [hmatch]; decide)) h23
+  have h68 := truth_block_42 hF (by rd_ov) h42
+  have h48 := truth_block_68 hF (by rd_ov) (by jump_dest) h68
+  have h100 := truth_block_48 hF (by rd_ov) solcFreePtrMem_holds64 h48
+  have h87 := truth_block_100 hF (by rd_ov) h100
+  have h76 := truth_block_87 hF (by rd_ov) h87
+  have h94 := truth_block_76 hF (by rd_ov) (by jump_dest) h76
+  have h117 := truth_block_94 hF (by rd_ov) (by jump_dest) h94
+  have h59 := truth_block_117 hF (by jump_dest) h117
+  have h64 : Holds (writeWord (writeWord .empty 64 128) (128 + 0) (isZero (isZero 1))) 64
+      (wordBytes 128) := truthReturnMem ▸ solcReturnMem_holds64 1
+  have h128 : Holds (writeWord (writeWord .empty 64 128) (128 + 0) (isZero (isZero 1))) 128
+      (wordBytes 1) := truthReturnMem ▸ solcReturnMem_holds128 1
+  exact truth_block_59 hF (by rd_ov) h64 h128 (by decide +kernel) h59
 
 end Runs
 
@@ -240,25 +203,16 @@ theorem truthCorrect : runtimeRefinementNat truthConfig truthBytecode truthContr
 theorem truthInitcode_holds15 : Holds ctorTruthInitcode 15 truthBytecode :=
   ⟨by decide +kernel, by decide +kernel⟩
 
-/-- The initcode stores the free pointer, copies the runtime code to memory and returns it. -/
+/-- The initcode stores the free pointer, copies the runtime code to memory and returns it
+    (the generated summary of its first block, `InitcodeBlocks.lean`). -/
 theorem truthInitcodeRun (hF : Fork.dencun ≤ fork) {msg : Message fork}
     {state : TransactionState} {substate : Substate} {g : Nat}
     (hcode : msg.code = ctorTruthInitcode) (hg : g ≤ msg.gas) :
     RDret fork msg (startFrame msg state substate g) state truthBytecode :=
-  RD.initState (state := state) (substate := substate) hcode hg
-    |>.push1 128 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.push1 64 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.mstoreW (op_at hF)
-    |>.push1 123 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.dup1 (op_at hF) (by rd_ov)
-    |>.push1 15 (op_at hF) (by decide +kernel) (by rd_ov)
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.codecopy _ _ (op_at hF) rfl rfl
-    |>.push0 (op_at hF) (by rd_ov)
-    |>.retHolds (op_at hF)
-      (Reasoning.VyperImmutables.holds_copy (off := 0) (by decide +kernel) (by decide) truthInitcode_holds15
-        (by decide +kernel))
-      (by decide +kernel)
+  Examples.CtorTruth.InitcodeBlocks.ctorTruthInit_block_0 hF (by rd_ov)
+    (Reasoning.VyperImmutables.holds_copy (off := 0) (by decide +kernel) (by decide)
+      truthInitcode_holds15 (by decide +kernel))
+    (by decide +kernel) (RD.initState (state := state) (substate := substate) hcode hg)
 
 /-- The initcode refines the (empty) constructor. -/
 theorem truthConstructorCorrect :

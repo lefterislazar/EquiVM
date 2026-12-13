@@ -2,43 +2,42 @@
 """Generate elaborating Lean RD summaries for EVM basic blocks.
 
 Each output is ordinary Lean source: every summary starts from an ``RD`` cursor
-and stacks the framework's opcode lemmas.  ``--shard-size`` spreads summaries
-across independently importable files. Deterministic blocks expose exact final
-step/gas counters and also get a packed sibling summary whose final step/gas
-counters and active-word count are existential. Blocks containing warm/cold
-operations existentially package the counters and keep stepping through the
-remainder of the block.  Semantic side
-conditions required by an opcode are lifted to hypotheses of the whole block
-summary, so they do not interrupt symbolic execution.  Unsupported instructions
-become explicit boundaries, with independently quantified summaries generated for
-every maximal supported segment on either side.
+(`Reasoning/Reach.lean`) and stacks the framework's opcode steppers.  ``--shard-size`` spreads
+summaries across independently importable files.
+
+A summary is stated for every fork from ``--min-fork`` on (default Dencun): it takes
+``hF : Fork.<min> ≤ fork``.  Deterministic blocks state their exact gas counter ``C + n`` (with
+``growCost`` terms for memory instructions) and get a packed sibling ``∃ C', RD …``.  Blocks with a
+warm/cold instruction (SLOAD, SSTORE, BALANCE, EXTCODEHASH, EXTCODESIZE) conclude
+``∃ C', C ≤ C' ∧ RD …``, as their steppers do.  Semantic side conditions become hypotheses of the
+summary: the stack bound ``R.length + n ≤ 1024``, the JUMPI condition (``b ≠ 0`` / ``b = 0``),
+``msg.isStatic = false`` for state changes and logs, a jump destination taken from the stack, and
+the memory facts below.  Unsupported instructions become explicit boundaries, with independently
+quantified summaries for every maximal supported segment on either side.
+
+Memory: MSTORE makes ``writeWord mem a v``.  MLOAD, KECCAK256 and RETURN read memory through
+EthLib's ``Holds``: the summary quantifies the value read (``m<pc> : U256``, ``kb<pc>``/``out :
+ByteArray``) and takes ``Holds mem a (wordBytes m<pc>)`` (and the sizes) as hypotheses, so it
+composes with any memory the caller can describe.  MSTORE8 and the copies keep the exact memory
+``memoryWrite (grow mem …) …`` of their steppers.
 
 Example:
   scripts/generate_rd_blocks.py contract.hex --name runtime \
-    --code-term My.bytecode --bytecode-import My.Bytecode --output RuntimeBlocks.lean
+    --code-term My.bytecode --bytecode-import My.Bytecode --disassembly My.Bytecode \
+    --output RuntimeBlocks.lean
   This also writes a compact theorem index to RuntimeBlocks.index by default.
 
-For creation bytecode, ``--creation-code`` treats ``--code-term`` as the fixed
-compiler-produced prefix.  Every summary quantifies an arbitrary ``tail`` and
-runs over ``codeTerm ++ tail``; instruction decodes and jump destinations are
-lifted from the fixed prefix.
+With ``--disassembly <M>.Bytecode`` (the contract's bytecode file, see ``gen_bytecode.py``) the
+decode facts of a block come from the disassembly (``decodes_code hF``) and a jump to a literal
+``JUMPDEST`` is proved by ``jumpdest_code``.  Without it (plain runtime code only) each decode is
+evaluated in the kernel at the minimum fork and lifted (``op_at hF``), and jumps use ``jump_dest``.
 
-For runtime immutables, pass an imported Lean layout with
-``--layout-term MyContract.immutableLayout`` and ``--import MyContract.Immutables``.
-The generator evaluates that layout's sites through Lean and checks that they
-are complete PUSH20 or PUSH32 payloads in the template. Generated modules refer
-to the imported layout and quantify a ``String → UInt256`` value map. PUSH20
-sites use the word's low 20 bytes; PUSH32 sites use the whole word. This mode
-does not model arbitrary byte patches within the instruction stream.
-``--runtime-suffix`` is a separate mode that quantifies arbitrary bytes appended
-to the template, as in Vyper's immutable scheme. Its summaries execute
-``template ++ suffix``. Only instructions entirely inside the fixed template
-receive summaries; suffix bytes still affect CODECOPY and CODESIZE.
-Build the imported Lean modules before running this mode.
-
-With ``--disassembly <M>.Bytecode`` (the contract's bytecode file, see ``gen_bytecode.py``)
-the decode fact of each rule comes from the disassembly instead of a decoding tactic, and a
-jump to a literal ``JUMPDEST`` needs no ``hvalid`` hypothesis.
+For creation bytecode, ``--creation-code`` treats ``--code-term`` as the fixed compiler-produced
+prefix: every summary quantifies an arbitrary ``tail`` and runs over ``codeTerm ++ tail``.
+For runtime immutables, ``--layout-term MyContract.immutableLayout`` (with ``--import`` of the
+layout's module) runs over ``layout.runtime codeTerm immWords``, whose 32-byte sites push
+``immWords "key"``.  ``--runtime-suffix`` quantifies arbitrary bytes appended to the template, as
+in Vyper's immutable scheme (``template ++ suffix``).  These three modes need ``--disassembly``.
 """
 
 from __future__ import annotations
@@ -48,7 +47,7 @@ import json
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable
 
@@ -58,6 +57,44 @@ from bytecode_io import parse_bytecode_text, read_bytecode, read_bytecode_file
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATORS = {0x00, 0x56, 0x57, 0xF3, 0xFD, 0xFE, 0xFF}
 MAX_SUMMARY_INSTRUCTIONS = 64
+
+# EthLib's `Fork`, in order (`EthLib/Base/Fork.lean`); `≤` compares positions.
+FORKS = ["frontier", "homestead", "daoFork", "tangerineWhistle", "spuriousDragon", "byzantium",
+         "constantinople", "petersburg", "istanbul", "muirGlacier", "phase0", "berlin", "london",
+         "altair", "arrowGlacier", "grayGlacier", "bellatrix", "paris", "shapella", "dencun",
+         "pectra", "fusaka", "bpo1", "bpo2", "bpo3", "bpo4", "bpo5", "glamsterdam", "hegota"]
+DEFAULT_MIN_FORK = "dencun"
+
+
+def fork_index(name: str) -> int:
+    try:
+        return FORKS.index(name)
+    except ValueError as error:
+        raise ValueError(f"unknown fork {name!r}; expected one of {', '.join(FORKS)}") from error
+
+
+def op_since(byte: int) -> str:
+    """The fork that adds the opcode of ``byte`` (EthLib's `Op.since`); a byte that is no opcode
+    is `frontier`, as `Instr.since` has it."""
+    if byte == 0xF4:
+        return "homestead"
+    if byte in (0x3D, 0x3E, 0xFA, 0xFD):
+        return "byzantium"
+    if byte in (0x1B, 0x1C, 0x1D, 0x3F, 0xF5):
+        return "constantinople"
+    if byte in (0x46, 0x47):
+        return "istanbul"
+    if byte == 0x48:
+        return "london"
+    if byte == 0x5F:
+        return "shapella"
+    if byte in (0x49, 0x4A, 0x5C, 0x5D, 0x5E):
+        return "dencun"
+    if byte == 0x1E:
+        return "fusaka"
+    if byte in (0x4B, 0xE6, 0xE7, 0xE8):
+        return "glamsterdam"
+    return "frontier"
 
 
 @dataclass(frozen=True)
@@ -85,7 +122,7 @@ def zero_push(ins: Instruction) -> bool:
 def match_return_data_copy_full(
     run: list[Instruction], start: int,
 ) -> bool:
-    """Recognize a full copy whose zero offset and size discharge the bounds check."""
+    """Recognize `RETURNDATACOPY(0, 0, RETURNDATASIZE)`, which segments do not split."""
     if start < 0 or start + 4 > len(run):
         return False
     first, second, third, fourth = run[start:start + 4]
@@ -94,25 +131,24 @@ def match_return_data_copy_full(
 
 
 NAMES = {
-    0x00: "stop", 0x01: "add", 0x02: "mul", 0x03: "sub", 0x04: "div", 0x06: "mod",
-    0x0A: "exp", 0x10: "lt", 0x11: "gt", 0x12: "slt", 0x13: "sgt",
-    0x14: "eq", 0x15: "iszero", 0x16: "and", 0x17: "or", 0x18: "xor",
-    0x19: "not", 0x1B: "shl", 0x1C: "shr", 0x20: "keccak256",
-    0x05: "sdiv", 0x30: "address", 0x33: "caller", 0x34: "callvalue", 0x35: "calldataload",
-    0x36: "calldatasize", 0x37: "calldatacopy", 0x38: "codesize",
-    0x39: "codecopy", 0x3B: "extcodesize", 0x3D: "returndatasize",
-    0x3E: "returndatacopy", 0x42: "timestamp", 0x43: "number",
-    0x44: "prevrandao", 0x45: "gaslimit", 0x46: "chainid", 0x49: "blobhash",
-    0x50: "pop", 0x51: "mload", 0x52: "mstore", 0x53: "mstore8", 0x54: "sload",
-    0x55: "sstore", 0x56: "jump", 0x57: "jumpi", 0x5A: "gas",
-    0x5C: "tload", 0x5D: "tstore",
-    0x08: "addmod", 0x09: "mulmod", 0x0B: "signextend", 0x1A: "byte", 0x1D: "sar",
-    0x1E: "clz",
-    0x31: "balance", 0x3F: "extcodehash", 0x40: "blockhash", 0x48: "basefee",
-    0x5E: "mcopy", 0xA0: "log0",
-    0x5B: "jumpdest", 0x5F: "push0", 0xA1: "log1", 0xA2: "log2", 0xA3: "log3",
-    0xA4: "log4", 0xF1: "call", 0xF3: "return", 0xFA: "staticcall",
-    0xFD: "revert", 0xFE: "invalid", 0xFF: "selfdestruct",
+    0x00: "stop", 0x01: "add", 0x02: "mul", 0x03: "sub", 0x04: "div", 0x05: "sdiv",
+    0x06: "mod", 0x07: "smod", 0x08: "addmod", 0x09: "mulmod", 0x0A: "exp", 0x0B: "signextend",
+    0x10: "lt", 0x11: "gt", 0x12: "slt", 0x13: "sgt", 0x14: "eq", 0x15: "iszero", 0x16: "and",
+    0x17: "or", 0x18: "xor", 0x19: "not", 0x1A: "byte", 0x1B: "shl", 0x1C: "shr", 0x1D: "sar",
+    0x1E: "clz", 0x20: "keccak256",
+    0x30: "address", 0x31: "balance", 0x32: "origin", 0x33: "caller", 0x34: "callvalue",
+    0x35: "calldataload", 0x36: "calldatasize", 0x37: "calldatacopy", 0x38: "codesize",
+    0x39: "codecopy", 0x3A: "gasprice", 0x3B: "extcodesize", 0x3C: "extcodecopy",
+    0x3D: "returndatasize", 0x3E: "returndatacopy", 0x3F: "extcodehash",
+    0x40: "blockhash", 0x41: "coinbase", 0x42: "timestamp", 0x43: "number", 0x44: "prevrandao",
+    0x45: "gaslimit", 0x46: "chainid", 0x47: "selfbalance", 0x48: "basefee", 0x49: "blobhash",
+    0x4A: "blobbasefee",
+    0x50: "pop", 0x51: "mload", 0x52: "mstore", 0x53: "mstore8", 0x54: "sload", 0x55: "sstore",
+    0x56: "jump", 0x57: "jumpi", 0x58: "pc", 0x59: "msize", 0x5A: "gas", 0x5B: "jumpdest",
+    0x5C: "tload", 0x5D: "tstore", 0x5E: "mcopy", 0x5F: "push0",
+    0xA0: "log0", 0xA1: "log1", 0xA2: "log2", 0xA3: "log3", 0xA4: "log4",
+    0xF0: "create", 0xF1: "call", 0xF2: "callcode", 0xF3: "return", 0xF4: "delegatecall",
+    0xF5: "create2", 0xFA: "staticcall", 0xFD: "revert", 0xFE: "invalid", 0xFF: "selfdestruct",
 }
 
 
@@ -124,21 +160,6 @@ def opcode_name(op: int) -> str:
     if 0x90 <= op <= 0x9F:
         return f"swap{op - 0x8F}"
     return NAMES.get(op, f"unsupported_{op:02x}")
-
-
-def lean_operation(ins: Instruction) -> str:
-    """The Lean constructor for a supported decoded opcode."""
-    if 0x60 <= ins.opcode <= 0x7F:
-        return f".Push .PUSH{ins.width}"
-    return f".{opcode_name(ins.opcode).upper()}"
-
-
-def lean_decode_arg(ins: Instruction) -> str:
-    """The decoded immediate, if any, for a complete supported instruction."""
-    if 0x60 <= ins.opcode <= 0x7F:
-        assert ins.argument is not None
-        return f"some ({u256_nat(ins.argument)}, {ins.width})"
-    return "none"
 
 
 def validate_immutable_sites(raw: object, code: bytes) -> dict[int, tuple[int, str]]:
@@ -261,17 +282,32 @@ def lean_ident(value: str) -> str:
     return ident
 
 
+def word_lit(value: int) -> str:
+    """A `U256` numeral."""
+    return f"({value} : U256)" if value < 1 << 32 else f"(0x{value:x} : U256)"
+
+
 def u256_nat(value: int) -> str:
-    return f"(UInt256.ofNat {value})"
+    """Kept for callers of the old API: a `U256` numeral."""
+    return word_lit(value)
 
 
-WORD32 = "(⟨32⟩ : UInt256)"
-WORD1 = "(⟨1⟩ : UInt256)"
-WORD0 = "(⟨0⟩ : UInt256)"
+WORD_LIT = re.compile(r"\((\d+|0x[0-9a-f]+) : U256\)")
+
+
+def static_word_value(term: str) -> int | None:
+    match = WORD_LIT.fullmatch(term)
+    return int(match.group(1), 0) if match else None
 
 
 def is_static_word(term: str) -> bool:
-    return re.fullmatch(r"\(UInt256\.ofNat [0-9]+\)", term) is not None
+    return static_word_value(term) is not None
+
+
+def to_nat(term: str) -> str:
+    """`term.toNat`, as a Nat numeral when the word is a numeral."""
+    value = static_word_value(term)
+    return str(value) if value is not None else f"{term}.toNat"
 
 
 def stack_term(values: list[str]) -> str:
@@ -285,34 +321,43 @@ class LeanParam:
 
 
 def term_mentions_name(term: str, name: str) -> bool:
-    return re.search(rf"(?<![\w']){re.escape(name)}(?![\w'])", term) is not None
+    return re.search(rf"(?<![\w'.]){re.escape(name)}(?![\w'])", term) is not None
 
 
-def final_value_param_specs(summary: Summary, creation_code: bool,
-                            immutable_code: bool = False,
-                            runtime_suffix: bool = False) -> list[LeanParam]:
+def summary_params(summary: Summary, creation_code: bool, immutable_code: bool = False,
+                   runtime_suffix: bool = False) -> list[LeanParam]:
+    """The implicit parameters of a summary, in order (`fork` is a section variable)."""
     specs: list[LeanParam] = []
     if creation_code:
         specs.append(LeanParam("tail", "ByteArray"))
     if immutable_code:
-        specs.append(LeanParam("immWords", "String → UInt256"))
+        specs.append(LeanParam("immWords", "String → U256"))
     if runtime_suffix:
         specs.append(LeanParam("suffix", "ByteArray"))
     specs.extend([
-        LeanParam("ee", "ExecutionEnv"),
-        LeanParam("g", "Sat256"),
-        LeanParam("s0", "State"),
+        LeanParam("msg", "Message fork"),
+        LeanParam("g", "Nat"),
+        LeanParam("e0", "Evm fork Nat"),
         LeanParam("mem", "ByteArray"),
-        LeanParam("aw", "UInt256"),
         LeanParam("rdata", "ByteArray"),
-        LeanParam("σ", "AccountMap"),
-        LeanParam("k", "ℕ"),
-        LeanParam("C", "ℕ"),
+        LeanParam("st", "TransactionState"),
+        LeanParam("C", "Nat"),
     ])
-    specs.extend(LeanParam(name, "UInt256") for name in summary.stack_in)
-    specs.append(LeanParam("R", "List UInt256"))
-    specs.extend(LeanParam(name, "UInt256") for name in summary.existential_words)
+    specs.extend(LeanParam(name, "U256") for name in summary.stack_in)
+    specs.append(LeanParam("R", "List U256"))
+    specs.extend(LeanParam(name, typ) for name, typ in summary.extra_vars)
     return specs
+
+
+def render_binders(specs: list[LeanParam]) -> str:
+    """Implicit binders, grouping neighbours of the same type."""
+    groups: list[tuple[list[str], str]] = []
+    for spec in specs:
+        if groups and groups[-1][1] == spec.typ:
+            groups[-1][0].append(spec.name)
+        else:
+            groups.append(([spec.name], spec.typ))
+    return " ".join(f"{{{' '.join(names)} : {typ}}}" for names, typ in groups)
 
 
 def final_value_deps(term: str, specs: list[LeanParam],
@@ -343,7 +388,11 @@ class FinalValueDefs:
 def render_final_value_defs(base_name: str, summary: Summary, effective_code_term: str,
                             creation_code: bool, immutable_code: bool = False,
                             runtime_suffix: bool = False) -> FinalValueDefs:
-    specs = final_value_param_specs(summary, creation_code, immutable_code, runtime_suffix)
+    """The final stack and memory of a summary as definitions, when they differ from the
+    input ones, so that statements stay short."""
+    specs = summary_params(summary, creation_code, immutable_code, runtime_suffix)
+    specs.insert(0, LeanParam("hF", f"Fork.{summary.min_fork} ≤ fork"))
+    specs.extend(LeanParam(name, "U256") for name in summary.existential_words)
     stack_name = f"{base_name}_stack"
     memory_name = f"{base_name}_memory"
     raw_input_stack_body = stack_term(summary.stack_in)
@@ -363,7 +412,7 @@ def render_final_value_defs(base_name: str, summary: Summary, effective_code_ter
     if raw_stack_body != raw_input_stack_body:
         lines.extend([
             f"/-- Final stack for bytecode block summary `{base_name}`. -/",
-            f"def {stack_name}{render_def_params(stack_deps)} : List UInt256 :=",
+            f"abbrev {stack_name}{render_def_params(stack_deps)} : List U256 :=",
             f"  {stack_body}",
         ])
         stack_ref = render_def_app(stack_name, stack_deps)
@@ -372,15 +421,11 @@ def render_final_value_defs(base_name: str, summary: Summary, effective_code_ter
             lines.append("")
         lines.extend([
             f"/-- Final memory for bytecode block summary `{base_name}`. -/",
-            f"def {memory_name}{render_def_params(memory_deps)} : ByteArray :=",
+            f"abbrev {memory_name}{render_def_params(memory_deps)} : ByteArray :=",
             f"  {memory_body}",
         ])
         memory_ref = render_def_app(memory_name, memory_deps)
-    return FinalValueDefs(
-        lines,
-        stack_ref,
-        memory_ref,
-    )
+    return FinalValueDefs(lines, stack_ref, memory_ref)
 
 
 def summary_name(prefix: str, block: list[Instruction], branch: str | None) -> str:
@@ -415,27 +460,73 @@ def unit_text(unit: Unit) -> str:
     return unit.text if isinstance(unit, GeneratedUnit) else unit
 
 
+# Instructions that push a frame read: (stepper, pushed term, price).
+READS = {
+    0x30: ("address", "msg.currentTarget.toU256", 2),
+    0x32: ("origin", "msg.txEnv.origin.toU256", 2),
+    0x33: ("caller", "msg.caller.toU256", 2),
+    0x34: ("callvalue", "msg.value", 2),
+    0x36: ("calldatasize", "(BitVec.ofNat 256 msg.data.size)", 2),
+    0x38: ("codesize", "(BitVec.ofNat 256 __CODE__.size)", 2),
+    0x3D: ("returndatasize", "(BitVec.ofNat 256 rdata.size)", 2),
+    0x41: ("coinbase", "msg.blockEnv.coinbase.toU256", 2),
+    0x42: ("timestamp", "msg.blockEnv.timestamp", 2),
+    0x43: ("number", "(BitVec.ofNat 256 msg.blockEnv.number)", 2),
+    0x45: ("gaslimit", "(BitVec.ofNat 256 msg.blockEnv.gasLimit)", 2),
+    0x46: ("chainid", "(BitVec.ofNat 256 msg.blockEnv.chainId.toNat)", 2),
+}
+
+# Two-operand instructions: (pushed term from the top `a` and the next `b`, price).
+BINOPS = {
+    0x01: (lambda a, b: f"({a} + {b})", 3),
+    0x02: (lambda a, b: f"({a} * {b})", 5),
+    0x03: (lambda a, b: f"({a} - {b})", 3),
+    0x04: (lambda a, b: f"(div {a} {b})", 5),
+    0x05: (lambda a, b: f"(sdiv {a} {b})", 5),
+    0x06: (lambda a, b: f"(mod {a} {b})", 5),
+    0x07: (lambda a, b: f"(smod {a} {b})", 5),
+    0x0B: (lambda a, b: f"(signextend {a} {b})", 5),
+    0x10: (lambda a, b: f"(lessThan {a} {b})", 3),
+    0x11: (lambda a, b: f"(greaterThan {a} {b})", 3),
+    0x12: (lambda a, b: f"(signedLessThan {a} {b})", 3),
+    0x13: (lambda a, b: f"(signedGreaterThan {a} {b})", 3),
+    0x14: (lambda a, b: f"(equal {a} {b})", 3),
+    0x16: (lambda a, b: f"(bitwiseAnd {a} {b})", 3),
+    0x17: (lambda a, b: f"(bitwiseOr {a} {b})", 3),
+    0x18: (lambda a, b: f"(bitwiseXor {a} {b})", 3),
+    0x1A: (lambda a, b: f"(getByte {a} {b})", 3),
+    0x1B: (lambda a, b: f"(bitwiseShl {a} {b})", 3),
+    0x1C: (lambda a, b: f"(bitwiseShr {a} {b})", 3),
+    0x1D: (lambda a, b: f"(bitwiseSar {a} {b})", 3),
+}
+
+UNOPS = {
+    0x15: ("isZero", 3),
+    0x19: ("bitwiseNot", 3),
+    0x1E: ("countLeadingZeros", 5),
+}
+
+# Instructions whose stepper needs a fork bound beyond its own decode: (stepper, fork).
+FORK_ARGS = {0x0A: "spuriousDragon", 0x44: "paris", 0x48: "london"}
+
+
 # (minimum stack depth before the opcode, pop count, push count)
 def stack_shape(ins: Instruction) -> tuple[int, int, int]:
+    """The stack shape of an instruction with an RD stepper, or `ValueError`."""
     op = ins.opcode
     if op in {0x00, 0x5B, 0xFE}:
         return (0, 0, 0)
-    if op == 0x5F or 0x60 <= op <= 0x7F or op in {
-        0x30, 0x33, 0x34, 0x36, 0x38, 0x3D, 0x42, 0x43, 0x44, 0x45, 0x46, 0x48, 0x5A,
-    }:
+    if op == 0x5F or 0x60 <= op <= 0x7F or op in READS or op in {0x44, 0x47, 0x48, 0x59, 0x5A}:
         return (0, 0, 1)
     if 0x80 <= op <= 0x8F:
-        depth = op - 0x7F
-        return (depth, 0, 1)
+        return (op - 0x7F, 0, 1)
     if 0x90 <= op <= 0x9F:
-        depth = op - 0x8F + 1
-        return (depth, 0, 0)
-    if op in {0x15, 0x19, 0x1E, 0x31, 0x35, 0x3B, 0x3F, 0x40, 0x51, 0x54, 0x5C}:
+        return (op - 0x8F + 1, 0, 0)
+    if op in UNOPS or op in {0x31, 0x35, 0x3B, 0x3F, 0x40, 0x51, 0x54, 0x5C}:
         return (1, 1, 1)
     if op in {0x50, 0x56}:
         return (1, 1, 0)
-    if op in {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0A, 0x0B, 0x10, 0x11, 0x12, 0x13,
-              0x14, 0x16, 0x17, 0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x20}:
+    if op in BINOPS or op in {0x0A, 0x20}:
         return (2, 2, 1)
     if op in {0x08, 0x09}:
         return (3, 3, 1)
@@ -443,14 +534,9 @@ def stack_shape(ins: Instruction) -> tuple[int, int, int]:
         return (2, 2, 0)
     if op in {0x37, 0x39, 0x3E, 0x5E}:
         return (3, 3, 0)
-    if op == 0xA1:
-        return (3, 3, 0)
-    if op == 0xA2:
-        return (4, 4, 0)
-    if op == 0xA3:
-        return (5, 5, 0)
-    if op == 0xA4:
-        return (6, 6, 0)
+    if 0xA1 <= op <= 0xA4:
+        n = op - 0xA0 + 2
+        return (n, n, 0)
     raise ValueError(f"no RD stepper for opcode 0x{op:02x} ({ins.name}) at pc {ins.pc}")
 
 
@@ -464,9 +550,12 @@ def required_input_depth(block: list[Instruction]) -> int:
     return required
 
 
-def instruction_is_supported(ins: Instruction) -> bool:
-    """Whether ``simulate`` has an RD stepper for this instruction."""
+def instruction_is_supported(ins: Instruction, min_fork: str = DEFAULT_MIN_FORK) -> bool:
+    """Whether ``simulate`` has an RD stepper for this instruction, and the instruction exists at
+    ``min_fork`` (a summary holds at every fork from ``min_fork`` on)."""
     if not ins.complete:
+        return False
+    if fork_index(op_since(ins.opcode)) > fork_index(min_fork):
         return False
     try:
         stack_shape(ins)
@@ -475,12 +564,13 @@ def instruction_is_supported(ins: Instruction) -> bool:
         return False
 
 
-def supported_segments(block: list[Instruction]) -> list[list[Instruction] | Instruction]:
+def supported_segments(block: list[Instruction], min_fork: str = DEFAULT_MIN_FORK,
+                       ) -> list[list[Instruction] | Instruction]:
     """Split a basic block into supported runs and unsupported singleton boundaries."""
     result: list[list[Instruction] | Instruction] = []
     current: list[Instruction] = []
     for ins in block:
-        if instruction_is_supported(ins):
+        if instruction_is_supported(ins, min_fork):
             current.append(ins)
         else:
             if current:
@@ -494,12 +584,13 @@ def supported_segments(block: list[Instruction]) -> list[list[Instruction] | Ins
 
 def bounded_supported_segments(
     block: list[Instruction], max_instructions: int = MAX_SUMMARY_INSTRUCTIONS,
+    min_fork: str = DEFAULT_MIN_FORK,
 ) -> list[list[Instruction] | Instruction]:
     """Split supported runs without cutting through a full return-data copy."""
     if max_instructions <= 0:
         raise ValueError("max summary instruction count must be positive")
     result: list[list[Instruction] | Instruction] = []
-    for piece in supported_segments(block):
+    for piece in supported_segments(block, min_fork):
         if isinstance(piece, Instruction):
             result.append(piece)
             continue
@@ -519,42 +610,8 @@ def bounded_supported_segments(
     return result
 
 
-BINOPS = {
-    0x01: lambda a, b: f"({a} + {b})",
-    0x02: lambda a, b: f"(UInt256.mul {a} {b})",
-    0x03: lambda a, b: f"(UInt256.sub {a} {b})",
-    0x04: lambda a, b: f"(UInt256.div {a} {b})",
-    0x05: lambda a, b: f"(UInt256.sdiv {a} {b})",
-    0x06: lambda a, b: f"(UInt256.mod {a} {b})",
-    0x0A: lambda a, b: f"(UInt256.exp {a} {b})",
-    0x10: lambda a, b: f"(UInt256.lt {a} {b})",
-    0x11: lambda a, b: f"(UInt256.gt {a} {b})",
-    0x12: lambda a, b: f"(UInt256.slt {a} {b})",
-    0x13: lambda a, b: f"(UInt256.sgt {a} {b})",
-    0x14: lambda a, b: f"(UInt256.eq {a} {b})",
-    0x16: lambda a, b: f"(UInt256.land {a} {b})",
-    0x17: lambda a, b: f"(UInt256.lor {a} {b})",
-    0x18: lambda a, b: f"(UInt256.xor {a} {b})",
-    0x1B: lambda a, b: f"(UInt256.shiftLeft {b} {a})",
-    0x1C: lambda a, b: f"(UInt256.shiftRight {b} {a})",
-    0x0B: lambda a, b: f"(UInt256.signextend {a} {b})",
-    0x1A: lambda a, b: f"(UInt256.byteAt {a} {b})",
-    0x1D: lambda a, b: f"(UInt256.sar {a} {b})",
-}
-
-
-STATIC_COST = {
-    0x00: 0, 0x01: 3, 0x02: 5, 0x03: 3, 0x04: 5, 0x05: 5, 0x06: 5, 0x10: 3, 0x11: 3,
-    0x12: 3, 0x13: 3, 0x14: 3, 0x15: 3, 0x16: 3, 0x17: 3, 0x18: 3,
-    0x19: 3, 0x1B: 3, 0x1C: 3, 0x30: 2, 0x33: 2, 0x34: 2, 0x35: 3,
-    0x36: 2, 0x38: 2, 0x3D: 2, 0x42: 2, 0x43: 2, 0x44: 2, 0x45: 2,
-    0x46: 2, 0x50: 2,
-    0x56: 8, 0x57: 10, 0x5A: 2, 0x5B: 1, 0x5F: 2,
-    0x08: 8, 0x09: 8, 0x0B: 5, 0x1A: 3, 0x1D: 3, 0x1E: 5, 0x40: 20, 0x48: 2,
-}
-
-
 def block_cost(costs: Iterable[str | int]) -> str:
+    """The sum of the prices, numerals first: `n + t₁ + …`."""
     numeric = 0
     symbolic: list[str] = []
     for cost in costs:
@@ -562,24 +619,23 @@ def block_cost(costs: Iterable[str | int]) -> str:
             numeric += cost
         else:
             symbolic.append(cost)
-    terms = ([str(numeric)] if numeric else []) + symbolic
-    return "0" if not terms else " + ".join(f"({term})" for term in terms)
+    terms = ([str(numeric)] if numeric or not symbolic else []) + symbolic
+    return " + ".join(terms)
 
 
 @dataclass(frozen=True)
 class Step:
     """One line of the rule chain.
 
-    The line has the placeholder ``__DEC__`` for the decode fact and ``__VALID__`` for the proof
-    that a jump target is valid.  ``decode`` and ``valid`` are what goes there without a
-    disassembly: a decoding tactic and the ``hvalid`` hypothesis.  ``guard`` is the hypothesis
-    that bounds a RETURNDATACOPY, and ``gas_hint`` the gas counter before a GAS, if it is exact.
+    The line has placeholders: ``__DEC__`` for the `opAt` fact of the instruction, ``__ARG__`` for
+    the `pushData` fact of a push, ``__VALID__`` for the proof that a jump target is valid,
+    ``__INVLT__``/``__INVB__`` for the facts of an `INVALID` byte, ``__CODE__`` for the code.
+    ``valid`` is what replaces ``__VALID__`` without a disassembly fact: a hypothesis or
+    `(by jump_dest)`.
     """
+    line: str
     rule: str
-    decode: str = ""
     valid: str | None = None
-    guard: str | None = None
-    gas_hint: str | None = None
 
 
 @dataclass
@@ -587,68 +643,58 @@ class Summary:
     stack_in: list[str]
     stack_out: list[str]
     mem: str
-    aw: str
-    world_map: str
+    state: str
     pc: str
     costs: list[str | int]
-    proof: list[str]
+    steps: list[Step]
     existential_counters: bool
     terminal: str | None
     extra_hypotheses: list[tuple[str, str]]
+    extra_vars: list[tuple[str, str]]
     branch: str | None
     max_stack_prefix: int
     existential_words: list[str]
     last_cursor: str
-    codecopies: list[tuple[str, str, str, str, str]]
-    mloads: list[tuple[str, str, str]]
-    word_writes: list[tuple[str, str, str, str]]
-    return_window: tuple[str, str, str] | None
-    # one per line of ``proof``
-    steps: list[Step]
     # the jump target, if it is a literal
     jump_target: int | None
+    min_fork: str = DEFAULT_MIN_FORK
+
+    @property
+    def proof(self) -> list[str]:
+        return [step.line for step in self.steps]
 
 
 def simulate(block: list[Instruction], branch: str | None,
-                      decode_proof: str = "(by native_decide)",
+             decode_proof: str | None = None,
              creation_prefix: str | None = None,
              immutable_sites: dict[int, tuple[int, str]] | None = None,
-             runtime_suffix: bool = False) -> Summary:
+             runtime_suffix: bool = False,
+             min_fork: str = DEFAULT_MIN_FORK) -> Summary:
+    """Run a block symbolically.  ``decode_proof``, ``creation_prefix`` and ``runtime_suffix``
+    are kept for the callers of the old interface; the decode facts are filled in by
+    `chain_lines`."""
+    del decode_proof, creation_prefix, runtime_suffix
     depth = required_input_depth(block)
     initial = [f"x{i}" for i in range(depth)]
     stack = initial.copy()
     mem = "mem"
-    aw = "aw"
-    world_map = "σ"
-    pc = u256_nat(block[0].pc)
+    state = "st"
+    pc = str(block[0].pc)
     costs: list[str | int] = []
-    proof: list[str] = []
+    steps: list[Step] = []
     existential = False
     terminal: str | None = None
     extra_hypotheses: list[tuple[str, str]] = []
+    extra_vars: list[tuple[str, str]] = []
     rno = 0
+    cno = 0
     max_stack_prefix = len(stack)
     existential_words: list[str] = []
-    codecopies: list[tuple[str, str, str, str, str]] = []
-    mloads: list[tuple[str, str, str]] = []
-    word_writes: list[tuple[str, str, str, str]] = []
-    return_window: tuple[str, str, str] | None = None
-    steps: list[Step] = []
     jump_target: int | None = None
-    steps_done = 0
-    full_copy_pcs = {
-        block[i + 3].pc for i in range(len(block) - 3)
-        if match_return_data_copy_full(block, i)
-    }
 
     def require(name: str, proposition: str) -> str:
-        """Add an opcode side condition to the enclosing block theorem.
-
-        A repeated named condition (currently ``hperm``) is shared by every
-        instruction that needs it.  Per-instruction conditions use fresh names.
-        Returning the name keeps the generated step invocation tied to the
-        hypothesis introduced in the theorem statement.
-        """
+        """Add a side condition to the block theorem.  A repeated name (``hstatic``, a fork
+        bound) is shared by every instruction that needs it."""
         existing = next((term for hyp, term in extra_hypotheses if hyp == name), None)
         if existing is not None:
             if existing != proposition:
@@ -657,10 +703,19 @@ def simulate(block: list[Instruction], branch: str | None,
         extra_hypotheses.append((name, proposition))
         return name
 
-    def emit(line: str, rule: str, **fields: str) -> None:
-        """Append a line of the rule chain and its ``Step``."""
-        proof.append(line)
-        steps.append(Step(rule, legacy_decode, **fields))
+    def fresh(name: str, typ: str) -> str:
+        extra_vars.append((name, typ))
+        return name
+
+    def fork_proof(fork: str) -> str:
+        """A proof of `Fork.<fork> ≤ fork`: from `hF` when the minimum fork is later, else a
+        hypothesis."""
+        if fork_index(fork) <= fork_index(min_fork):
+            return "(Nat.le_trans (by decide) hF)"
+        return require(f"hfork_{fork}", f"Fork.{fork} ≤ fork")
+
+    def emit(line: str, rule: str, valid: str | None = None) -> None:
+        steps.append(Step(line, rule, valid))
 
     def next_r() -> tuple[str, str]:
         nonlocal rno
@@ -668,346 +723,270 @@ def simulate(block: list[Instruction], branch: str | None,
         rno += 1
         return before, f"r{rno}"
 
+    def obtain(after: str, call: str, rule: str) -> None:
+        """A warm/cold stepper: its counter is existential."""
+        nonlocal existential, cno
+        cno += 1
+        existential = True
+        emit(f"  obtain ⟨C{cno}, hC{cno}, {after}⟩ := {call}", rule)
+
     def valid_jump(dest: str) -> str:
-        """Return the proof term used by JUMP/JUMPI.
-
-        Creation summaries ask callers for membership in the fixed prefix's
-        jump table, then lift that fact to the actual prefix-plus-tail code.
-        Runtime summaries retain their existing full-code hypothesis.
-        """
+        """What proves a jump target valid without the disassembly: `jump_dest` for a literal,
+        a hypothesis for a word from the stack."""
         nonlocal jump_target
-        jump_target = static_word_value(dest) if is_static_word(dest) else None
-        if creation_prefix is None:
-            return require("hvalid", f"(D_J __CODE__ 0).contains {dest} = true")
-        valid = require(
-            "hvalid", f"(D_J {creation_prefix} 0).contains {dest} = true"
-        )
-        return f"(j tail {dest} {valid})"
+        jump_target = static_word_value(dest)
+        if jump_target is not None:
+            return "(by jump_dest)"
+        return require("hvalid", f"isValidJumpDest (validJumpDestinations __CODE__) "
+                                 f"{to_nat(dest)} = true")
 
-    index = 0
-    narrow_sites = immutable_sites is not None and any(
-        width == 20 for width, _ in immutable_sites.values())
-    while index < len(block):
-        ins = block[index]
+    statics = "hstatic"
+    for index, ins in enumerate(block):
         op = ins.opcode
         before, after = next_r()
-        decode = decode_proof
-        if runtime_suffix:
-            decode = (
-                "(by append_decode(__TEMPLATE__, suffix, "
-                f"(⟨{ins.pc}⟩ : UInt256), {lean_operation(ins)}, "
-                f"{lean_decode_arg(ins)}))"
-            )
-        elif immutable_sites is not None:
-            if ins.pc + 1 in immutable_sites:
-                decode = (
-                    "(by\n"
-                    f"    conv_lhs => arg 2; change (⟨{ins.pc}⟩ : UInt256)\n"
-                    f"    exact immutableDecode_{ins.pc} immWords)"
-                )
-            else:
-                decode = (
-                    f"(by {'immutable_decode_n' if narrow_sites else 'immutable_decode'}(__LAYOUT__, __TEMPLATE__, immWords, "
-                    f"(⟨{ins.pc}⟩ : UInt256), UInt8.ofNat {ins.opcode}, "
-                    f"{lean_operation(ins)}, {lean_decode_arg(ins)}, "
-                    "immutableLayout_inBounds, immutableTemplate_size64))"
-                )
-        # the decode fact is filled in by `chain_lines`
-        legacy_decode, decode = decode, "__DEC__"
-        ov = "(by evm_ov)"
-        step_pc = ins.size
+        dec = "__DEC__"
+        ov = "(by rd_ov)"
 
         if op == 0x5F:
-            stack.insert(0, WORD0)
-            emit(f"  have {after} := {before}.push0 {decode} {ov}", "push0")
+            stack.insert(0, "(0 : U256)")
+            emit(f"  have {after} := {before}.push0 {dec} {ov}", "push0")
+            costs.append(2)
         elif 0x60 <= op <= 0x7F:
             assert ins.argument is not None
             value = (f"(immWords {json.dumps(immutable_sites[ins.pc + 1][1])})"
                      if immutable_sites is not None and ins.pc + 1 in immutable_sites
-                     else u256_nat(ins.argument))
-            if narrow_sites and immutable_sites is not None \
-                    and ins.pc + 1 in immutable_sites:
-                value = f"(Layout.siteWord {ins.width} {value})"
+                     else word_lit(ins.argument))
             stack.insert(0, value)
-            if ins.width in {1, 2, 4, 20}:
-                rule = f"push{ins.width}"
-                call = f"{before}.{rule} {value} {decode} {ov}"
-            else:
-                rule = "pushConst"
-                call = (
-                    f"{before}.pushConst {value} (width := {ins.width}) "
-                    f"(op := .PUSH{ins.width}) (by decide) {decode} {ov}"
-                )
-            emit(f"  have {after} := {call}", rule)
+            emit(f"  have {after} := {before}.push{ins.width} {value} {dec} __ARG__ {ov}",
+                 f"push{ins.width}")
+            costs.append(3)
         elif 0x80 <= op <= 0x8F:
             n = op - 0x7F
             stack.insert(0, stack[n - 1])
-            emit(f"  have {after} := {before}.dup{n} {decode} {ov}", f"dup{n}")
+            emit(f"  have {after} := {before}.dup{n} {dec} {ov}", f"dup{n}")
+            costs.append(3)
         elif 0x90 <= op <= 0x9F:
             n = op - 0x8F
             stack[0], stack[n] = stack[n], stack[0]
-            emit(f"  have {after} := {before}.swap{n} {decode} {ov}", f"swap{n}")
+            emit(f"  have {after} := {before}.swap{n} {dec}", f"swap{n}")
+            costs.append(3)
         elif op in BINOPS:
+            fn, price = BINOPS[op]
             a, b = stack.pop(0), stack.pop(0)
-            stack.insert(0, BINOPS[op](a, b))
-            emit(f"  have {after} := {before}.{ins.name} {decode} {ov}", ins.name)
-        elif op == 0x15:
+            stack.insert(0, fn(a, b))
+            emit(f"  have {after} := {before}.{ins.name} {dec}", ins.name)
+            costs.append(price)
+        elif op == 0x0A:
+            a, b = stack.pop(0), stack.pop(0)
+            stack.insert(0, f"(exp {a} {b})")
+            emit(f"  have {after} := {before}.exp {fork_proof('spuriousDragon')} {dec}", "exp")
+            costs += [10, f"50 * exponentBytes {b}"]
+        elif op in UNOPS:
+            fn, price = UNOPS[op]
             a = stack.pop(0)
-            stack.insert(0, f"(UInt256.isZero {a})")
-            emit(f"  have {after} := {before}.iszero {decode} {ov}", "iszero")
-        elif op == 0x19:
-            a = stack.pop(0)
-            stack.insert(0, f"(UInt256.lnot {a})")
-            emit(f"  have {after} := {before}.not {decode} {ov}", "not")
-        elif op == 0x1E:
-            # EIP-7939: before Osaka `0x1e` is an invalid instruction, so the summary
-            # holds only for environments at Osaka or later.
-            a = stack.pop(0)
-            stack.insert(0, f"(UInt256.clz {a})")
-            fork = require("hfork", "fork ≥ .osaka")
-            emit(f"  have {after} := {before}.clz {fork} {decode} {ov}", "clz")
+            stack.insert(0, f"({fn} {a})")
+            emit(f"  have {after} := {before}.{ins.name} {dec}", ins.name)
+            costs.append(price)
         elif op in {0x08, 0x09}:
             a, b, c = stack.pop(0), stack.pop(0), stack.pop(0)
-            fn = "UInt256.addMod" if op == 0x08 else "UInt256.mulMod"
-            stack.insert(0, f"({fn} {a} {b} {c})")
-            emit(f"  have {after} := {before}.{ins.name} {decode} {ov}", ins.name)
+            stack.insert(0, f"({ins.name} {a} {b} {c})")
+            emit(f"  have {after} := {before}.{ins.name} {dec}", ins.name)
+            costs.append(8)
         elif op == 0x50:
             stack.pop(0)
-            emit(f"  have {after} := {before}.pop {decode} {ov}", "pop")
-        elif op in {0x30, 0x33, 0x34, 0x36, 0x38, 0x3D, 0x42, 0x43, 0x44, 0x45, 0x46, 0x48}:
-            pushed = {
-                0x30: "(UInt256.ofNat ee.codeOwner.val)",
-                0x33: "(UInt256.ofNat ee.source.val)",
-                0x34: "ee.weiValue",
-                0x36: "(UInt256.ofNat ee.calldata.size)",
-                0x38: "(UInt256.ofNat __CODE__.size)",
-                0x3D: "(UInt256.ofNat rdata.size)",
-                0x42: "(UInt256.ofNat ee.header.timestamp)",
-                0x43: "(UInt256.ofNat ee.header.number)",
-                0x44: "ee.header.prevRandao",
-                0x45: "(UInt256.ofNat ee.header.gasLimit)",
-                0x46: "(UInt256.ofNat Ethereum.chainId)",
-                0x48: "(UInt256.ofNat ee.header.baseFeePerGas)",
-            }[op]
+            emit(f"  have {after} := {before}.pop {dec}", "pop")
+            costs.append(2)
+        elif op in READS:
+            rule, pushed, price = READS[op]
             stack.insert(0, pushed)
-            emit(f"  have {after} := {before}.{ins.name} {decode} {ov}", ins.name)
+            emit(f"  have {after} := {before}.{rule} {dec} {ov}", rule)
+            costs.append(price)
+        elif op == 0x59:
+            stack.insert(0, f"(BitVec.ofNat 256 {mem}.size)")
+            emit(f"  have {after} := {before}.msize {dec} {ov}", "msize")
+            costs.append(2)
+        elif op == 0x47:
+            stack.insert(0, f"({state}.getAccount msg.currentTarget).balance")
+            emit(f"  have {after} := {before}.selfbalance {dec} {ov}", "selfbalance")
+            costs.append(5)
+        elif op == 0x44:
+            hfork = fork_proof("paris")
+            stack.insert(0, f"(U256.fromBeBytes (msg.blockEnv.prevRandao {hfork}))")
+            emit(f"  have {after} := {before}.prevrandao {hfork} {dec} {ov}", "prevrandao")
+            costs.append(2)
+        elif op == 0x48:
+            hfork = fork_proof("london")
+            stack.insert(0, f"(BitVec.ofNat 256 (msg.blockEnv.baseFeePerGas {hfork}))")
+            emit(f"  have {after} := {before}.basefee {hfork} {dec} {ov}", "basefee")
+            costs.append(2)
         elif op == 0x35:
             a = stack.pop(0)
-            stack.insert(0, f"(uInt256OfByteArray (ee.calldata.readBytes {a}.toNat 32))")
-            emit(f"  have {after} := {before}.calldataload {decode} {ov}", "calldataload")
+            stack.insert(0, f"(loadWord msg.data {to_nat(a)} 32)")
+            emit(f"  have {after} := {before}.calldataload {dec}", "calldataload")
+            costs.append(3)
         elif op == 0x51:
+            # MLOAD of a word that memory holds, named by the summary
             a = stack.pop(0)
-            load = f"(memLoad {a} {mem})"
-            mloads.append((a, mem, load))
-            stack.insert(0, load)
-            costs.append(f"memExpansionCost {aw} {a} {WORD32}")
-            aw = f"(M {aw} {a} {WORD32})"
-            emit(f"  have {after} := RD.genMload {before} {decode} {ov}", "genMload")
+            value = fresh(f"m{ins.pc}", "U256")
+            hold = require(f"hm{ins.pc}", f"Holds {mem} {to_nat(a)} (wordBytes {value})")
+            stack.insert(0, value)
+            emit(f"  have {after} := {before}.mloadHolds {dec} {hold}", "mloadHolds")
+            costs.append(3)
         elif op == 0x52:
             a, b = stack.pop(0), stack.pop(0)
-            costs.append(f"memExpansionCost {aw} {a} {WORD32}")
-            base = mem
-            mem = f"({b}.toByteArray.write 0 {mem} {a}.toNat 32)"
-            word_writes.append((b, a, base, mem))
-            aw = f"(M {aw} {a} {WORD32})"
-            emit(f"  have {after} := RD.genMstore {before} {decode} {ov}", "genMstore")
+            costs += [3, f"growCost {mem} [({a}, 32)]"]
+            mem = f"(writeWord {mem} {a} {b})"
+            emit(f"  have {after} := {before}.mstoreW {dec}", "mstoreW")
         elif op == 0x53:
             a, b = stack.pop(0), stack.pop(0)
-            costs.append(f"memExpansionCost {aw} {a} {WORD1}")
-            mem = f"((⟨#[UInt8.ofNat {b}.toNat]⟩ : ByteArray).write 0 {mem} {a}.toNat 1)"
-            aw = f"(M {aw} {a} {WORD1})"
-            emit(f"  have {after} := RD.genMstore8 {before} {decode} {ov}", "genMstore8")
+            costs += [3, f"growCost {mem} [({a}, 1)]"]
+            mem = (f"(memoryWrite (grow {mem} [({a}, 1)]) {to_nat(a)} "
+                   f"⟨#[UInt8.ofNat {to_nat(b)}]⟩)")
+            emit(f"  have {after} := RD.genMstore8 {before} {dec}", "genMstore8")
         elif op == 0x20:
+            # KECCAK256 of bytes that memory holds, named by the summary
             a, b = stack.pop(0), stack.pop(0)
-            stack.insert(0, f"(keccakWord {a} {b} {mem})")
-            costs.append(f"memExpansionCost {aw} {a} {b}")
-            costs.append(
-                f"30 + 6 * (({b}.toNat + 31) / 32)"
-            )
-            aw = f"(M {aw} {a} {b})"
-            emit(f"  have {after} := RD.genKeccak256 {before} {decode} {ov}", "genKeccak256")
-        elif op in {0x37, 0x39}:
+            data = fresh(f"kb{ins.pc}", "ByteArray")
+            hold = require(f"hk{ins.pc}", f"Holds {mem} {to_nat(a)} {data}")
+            size = require(f"hks{ins.pc}", f"{data}.size = {to_nat(b)}")
+            stack.insert(0, f"(keccak {data})")
+            emit(f"  have {after} := {before}.keccakHolds {dec} {hold} {size} rfl", "keccakHolds")
+            costs.append(f"keccak256Cost {b}")
+        elif op in {0x37, 0x39, 0x3E}:
             a, b, c = stack.pop(0), stack.pop(0), stack.pop(0)
-            source = "ee.calldata" if op == 0x37 else "__CODE__"
-            base = mem
-            mem = f"({source}.write {b}.toNat {base} {a}.toNat {c}.toNat)"
-            if op == 0x39:
-                codecopies.append((b, a, c, base, mem))
-            costs.append(f"memExpansionCost {aw} {a} {c}")
-            costs.append(f"3 + 3 * (({c}.toNat + 31) / 32)")
-            aw = f"(M {aw} {a} {c})"
-            rule = "genCalldatacopy" if op == 0x37 else "genCodecopy"
-            emit(f"  have {after} := RD.{rule} {before} {decode} {ov}", rule)
+            grown = f"(grow {mem} [({a}, {c})])"
+            if op == 0x37:
+                data = f"⟨(bufferRead msg.data {to_nat(b)} {to_nat(c)}).toArray⟩"
+                rule, extra = "genCalldatacopy", ""
+            elif op == 0x39:
+                data = f"⟨(bufferRead __CODE__ {to_nat(b)} {to_nat(c)}).toArray⟩"
+                rule, extra = "genCodecopy", ""
+            else:
+                data = f"(memoryReadBytes rdata {to_nat(b)} {to_nat(c)})"
+                guard = require(f"hguard{ins.pc}", f"{to_nat(b)} + {to_nat(c)} ≤ rdata.size")
+                rule, extra = "genReturndatacopy", f" {guard}"
+            costs += [3, f"3 * wordCount {c}.toNat", f"growCost {mem} [({a}, {c})]"]
+            mem = f"(memoryWrite {grown} {to_nat(a)} {data})"
+            emit(f"  have {after} := RD.{rule} {before} {dec}{extra}", rule)
         elif op == 0x5E:
             a, b, c = stack.pop(0), stack.pop(0), stack.pop(0)
-            mem = f"({mem}.write {b}.toNat {mem} {a}.toNat {c}.toNat)"
-            costs.append(f"mcopyExpansionCost {aw} {a} {b} {c}")
-            costs.append(f"3 + 3 * (({c}.toNat + 31) / 32)")
-            aw = f"(Mmcopy {aw} {a} {b} {c})"
-            emit(f"  have {after} := RD.genMcopy {before} {decode} {ov}", "genMcopy")
-        elif op == 0x3E:
-            a, b, c = stack.pop(0), stack.pop(0), stack.pop(0)
-            mem = f"(rdata.write {b}.toNat {mem} {a}.toNat {c}.toNat)"
-            costs.append(f"memExpansionCost {aw} {a} {c}")
-            costs.append(f"3 + 3 * (({c}.toNat + 31) / 32)")
-            aw = f"(M {aw} {a} {c})"
-            if ins.pc in full_copy_pcs:
-                # `RETURNDATACOPY(0, 0, RETURNDATASIZE)`: the bound holds for any return data
-                guard = "(returnDataCopyFullGuard rdata)"
-                guard_name = (
-                    "(by\n"
-                    "    have hz : UInt256.ofNat 0 = (⟨0⟩ : UInt256) := by decide\n"
-                    "    simpa only [hz] using returnDataCopyFullGuard rdata)"
-                )
-            else:
-                guard = guard_name = require(
-                    f"hguard{sum(name.startswith('hguard') for name, _ in extra_hypotheses)}",
-                    f"{b}.toNat + {c}.toNat ≤ rdata.size",
-                )
-            emit(
-                f"  have {after} := RD.genReturndatacopy {before} {decode} {guard_name} {ov}",
-                "genReturndatacopy", guard=guard,
-            )
+            ranges = f"[({b}, {c}), ({a}, {c})]"
+            costs += [3, f"3 * wordCount {c}.toNat", f"growCost {mem} {ranges}"]
+            mem = (f"(memoryWrite (grow {mem} {ranges}) {to_nat(a)} "
+                   f"(memoryReadBytes (grow {mem} {ranges}) {to_nat(b)} {to_nat(c)}))")
+            emit(f"  have {after} := RD.genMcopy {before} {dec}", "genMcopy")
         elif op == 0x54:
-            slot = stack.pop(0)
-            stack.insert(0, f"({world_map}.get? ee.codeOwner |>.option {WORD0} (fun ac => ac.storage.getD {slot} {WORD0}))")
-            emit(f"  obtain ⟨_, _, {after}⟩ := RD.sload {before} {decode} {ov}", "sload")
-            existential = True
+            a = stack.pop(0)
+            stack.insert(0, f"({state}.getStorage msg.currentTarget (U256.toBeBytes {a}))")
+            obtain(after, f"{before}.sload {dec} {ov}", "sload")
         elif op == 0x55:
-            slot, value = stack.pop(0), stack.pop(0)
-            perm = require("hperm", "ee.perm = true")
-            emit(f"  obtain ⟨_, _, {after}⟩ := RD.sstore {before} {perm} {decode} {ov}", "sstore")
-            world_map = f"(sstoreAccountMap ee.codeOwner {world_map} {slot} {value})"
-            existential = True
+            a, v = stack.pop(0), stack.pop(0)
+            hs = require(statics, "msg.isStatic = false")
+            obtain(after, f"{before}.sstore {dec} {hs}", "sstore")
+            state = f"(sstoreState {state} msg.currentTarget (U256.toBeBytes {a}) {v})"
         elif op == 0x5C:
-            slot = stack.pop(0)
-            stack.insert(0, f"({world_map}.get? ee.codeOwner |>.option {WORD0} (fun ac => ac.tstorage.getD {slot} {WORD0}))")
-            emit(f"  have {after} := {before}.tload {decode} {ov}", "tload")
+            a = stack.pop(0)
+            stack.insert(0, f"({state}.getTransientStorage msg.currentTarget (U256.toBeBytes {a}))")
+            emit(f"  have {after} := {before}.tload {dec}", "tload")
+            costs.append(100)
         elif op == 0x5D:
-            slot, value = stack.pop(0), stack.pop(0)
-            perm = require("hperm", "ee.perm = true")
-            world_map = f"(tstoreAccountMap ee.codeOwner {world_map} {slot} {value})"
-            emit(f"  have {after} := {before}.tstore {perm} {decode} {ov}", "tstore")
+            a, v = stack.pop(0), stack.pop(0)
+            hs = require(statics, "msg.isStatic = false")
+            emit(f"  have {after} := {before}.tstore {dec} {hs}", "tstore")
+            state = f"({state}.setTransientStorage msg.currentTarget (U256.toBeBytes {a}) {v})"
+            costs.append(100)
+        elif op == 0x31:
+            a = stack.pop(0)
+            stack.insert(0, f"({state}.getAccount (toAddressMasked {a})).balance")
+            obtain(after, f"{before}.balance {dec}", "balance")
+        elif op == 0x3F:
+            a = stack.pop(0)
+            stack.insert(0, f"(codeHashWord ({state}.getAccount (toAddressMasked {a})))")
+            obtain(after, f"{before}.extcodehash {dec}", "extcodehash")
         elif op == 0x3B:
-            target = stack.pop(0)
-            stack.insert(0, f"(extCodeSizeWord {world_map} {target})")
-            emit(f"  obtain ⟨_, _, {after}⟩ := {before}.extcodesize {decode} {ov}", "extcodesize")
-            existential = True
-        elif op in {0x31, 0x3F}:
-            target = stack.pop(0)
-            word = "balanceWord" if op == 0x31 else "extCodeHashWord"
-            stack.insert(0, f"({word} {world_map} {target})")
-            emit(f"  obtain ⟨_, _, {after}⟩ := {before}.{ins.name} {decode} {ov}", ins.name)
-            existential = True
+            a = stack.pop(0)
+            code = fresh(f"xc{ins.pc}", "ByteArray")
+            found = require(f"hx{ins.pc}", f"{state}.getCode ({state}.getAccount "
+                                           f"(toAddressMasked {a})).codeHash = .ok {code}")
+            stack.insert(0, f"(BitVec.ofNat 256 {code}.size)")
+            obtain(after, f"{before}.extcodesize {dec} {found}", "extcodesize")
         elif op == 0x40:
             n = stack.pop(0)
-            stack.insert(0, f"(blockHashWord ee {n})")
-            emit(f"  have {after} := {before}.blockhash {decode} {ov}", "blockhash")
+            stack.insert(0, f"(blockHash msg.blockEnv.blockHashes msg.blockEnv.number {to_nat(n)})")
+            emit(f"  have {after} := {before}.blockhash {dec}", "blockhash")
+            costs.append(20)
         elif op == 0x5A:
             if existential:
                 gas_word = f"gasWord{len(existential_words)}"
                 existential_words.append(gas_word)
                 stack.insert(0, gas_word)
-                # Earlier warm/cold operations hide the current counter values
-                # behind existential eliminations.  RD.gas still determines the
-                # pushed word from that hidden C; leave the theorem's gas-word
-                # witness for Lean to infer from the resulting cursor.
-                emit(f"  have {after} := RD.genGas {before} {decode} {ov}", "genGas")
+                # the counter is hidden behind an existential; the witness is inferred
+                emit(f"  have {after} := {before}.gas {dec} {ov}", "gas")
             else:
-                cumulative = block_cost(costs)
-                stack.insert(0, f"((g.subNat (C + ({cumulative}) + 2)).toUInt256)")
-                hint = f"C + ({cumulative})"
-                emit(
-                    f"  have {after} := RD.genGas "
-                    f"(RD.normalizeCounters (k' := k + {steps_done}) "
-                    f"(C' := {hint}) {before} (by omega) (by omega)) "
-                    f"{decode} {ov}",
-                    "genGas", gas_hint=hint,
-                )
+                counter = f"C + ({block_cost(costs)})" if costs else "C"
+                stack.insert(0, f"(BitVec.ofNat 256 (g - ({counter} + 2)))")
+                emit(f"  have {after} := (RD.normalizeCounters (C' := {counter}) {before} "
+                     f"(by omega)).gas {dec} {ov}", "gas")
+            costs.append(2)
         elif op == 0x5B:
-            emit(f"  have {after} := {before}.jumpdest {decode} {ov}", "jumpdest")
+            emit(f"  have {after} := {before}.jumpdest {dec}", "jumpdest")
+            costs.append(1)
         elif op == 0x56:
             dest = stack.pop(0)
             valid = valid_jump(dest)
-            emit(f"  have {after} := {before}.jump {decode} __VALID__ {ov}", "jump", valid=valid)
-            pc = dest
+            emit(f"  have {after} := {before}.jump {dec} __VALID__", "jump", valid)
+            pc = to_nat(dest)
+            costs.append(8)
         elif op == 0x57:
             dest, cond = stack.pop(0), stack.pop(0)
             if branch == "taken":
-                cond_hyp = require("hcond", f"{cond} ≠ {u256_nat(0)}")
+                hcond = require("hcond", f"{cond} ≠ 0")
                 valid = valid_jump(dest)
-                emit(f"  have {after} := {before}.jumpiT {decode} {cond_hyp} __VALID__ {ov}",
-                     "jumpiT", valid=valid)
-                pc = dest
+                emit(f"  have {after} := {before}.jumpiT {dec} {hcond} __VALID__", "jumpiT", valid)
+                pc = to_nat(dest)
             elif branch == "fallthrough":
-                cond_hyp = require("hcond", f"{cond} = {u256_nat(0)}")
-                emit(f"  have {after} := {before}.jumpiNT {decode} {cond_hyp} {ov}", "jumpiNT")
+                hcond = require("hcond", f"{cond} = 0")
+                emit(f"  have {after} := {before}.jumpiNT {dec} {hcond}", "jumpiNT")
             else:
                 raise AssertionError("JUMPI requires a branch")
-        elif op == 0x00:
-            emit(f"  exact {before}.stop {decode} {ov}", "stop")
-            terminal = "RDret fork __CODE__ g s0 " + world_map + " ByteArray.empty"
-            break
-        elif op == 0xFE:
-            emit(f"  exact RD.invalid {before} {decode}", "invalid")
-            terminal = "RDinvalid fork __CODE__ g s0"
-            break
-        elif op in {0xF3, 0xFD}:
+            costs.append(10)
+        elif 0xA0 <= op <= 0xA4:
+            n = op - 0xA0
             off, length = stack.pop(0), stack.pop(0)
-            if op == 0xF3:
-                return_window = (off, length, mem)
-                emit(f"  exact RD.genRet {before} {decode} {ov}", "genRet")
-                terminal = (
-                    f"RDret fork __CODE__ g s0 {world_map} "
-                    f"({mem}.readWithPadding {off}.toNat {length}.toNat)"
-                )
-            else:
-                emit(f"  exact RD.genRev {before} {decode} {ov}", "genRev")
-                terminal = "RDrev fork __CODE__ g s0"
-            break
-        elif op in {0xA0, 0xA1, 0xA2, 0xA3, 0xA4}:
-            count = {0xA0: 2, 0xA1: 3, 0xA2: 4, 0xA3: 5, 0xA4: 6}[op]
-            vals = [stack.pop(0) for _ in range(count)]
-            off, length = vals[0], vals[1]
-            perm = require("hperm", "ee.perm = true")
-            costs.append(f"memExpansionCost {aw} {off} {length}")
-            topics = count - 2
-            costs.append(
-                f"375 + 8 * {length}.toNat" if topics == 0
-                else f"375 + 8 * {length}.toNat + {topics} * 375"
-            )
-            aw = f"(M {aw} {off} {length})"
-            rule = f"gen{ins.name.capitalize()}"
-            emit(f"  have {after} := RD.{rule} {before} {decode} {perm} {ov}", rule)
+            for _ in range(n):
+                stack.pop(0)
+            hs = require(statics, "msg.isStatic = false")
+            costs += [f"logCost {n} {length}", f"growCost {mem} [({off}, {length})]"]
+            mem = f"(grow {mem} [({off}, {length})])"
+            emit(f"  have {after} := {before}.log{n} {dec} {hs}", f"log{n}")
+        elif op == 0x00:
+            emit(f"  exact {before}.stop {dec}", "stop")
+            terminal = f"RDret fork msg e0 {state} .empty"
+        elif op == 0xFE:
+            emit(f"  exact RD.invalid {before} __INVLT__ __INVB__", "invalid")
+            terminal = "RDinvalid fork msg e0"
+        elif op == 0xF3:
+            off, length = stack.pop(0), stack.pop(0)
+            out = fresh("out", "ByteArray")
+            hold = require("hret", f"Holds {mem} {to_nat(off)} {out}")
+            size = require("hretsize", f"{out}.size = {to_nat(length)}")
+            emit(f"  exact {before}.retHolds {dec} {hold} {size}", "retHolds")
+            terminal = f"RDret fork msg e0 {state} {out}"
+        elif op == 0xFD:
+            emit(f"  exact RD.genRev {before} {dec}", "genRev")
+            terminal = "RDrev fork msg e0"
         else:
             raise ValueError(f"no generator rule for {ins.name} at pc {ins.pc}")
 
-        if op not in {0x0A, 0x20, 0x31, 0x37, 0x39, 0x3B, 0x3E, 0x3F, 0x51, 0x52, 0x53, 0x54,
-                      0x55, 0x5C, 0x5D, 0x5E, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xF3, 0xFD}:
-            costs.append(3 if 0x60 <= op <= 0x9F else STATIC_COST.get(op, 0))
-        elif op == 0x0A:
-            # The exponent is the second popped operand; the generated RD rule carries this term.
-            costs.append("expGasCost " + b)
-        elif op in {0x51, 0x52, 0x53}:
-            costs.append(3)
-        elif op == 0x5C:
-            costs.append("Ctload")
-        elif op == 0x5D:
-            costs.append("Ctstore")
-
-        if op not in {0x56} and not (op == 0x57 and branch == "taken"):
-            # Every instruction in a discovered block has a concrete byte offset.  Keep
-            # fallthrough cursors canonical instead of accumulating a large UInt256 sum.
-            pc = u256_nat(ins.pc + step_pc)
-
+        if terminal is not None:
+            break
+        if op != 0x56 and not (op == 0x57 and branch == "taken"):
+            pc = str(ins.pc + ins.size)
         max_stack_prefix = max(max_stack_prefix, len(stack))
-        index += 1
-        steps_done += 1
 
-    return Summary(initial, stack, mem, aw, world_map, pc, costs, proof, existential,
-                   terminal, extra_hypotheses, branch, max_stack_prefix, existential_words,
-                   f"r{rno}", codecopies, mloads, word_writes, return_window, steps,
-                   jump_target)
+    return Summary(initial, stack, mem, state, pc, costs, steps, existential, terminal,
+                   extra_hypotheses, extra_vars, branch, max_stack_prefix, existential_words,
+                   f"r{rno}", jump_target, min_fork)
 
 
 @dataclass(frozen=True)
@@ -1017,6 +996,8 @@ class Disassembly:
     ``module`` is the namespace of the bytecode file (`<M>.Bytecode` or `<M>.CreationBytecode`)
     and ``import_module`` the Lean module to import, if it has a different name.  ``where`` maps
     the offset of an instruction to the offset of its section and its index in that section.
+    ``since`` maps the offset of a section to the latest fork that adds one of its instructions
+    (the `sinceLe` check of `decodes_code`).
     """
     module: str
     where: dict[int, tuple[int, int]]
@@ -1027,6 +1008,9 @@ class Disassembly:
     # the number of complete instructions in the section at `limit` (see `decodes_last`)
     last_count: int = 0
     import_module: str | None = None
+    since: dict[int, str] = field(default_factory=dict)
+    # the fork bound of the first `last_count` instructions of the section at `limit`
+    last_since: str = "frontier"
 
     @property
     def lean_import(self) -> str:
@@ -1036,8 +1020,16 @@ class Disassembly:
     def of(module: str, code: bytes, tail: str | None = None,
            import_module: str | None = None) -> "Disassembly":
         where = section_positions(code)
+        since: dict[int, str] = {}
+        for pc, (section, _) in where.items():
+            fork = op_since(code[pc])
+            if fork_index(fork) > fork_index(since.get(section, "frontier")):
+                since[section] = fork
+            else:
+                since.setdefault(section, "frontier")
         limit = None
         last_count = 0
+        last_since = "frontier"
         if tail is not None:
             ends: dict[int, int] = {}
             for pc, (section, _) in where.items():
@@ -1046,7 +1038,12 @@ class Disassembly:
             limit = min((sec for sec, end in ends.items() if end > len(code)),
                         default=len(code) + 1)
             last_count = sum(1 for sec, _ in where.values() if sec == limit) - 1
-        return Disassembly(module, where, tail, limit, last_count, import_module)
+            for pc, (section, index) in where.items():
+                if section == limit and index < last_count and \
+                        fork_index(op_since(code[pc])) > fork_index(last_since):
+                    last_since = op_since(code[pc])
+        return Disassembly(module, where, tail, limit, last_count, import_module, since,
+                           last_since)
 
 
 def lean_source(module: str) -> Path:
@@ -1106,62 +1103,112 @@ def section_positions(code: bytes) -> dict[int, tuple[int, int]]:
 class ChainFacts:
     """What the rule chain of a block takes from the disassembly.
 
-    ``start`` is a proof of `Decodes code σ (UInt256.ofNat pc) is` for the first instruction of
-    the block.  ``valid`` is a proof that the literal jump target is a valid jump destination, or
-    ``None`` if the target is not a literal or does not start a section.
+    ``start`` is a proof of `Decodes fork code σ pc is` for the first instruction of the block.
+    ``valid`` is a proof that the literal jump target is a valid jump destination, or ``None`` if
+    the target is not a literal or does not start a section.  ``fork_hyp`` is a fork bound the
+    block's section needs beyond the minimum fork, as a hypothesis ``(name, proposition)``.
     """
     start: str
     valid: str | None
+    fork_hyp: tuple[str, str] | None = None
 
 
 def chain_facts(block: list[Instruction], summary: Summary, disassembly: Disassembly | None,
-                words: str) -> ChainFacts | None:
-    """The facts for a block, or ``None`` if the disassembly does not cover it.  ``words`` is the
-    argument of the bytecode file's theorems (` immWords`, ` tail` or ` suffix`)."""
+                words: str, min_fork: str = DEFAULT_MIN_FORK) -> ChainFacts | None:
+    """The facts for a block, or ``None`` if the disassembly does not cover it (or, for plain
+    code, its section has an instruction newer than ``min_fork``: the chain then evaluates each
+    decode with `op_at`).  ``words`` is the argument of the bytecode file's theorems
+    (` immWords`, ` tail` or ` suffix`)."""
     if disassembly is None or block[0].pc not in disassembly.where:
         return None
     section, index = disassembly.where[block[0].pc]
-    decodes = f"{disassembly.module}.decodes_code{words} (t := {section}) rfl"
-    if disassembly.limit is not None and section >= disassembly.limit:
+    last = disassembly.limit is not None and section >= disassembly.limit
+    if last:
         # the section that ends in a truncated push: only its complete instructions
         if section != disassembly.limit or index + len(block) > disassembly.last_count:
             return None
-        decodes = f"{disassembly.module}.decodes_last{words}"
+        fork = disassembly.last_since
+    else:
+        fork = disassembly.since.get(section, "frontier")
+    hyp = None
+    proof = "hF"
+    if fork_index(fork) > fork_index(min_fork):
+        if not words:
+            return None
+        proof = f"hF_{fork}"
+        hyp = (proof, f"Fork.{fork} ≤ fork")
+    if last:
+        decodes = f"{disassembly.module}.decodes_last{words} {proof}"
+    else:
+        decodes = f"{disassembly.module}.decodes_code{words} {proof} (t := {section}) rfl"
     # the block starts inside a section (a JUMPI fall-through, or a long block that was split)
-    start = (decodes if index == 0 and not decodes.startswith(f"{disassembly.module}.decodes_last")
+    start = (decodes if index == 0 and not last
              else f"({decodes}).drop {index} {block[0].pc} rfl")
     valid = None
     target = summary.jump_target
     if target is not None and disassembly.where.get(target, (None, None))[1] == 0:
         # the target starts a section, so it is a JUMPDEST
         valid = f"({disassembly.module}.jumpdest_code{words} (t := {target}) rfl rfl)"
-    return ChainFacts(start, valid)
+    return ChainFacts(start, valid, hyp)
 
 
-def peel_step(ins: Instruction, step: Step) -> str:
-    """The step past ``ins``: `next w rfl`, where `w` is its width.  `pushConst` states the width
-    as `Nat.succ n`, so the step does too."""
-    if 0x60 <= ins.opcode <= 0x7F:
-        if step.rule == "pushConst":
-            return f"next (Nat.succ {ins.width}) rfl"
-        return f"next {ins.size} rfl"
-    return "next 1 rfl"
+def peel_step(ins: Instruction) -> str:
+    """The step past ``ins``: `next w rfl`, where `w` is its width."""
+    return f"next {ins.size} rfl"
 
 
-def chain_lines(block: list[Instruction], summary: Summary, facts: ChainFacts | None,
-                valid: str | None = None) -> list[str]:
+def chain_lines(block: list[Instruction], summary: Summary,
+                facts: ChainFacts | None, valid: str | None = None) -> list[str]:
     """The rule chain with its decode facts filled in.  With ``facts`` they come from the
-    disassembly, one instruction at a time; otherwise from the decoding tactics.  ``valid``
-    replaces the statement's ``hvalid`` in a JUMP/JUMPI."""
-    lines = [f"  have d0 := {facts.start}"] if facts is not None else []
-    for k, (line, step) in enumerate(zip(summary.proof, summary.steps)):
-        line = line.replace("__DEC__", f"d{k}.head" if facts is not None else step.decode)
+    disassembly, one instruction at a time; otherwise each is evaluated in the kernel at the
+    minimum fork and lifted (`op_at hF`)."""
+    lines = ["  have r0 := h"]
+    if facts is not None:
+        lines.append(f"  have d0 := {facts.start}")
+    for k, step in enumerate(summary.steps):
+        line = step.line
+        if facts is not None:
+            fills = {"__DEC__": f"d{k}.head", "__ARG__": f"d{k}.data",
+                     "__INVLT__": f"d{k}.data.fst", "__INVB__": f"d{k}.data.snd"}
+        else:
+            fills = {"__DEC__": "(op_at hF)", "__ARG__": "(by decide +kernel)",
+                     "__INVLT__": "(by decide)", "__INVB__": "(by decide +kernel)"}
+        for key, value in fills.items():
+            line = line.replace(key, value)
         if step.valid is not None:
-            line = line.replace("__VALID__", valid or step.valid)
+            line = line.replace("__VALID__", (facts.valid if facts is not None and facts.valid
+                                              else valid or step.valid))
         lines.append(line)
         if facts is not None and k + 1 < len(summary.steps):
-            lines.append(f"  have d{k + 1} := d{k}.{peel_step(block[k], step)}")
+            lines.append(f"  have d{k + 1} := d{k}.{peel_step(block[k])}")
     return lines
+
+
+@dataclass(frozen=True)
+class CodeMode:
+    """How a summary names the code: the effective code term and the bytecode file's argument."""
+    creation_code: bool = False
+    immutable: bool = False
+    runtime_suffix: bool = False
+    layout_term: str | None = None
+
+    def effective(self, code_term: str) -> str:
+        if self.runtime_suffix:
+            return f"({code_term} ++ suffix)"
+        if self.immutable:
+            return f"({self.layout_term}.runtime {code_term} immWords)"
+        if self.creation_code:
+            return f"({code_term} ++ tail)"
+        return code_term
+
+    @property
+    def words(self) -> str:
+        return (" tail" if self.creation_code else " suffix" if self.runtime_suffix
+                else " immWords" if self.immutable else "")
+
+    @property
+    def plain(self) -> bool:
+        return not (self.creation_code or self.immutable or self.runtime_suffix)
 
 
 def render_summary(prefix: str, code_term: str, block: list[Instruction], summary: Summary,
@@ -1170,442 +1217,124 @@ def render_summary(prefix: str, code_term: str, block: list[Instruction], summar
                    immutable_sites: dict[int, tuple[int, str]] | None = None,
                    layout_term: str | None = None,
                    runtime_suffix: bool = False,
-                   disassembly: Disassembly | None = None) -> str:
+                   disassembly: Disassembly | None = None,
+                   jumpdests: set[int] | None = None) -> str:
+    """One summary.  ``jumpdests`` are the JUMPDESTs of the code, which decide whether a literal
+    jump target is valid when there is no disassembly."""
+    del creation_code_size
+    mode = CodeMode(creation_code, immutable_sites is not None, runtime_suffix, layout_term)
     name = summary_name(prefix, block, summary.branch)
-    xs = " ".join(summary.stack_in)
-    xbinder = f" {{{xs} : UInt256}}" if xs else ""
-    tail_param = "{tail : ByteArray} " if creation_code else ""
-    immutable_param = ("{immWords : String → UInt256} "
-                       if immutable_sites is not None else "")
-    suffix_param = "{suffix : ByteArray} " if runtime_suffix else ""
-    params = (
-        f"{tail_param}{immutable_param}{suffix_param}{{ee : ExecutionEnv}} {{g : Sat256}} {{s0 : State}} {{mem : ByteArray}} "
-        f"{{aw : UInt256}} {{rdata : ByteArray}} "
-        f"{{σ : AccountMap}} "
-        f"{{k C : ℕ}}{xbinder} {{R : List UInt256}}"
-    )
-    effective_code_term = (f"({code_term} ++ suffix)"
-                           if runtime_suffix else
-                           f"({layout_term}.{'runtimeN' if any(width == 20 for width, _ in immutable_sites.values()) else 'runtime'} {code_term} immWords)"
-                           if immutable_sites is not None else
-                           f"({code_term} ++ tail)" if creation_code else code_term)
-    assumptions: list[str] = []
-    if any(ins.opcode != 0xFE for ins in block):
-        assumptions.append(f"(hstack : R.length + {summary.max_stack_prefix} ≤ 1024)")
-    assumptions.extend(
-        f"({name} : {term.replace('__CODE__', effective_code_term).replace('__TEMPLATE__', code_term)})"
-        for name, term in summary.extra_hypotheses
-    )
+    code = mode.effective(code_term)
+    facts = chain_facts(block, summary, disassembly, mode.words, summary.min_fork)
+    if facts is None and not mode.plain:
+        raise ValueError(f"block at pc {block[0].pc}: creation, immutable and suffix modes take "
+                         "their decode facts from the disassembly (--disassembly), which does "
+                         "not cover this block")
+    hyps = list(summary.extra_hypotheses)
+    if facts is not None and facts.valid is not None:
+        # the literal jump target is looked up in the disassembly
+        hyps = [(hyp, term) for hyp, term in hyps if hyp != "hvalid"]
+    valid = None
+    no_jumpdest = (facts is None and summary.jump_target is not None and jumpdests is not None
+                   and summary.jump_target not in jumpdests)
+    if ((facts is not None and facts.valid is None or no_jumpdest)
+            and summary.jump_target is not None and "hvalid" not in dict(hyps)):
+        # a literal target that is no JUMPDEST: the jump fails, and the summary says so by its
+        # hypothesis
+        valid = "hvalid"
+        hyps.append(("hvalid", f"isValidJumpDest (validJumpDestinations __CODE__) "
+                               f"{summary.jump_target} = true"))
+    if facts is not None and facts.fork_hyp is not None:
+        hyps.insert(0, facts.fork_hyp)
 
-    input_rd = (
-        f"RD fork {effective_code_term} ee g s0 {u256_nat(block[0].pc)} {stack_term(summary.stack_in)} "
-        f"mem aw rdata σ k C"
-    )
-    assumptions.append(f"(h : {input_rd})")
+    def fill(term: str) -> str:
+        return term.replace("__CODE__", code)
+
+    specs = summary_params(summary, creation_code, immutable_sites is not None, runtime_suffix)
+    params = f"(hF : Fork.{summary.min_fork} ≤ fork) {render_binders(specs)}"
+    assumptions: list[str] = []
+    if any("(by rd_ov)" in step.line for step in summary.steps):
+        assumptions.append(f"(hstack : R.length + {summary.max_stack_prefix} ≤ 1024)")
+    assumptions.extend(f"({hyp} : {fill(term)})" for hyp, term in hyps)
+    assumptions.append(f"(h : RD fork {code} msg g e0 {block[0].pc} {stack_term(summary.stack_in)} "
+                       f"mem rdata st C)")
+    call_args = ["hF"] + [a[1:].split(" ", 1)[0] for a in assumptions]
 
     final_defs: FinalValueDefs | None = None
     if summary.terminal:
-        result = summary.terminal
+        result = fill(summary.terminal)
     else:
-        final_defs = render_final_value_defs(name, summary, effective_code_term,
-                                             creation_code, immutable_sites is not None,
-                                             runtime_suffix)
-        result_rd = (
-            f"RD fork {effective_code_term} ee g s0 {summary.pc} {final_defs.stack} "
-            f"{final_defs.memory} {summary.aw} rdata {summary.world_map}"
-        )
+        final_defs = render_final_value_defs(name, summary, code, creation_code,
+                                             immutable_sites is not None, runtime_suffix)
+        result_rd = (f"RD fork {code} msg g e0 {summary.pc} {final_defs.stack} "
+                     f"{final_defs.memory} rdata {fill(summary.state)}")
         if summary.existential_counters:
-            word_binders = "" if not summary.existential_words else (
-                "(" + " ".join(summary.existential_words) + " : UInt256) "
-            )
-            result = f"∃ {word_binders}(k' C' : ℕ), {result_rd} k' C'"
+            words = "".join(f"({w} : U256) " for w in summary.existential_words)
+            result = f"∃ {words}(C' : Nat), C ≤ C' ∧ {result_rd} C'"
         else:
-            result = (
-                f"{result_rd} (k + {len(block)}) "
-                f"(C + ({block_cost(summary.costs)}))"
-            )
-    result = result.replace("__CODE__", effective_code_term)
+            result = f"{result_rd} (C + ({fill(block_cost(summary.costs))}))"
 
-    words = (f" {disassembly.tail}" if disassembly is not None and disassembly.tail
-             else " immWords" if immutable_sites is not None else "")
-    facts = chain_facts(block, summary, disassembly, words)
-    if facts is not None and facts.valid is not None:
-        # the literal jump target is looked up in the disassembly
-        assumptions = [a for a in assumptions if not a.startswith("(hvalid :")]
-        summary = replace(summary, extra_hypotheses=[
-            (hyp, term) for hyp, term in summary.extra_hypotheses if hyp != "hvalid"])
-
-    lines = []
-    if final_defs is not None:
-        lines.extend(final_defs.lines)
-        if final_defs.lines:
-            lines.append("")
-    lines.extend([
-        f"/-- Automatically generated RD summary for bytecode block at pc {block[0].pc}. -/",
-        f"theorem {name} {params}",
-    ])
-    lines.extend(f"    {a}" for a in assumptions)
+    lines: list[str] = []
+    if final_defs is not None and final_defs.lines:
+        lines += final_defs.lines + [""]
+    lines += [f"/-- Automatically generated RD summary for bytecode block at pc {block[0].pc}. -/",
+              f"theorem {name} {params}"]
+    lines += [f"    {a}" for a in assumptions]
+    chain = [fill(line) for line in chain_lines(block, summary, facts, valid)]
+    if not any(term_mentions_name(line, "hF") for line in chain):
+        # an `INVALID` decoded without the disassembly needs no fork
+        head = next(i for i, line in enumerate(lines) if line.startswith(f"theorem {name} "))
+        lines[head] = lines[head].replace("(hF : ", "(_hF : ", 1)
     lines.append(f"    : {result} := by")
-    lines.append("  let r0 := h")
-    proof = chain_lines(block, summary, facts, facts.valid if facts is not None else None)
-    if creation_code and any("hcreationCodeSize" in line for line in proof):
-        if creation_code_size is None:
-            raise ValueError("creation code size is required in creation mode")
-        lines.append(
-            f"  have hcreationCodeSize : {code_term}.size = {creation_code_size} := "
-            "by native_decide"
-        )
-    lines.extend(line.replace("__CODE__", effective_code_term)
-                 .replace("__TEMPLATE__", code_term).replace("__LAYOUT__", layout_term or "")
-                 for line in proof)
+    lines += chain
     if not summary.terminal:
-        # The offset at the end of the chain is a sum, or the jump target.  It is definitionally equal
-        # to the literal in the statement, so the last fact closes the goal.
         last = summary.last_cursor
         if summary.existential_counters:
-            witnesses = ["_"] * len(summary.existential_words) + ["_", "_", last]
+            witnesses = ["_"] * len(summary.existential_words) + ["_", "by omega", last]
             lines.append(f"  exact ⟨{', '.join(witnesses)}⟩")
         else:
-            lines.append(f"  exact RD.normalizeCounters {last} (by omega) (by omega)")
+            lines.append(f"  exact RD.normalizeCounters {last} (by omega)")
         lines.append("")
-        lines.extend(
-            render_packed_summary(name, params, assumptions, effective_code_term, summary,
-                                  final_defs)
-        )
+        lines += render_packed_summary(name, params, assumptions, code, summary, final_defs,
+                                       call_args)
     return "\n".join(lines)
 
 
 def render_packed_summary(base_name: str, params: str, assumptions: list[str],
                           effective_code_term: str, summary: Summary,
-                          final_defs: FinalValueDefs) -> list[str]:
-    packed_name = f"{base_name}_packed"
-    result_rd = (
-        f"RD fork {effective_code_term} ee g s0 {summary.pc} {final_defs.stack} "
-        f"{final_defs.memory} aw' rdata {summary.world_map}"
-    )
-    word_binders = "" if not summary.existential_words else (
-        "(" + " ".join(summary.existential_words) + " : UInt256) "
-    )
-    result = f"∃ {word_binders}(aw' : UInt256) (k' C' : ℕ), {result_rd} k' C'"
-    result = result.replace("__CODE__", effective_code_term)
-    call_args = []
-    if any(a.startswith("(hstack :") for a in assumptions):
-        call_args.append("hstack")
-    call_args.extend(name for name, _ in summary.extra_hypotheses)
-    call_args.append("h")
-    theorem_call = f"{base_name} {' '.join(call_args)}"
-
-    lines = [
-        f"/-- Packed RD summary for bytecode block with abstract final counters and active words. -/",
-        f"theorem {packed_name} {params}",
-    ]
-    lines.extend(f"    {a}" for a in assumptions)
+                          final_defs: FinalValueDefs, call_args: list[str]) -> list[str]:
+    """The summary with its final counter existential (`RD.pack`)."""
+    result_rd = (f"RD fork {effective_code_term} msg g e0 {summary.pc} {final_defs.stack} "
+                 f"{final_defs.memory} rdata {summary.state.replace('__CODE__', effective_code_term)}")
+    words = "".join(f"({w} : U256) " for w in summary.existential_words)
+    result = f"∃ {words}(C' : Nat), {result_rd} C'"
+    call = f"{base_name} {' '.join(call_args)}"
+    lines = ["/-- Packed RD summary for bytecode block with an abstract final counter. -/",
+             f"theorem {base_name}_packed {params}"]
+    lines += [f"    {a}" for a in assumptions]
     lines.append(f"    : {result} := by")
     if summary.existential_counters:
-        unpacked_witnesses = summary.existential_words + ["k0", "C0", "h0"]
-        lines.append(f"  obtain ⟨{', '.join(unpacked_witnesses)}⟩ := {theorem_call}")
-        lines.append("  obtain ⟨k', C', h'⟩ := RD.pack h0")
-        packed_witnesses = summary.existential_words + ["_", "k'", "C'", "h'"]
-        lines.append(f"  exact ⟨{', '.join(packed_witnesses)}⟩")
+        ws = summary.existential_words
+        lines.append(f"  obtain ⟨{', '.join(ws + ['C', '-', 'h'])}⟩ := {call}")
+        lines.append(f"  exact ⟨{', '.join(ws + ['C', 'h'])}⟩")
     else:
-        lines.append(f"  obtain ⟨k', C', h'⟩ := RD.pack ({theorem_call})")
-        lines.append("  exact ⟨_, k', C', h'⟩")
+        lines.append(f"  exact RD.pack ({call})")
     return lines
 
 
-def static_word_value(term: str) -> int | None:
-    if term == WORD0:
-        return 0
-    match = re.fullmatch(r"\(UInt256\.ofNat (\d+)\)", term)
-    return int(match.group(1)) if match else None
-
-
-def same_word_term(left: str, right: str) -> bool:
-    value = static_word_value(left)
-    return left == right or (value is not None and value == static_word_value(right))
-
-
-def vyper_chain(block: list[Instruction], summary: Summary, layout_term: str,
-                disassembly: Disassembly | None) -> list[str]:
-    """The rule chain of a Vyper immutable summary.  The statement keeps its ``hvalid``."""
-    facts = chain_facts(block, summary, disassembly, f" ({layout_term}.suffixWords immWords)")
-    if facts is not None:
-        facts = replace(facts, valid=None)
-    return chain_lines(block, summary, facts)
-
-
-def render_vyper_suffix_return(prefix: str, code_term: str, block: list[Instruction],
-                               summary: Summary, layout_term: str,
-                               suffix_size: int, code_size: int,
-                               disassembly: Disassembly | None = None) -> str | None:
-    """Render an exact copy and return of the whole Vyper immutable suffix."""
-    if summary.stack_in or summary.extra_hypotheses or summary.existential_counters:
-        return None
-    if len(summary.codecopies) != 1 or block[-1].opcode != 0xF3:
-        return None
-    src, dest, length, base, write = summary.codecopies[0]
-    if (static_word_value(src) != code_size or static_word_value(length) != suffix_size
-            or base != "mem" or summary.mem != write):
-        return None
-    expected = (f"RDret fork __CODE__ g s0 σ ({write}.readWithPadding "
-                f"{dest}.toNat {length}.toNat)")
-    if summary.terminal != expected:
-        return None
-    name = summary_name(prefix, block, summary.branch)
-    code = f"({code_term} ++ {layout_term}.suffixWords immWords)"
-    suffix = f"{layout_term}.suffixWords immWords"
-    lines = ["/-- Return the complete Vyper immutable suffix. -/",
-             f"theorem {name} {{immWords : String → UInt256}}",
-             "    {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}",
-             "    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}",
-             f"    (hstack : R.length + {summary.max_stack_prefix} ≤ 1024)",
-             f"    (h : RD fork {code} ee g s0 {u256_nat(block[0].pc)} R mem aw rdata σ k C) :",
-             f"    RDret fork {code} g s0 σ ({suffix}) := by",
-             f"  have hcode : {code_term}.size = {code_size} := by decide +kernel",
-             f"  have hsize : ({suffix}).size = {layout_term}.size :=",
-             f"    Reasoning.VyperImmutables.Layout.suffixWords_size {layout_term} immWords",
-             f"  have hread : ({write.replace('__CODE__', code)}.readWithPadding "
-             f"{dest}.toNat {length}.toNat) = ({suffix}) := by",
-             f"    simpa [{layout_term}, hcode] using",
-             f"      Reasoning.VyperImmutables.Layout.codecopy_read_suffix "
-             f"(layout := {layout_term}) (template := {code_term})",
-             f"      (mem := mem) (suffix := {suffix}) hsize (by decide) {dest}.toNat",
-             "  let r0 := h"]
-    for step in vyper_chain(block, summary, layout_term, disassembly):
-        step = step.replace("__TEMPLATE__, suffix,",
-                            f"__TEMPLATE__, {layout_term}.suffixWords immWords,")
-        step = step.replace("__CODE__", code).replace("__TEMPLATE__", code_term)
-        if step.startswith("  exact "):
-            step = f"  have {summary.last_cursor} := " + step[len("  exact "):]
-        lines.append(step)
-    lines += [f"  have hraw := {summary.last_cursor}",
-              "  rw [hread] at hraw",
-              "  exact hraw"]
-    return "\n".join(lines)
-
-
-def render_vyper_scalar_return(prefix: str, code_term: str, block: list[Instruction],
-                               summary: Summary, layout_term: str,
-                               scalar_slots: dict[int, str], code_size: int,
-                               disassembly: Disassembly | None = None) -> str | None:
-    """Render an exact 32-byte suffix copy followed by RETURN as one word-byte theorem."""
-    if summary.stack_in or summary.extra_hypotheses or summary.existential_counters:
-        return None
-    if len(summary.codecopies) != 1 or block[-1].opcode != 0xF3:
-        return None
-    src, dest, length, base, write = summary.codecopies[0]
-    key = scalar_slots.get(static_word_value(src))
-    if not key or static_word_value(length) != 32 or base != "mem" or summary.mem != write:
-        return None
-    expected = (f"RDret fork __CODE__ g s0 σ ({write}.readWithPadding "
-                f"{dest}.toNat {length}.toNat)")
-    if summary.terminal != expected:
-        return None
-    name = summary_name(prefix, block, summary.branch)
-    code = f"({code_term} ++ {layout_term}.suffixWords immWords)"
-    word = f"immWords {json.dumps(key)}"
-    named_write = f"(({word}).toByteArray.write 0 mem {dest}.toNat 32)"
-    ident = re.sub(r"[^A-Za-z0-9_]", "_", key)
-    module = layout_term.rsplit(".", 1)[0]
-    lines = [f"/-- Return the Vyper scalar immutable `{key}`. -/",
-             f"theorem {name} {{immWords : String → UInt256}}",
-             "    {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}",
-             "    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}",
-             f"    (hstack : R.length + {summary.max_stack_prefix} ≤ 1024)",
-             f"    (h : RD fork {code} ee g s0 {u256_nat(block[0].pc)} R mem aw rdata σ k C) :",
-             f"    RDret fork {code} g s0 σ ({word}).toByteArray := by",
-             f"  have hcode : {code_term}.size = {code_size} := by decide +kernel",
-             f"  have hcopy : {write.replace('__CODE__', code)} = {named_write} := by",
-             f"    simpa [hcode] using {module}.immutableCopyWord_{ident} immWords mem {dest}.toNat",
-             f"  have hread : ({named_write}.readWithPadding {dest}.toNat {length}.toNat) =",
-             f"      ({word}).toByteArray := by",
-             f"    simpa using Reasoning.VyperImmutables.copy_word_read ({word}) mem {dest}.toNat",
-             "  let r0 := h"]
-    for step in vyper_chain(block, summary, layout_term, disassembly):
-        step = step.replace("__TEMPLATE__, suffix,",
-                            f"__TEMPLATE__, {layout_term}.suffixWords immWords,")
-        step = step.replace("__CODE__", code).replace("__TEMPLATE__", code_term)
-        if step.startswith("  exact "):
-            step = f"  have {summary.last_cursor} := " + step[len("  exact "):]
-        lines.append(step)
-    lines += [f"  have hraw := {summary.last_cursor}",
-              "  rw [hcopy] at hraw",
-              "  rw [hread] at hraw",
-              "  exact hraw"]
-    return "\n".join(lines)
-
-
-def render_vyper_scalar_summary(prefix: str, code_term: str, block: list[Instruction],
-                                summary: Summary, layout_term: str,
-                                scalar_slots: dict[int, str], code_size: int,
-                                disassembly: Disassembly | None = None) -> str:
-    """Render named Vyper suffix copies in the original block theorem."""
-    if summary.terminal:
-        direct = render_vyper_scalar_return(prefix, code_term, block, summary,
-                                            layout_term, scalar_slots, code_size, disassembly)
-        if direct is not None:
-            return direct
-    name = summary_name(prefix, block, summary.branch)
-    code = f"({code_term} ++ {layout_term}.suffixWords immWords)"
-    search = " ".join(([summary.terminal] if summary.terminal else
-                       [stack_term(summary.stack_out), summary.mem, summary.pc,
-                        summary.aw, summary.world_map, block_cost(summary.costs)]) +
-                      [term for _, term in summary.extra_hypotheses])
-    copies = []
-    for src, dest, length, base, write in summary.codecopies:
-        key = scalar_slots.get(static_word_value(src))
-        if key and static_word_value(length) == 32 and write in search:
-            copies.append((write, key, base, dest, src))
-    copies.sort(key=lambda item: len(item[0]), reverse=True)
-    loads = []
-    for addr, mem, load in summary.mloads:
-        source = next((item for item in copies if item[0] == mem and
-                       same_word_term(item[3], addr)), None)
-        if source and load in search:
-            loads.append((load, source[1], source[2], addr))
-    loads.sort(key=lambda item: len(item[0]), reverse=True)
-
-    def named_copies(term: str) -> str:
-        for write, key, base, dest, _ in copies:
-            term = term.replace(write,
-                f'((immWords {json.dumps(key)}).toByteArray.write 0 {base} {dest}.toNat 32)')
-        return term
-
-    def named(term: str) -> str:
-        term = named_copies(term)
-        for load, key, _, _ in loads:
-            term = term.replace(named_copies(load), f'(immWords {json.dumps(key)})')
-        return term.replace("__CODE__", code)
-
-    returned_word = None
-    if summary.return_window is not None:
-        off, length, returned_mem = summary.return_window
-        for value, dest, base, write in reversed(summary.word_writes):
-            if (returned_mem == write and same_word_term(off, dest)
-                    and static_word_value(length) == 32):
-                returned_word = (value, dest, base, write, off, length)
-                break
-
-    valued = replace(summary, stack_out=[named(term) for term in summary.stack_out],
-                     mem=named(summary.mem), pc=named(summary.pc), aw=named(summary.aw),
-                     world_map=named(summary.world_map))
-    final_defs = (None if summary.terminal else
-                  render_final_value_defs(name, valued, code, False, immutable_code=True))
-    params = ("{immWords : String → UInt256} {ee : ExecutionEnv} {g : Sat256} "
-              "{s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} "
-              "{σ : AccountMap} {k C : ℕ}")
-    if summary.stack_in:
-        params += f" {{{' '.join(summary.stack_in)} : UInt256}}"
-    params += " {R : List UInt256}"
-    assumptions = [f"(hstack : R.length + {summary.max_stack_prefix} ≤ 1024)"]
-    assumptions.extend(f"({hyp} : {named(term)})"
-                       for hyp, term in summary.extra_hypotheses)
-    assumptions.append(f"(h : RD fork {code} ee g s0 {u256_nat(block[0].pc)} "
-                       f"{stack_term(summary.stack_in)} mem aw rdata σ k C)")
-    if summary.terminal:
-        result = named(summary.terminal)
-        if returned_word is not None:
-            value, _, _, write, off, length = returned_word
-            read = f"({write}.readWithPadding {off}.toNat {length}.toNat)"
-            result = result.replace(named(read), f"({named(value)}).toByteArray")
-    else:
-        result_rd = (f"RD fork {code} ee g s0 {valued.pc} {final_defs.stack} {final_defs.memory} "
-                     f"{valued.aw} rdata {valued.world_map}")
-    if not summary.terminal and summary.existential_counters:
-        word_binders = (f"({' '.join(summary.existential_words)} : UInt256) "
-                        if summary.existential_words else "")
-        result = f"∃ {word_binders}(k' C' : ℕ), {result_rd} k' C'"
-    elif not summary.terminal:
-        result = (f"{result_rd} (k + {len(block)}) "
-                  f"(C + ({named(block_cost(summary.costs))}))")
-    lines = (final_defs.lines + ([""] if final_defs.lines else [])
-             if final_defs is not None else [])
-    lines += [f"/-- Vyper scalar immutable summary for block at pc {block[0].pc}. -/",
-              f"theorem {name} {params}"]
-    lines += [f"    {assumption}" for assumption in assumptions]
-    lines += [f"    : {result} := by",
-              f"  have hcode : {code_term}.size = {code_size} := by decide +kernel"]
-    for i, (write, key, base, dest, _) in enumerate(copies):
-        ident = re.sub(r"[^A-Za-z0-9_]", "_", key)
-        lines += [f"  have hcopy{i} : {write.replace('__CODE__', code)} = "
-                  f"((immWords {json.dumps(key)}).toByteArray.write 0 "
-                  f"{base.replace('__CODE__', code)} {dest}.toNat 32) := by",
-                  f"    simpa [hcode] using {layout_term.rsplit('.', 1)[0]}.immutableCopyWord_{ident} "
-                  f"immWords ({base.replace('__CODE__', code)}) {dest}.toNat"]
-    for i, (load, key, base, addr) in enumerate(loads):
-        ident = re.sub(r"[^A-Za-z0-9_]", "_", key)
-        lines += [f"  have hload{i} : {load.replace('__CODE__', code)} = "
-                  f"immWords {json.dumps(key)} := by",
-                  f"    simpa [hcode] using {layout_term.rsplit('.', 1)[0]}.immutableLoad_{ident} "
-                  f"immWords ({base.replace('__CODE__', code)}) {addr}"]
-        lines += [f"  try simp only [hcopy{j}] at hload{i}"
-                  for j in range(len(copies))]
-    changed_hyps = []
-    for hyp, term in summary.extra_hypotheses:
-        if named(term) == term.replace("__CODE__", code):
-            continue
-        changed_hyps.append(hyp)
-        lines += [f"  have {hyp}_raw : {term.replace('__CODE__', code)} := by"]
-        lines += [f"    try simp only [hcopy{i}]" for i in range(len(copies))]
-        lines += [f"    try simp only [hload{i}]" for i in range(len(loads))]
-        lines.append(f"    exact {hyp}")
-    lines.append("  let r0 := h")
-    for step in vyper_chain(block, summary, layout_term, disassembly):
-        for hyp in changed_hyps:
-            step = re.sub(rf"\b{re.escape(hyp)}\b", f"{hyp}_raw", step)
-        step = step.replace("__TEMPLATE__, suffix,",
-                            f"__TEMPLATE__, {layout_term}.suffixWords immWords,")
-        if summary.terminal and step.startswith("  exact "):
-            step = f"  have {summary.last_cursor} := " + step[len("  exact "):]
-        lines.append(step.replace("__CODE__", code).replace("__TEMPLATE__", code_term))
-    last = summary.last_cursor
-    if summary.terminal or summary.existential_counters:
-        lines.append(f"  have hraw := {last}")
-    else:
-        raw_result_rd = (f"RD fork {code} ee g s0 {summary.pc} "
-                         f"{stack_term(summary.stack_out)} {summary.mem} {summary.aw} "
-                         f"rdata {summary.world_map}").replace("__CODE__", code)
-        raw_result = (f"{raw_result_rd} (k + {len(block)}) "
-                      f"(C + ({block_cost(summary.costs)}))").replace("__CODE__", code)
-        lines += [f"  have hraw : {raw_result} := by",
-                  f"    exact RD.normalizeCounters {last} (by omega) (by omega)"]
-    lines += [f"  try simp only [hcopy{i}] at hraw" for i in range(len(copies))]
-    lines += [f"  try simp only [hload{i}] at hraw" for i in range(len(loads))]
-    if returned_word is not None:
-        value, dest, base, write, off, length = returned_word
-        lines += [f"  have hread : ({named(write)}.readWithPadding "
-                  f"{off}.toNat {length}.toNat) = ({named(value)}).toByteArray := by",
-                  f"    simpa using Reasoning.VyperImmutables.copy_word_read "
-                  f"({named(value)}) ({named(base)}) {dest}.toNat",
-                  "  rw [hread] at hraw"]
-    def_names = ([f"{name}_{kind}" for kind in ("stack", "memory")
-                  if f"def {name}_{kind}" in "\n".join(final_defs.lines)]
-                 if final_defs is not None else [])
-    if def_names:
-        lines.append(f"  simp only [{', '.join(def_names)}]")
-    if summary.terminal:
-        lines.append("  exact hraw")
-    elif summary.existential_counters:
-        # The gas words come from `RD.genGas` inside `hraw`; Lean infers the witnesses.
-        witnesses = ", ".join(["_"] * len(summary.existential_words) + ["_", "_", "hraw"])
-        lines.append(f"  exact ⟨{witnesses}⟩")
-    else:
-        lines.append("  exact hraw")
-    if not summary.terminal:
-        lines.append("")
-        lines.extend(render_packed_summary(name, params, assumptions, code, valued, final_defs))
-    return "\n".join(lines)
-
-
-def unsupported_boundary_comment(ins: Instruction, code_size: int) -> str:
+def unsupported_boundary_comment(ins: Instruction, code_size: int,
+                                 min_fork: str = DEFAULT_MIN_FORK) -> str:
     successor = ins.pc + ins.size
     resume = (
         f" Summaries resume at pc {successor} from a fresh symbolic RD state."
         if successor < code_size and ins.opcode not in TERMINATORS else ""
     )
+    why = ""
+    if ins.complete and fork_index(op_since(ins.opcode)) > fork_index(min_fork):
+        why = f" It is added at {op_since(ins.opcode)}, after the minimum fork {min_fork}."
     return (
         f"/- Unsupported instruction boundary at pc {ins.pc}: {ins.name} "
-        f"(0x{ins.opcode:02x}). No RD transition is asserted.{resume} -/"
+        f"(0x{ins.opcode:02x}).{why} No RD transition is asserted.{resume} -/"
     )
 
 
@@ -1619,18 +1348,24 @@ def generate_unit_records(code: bytes, prefix: str, code_term: str,
                           vyper_scalar_slots: dict[int, str] | None = None,
                           vyper_layout_term: str | None = None,
                           vyper_suffix_size: int | None = None,
-                          disassembly: Disassembly | None = None) -> list[GeneratedUnit]:
-    """Generate theorem/comment units with index metadata and no module wrapper."""
+                          disassembly: Disassembly | None = None,
+                          min_fork: str = DEFAULT_MIN_FORK) -> list[GeneratedUnit]:
+    """Generate theorem/comment units with index metadata and no module wrapper.
+
+    ``vyper_scalar_slots``, ``vyper_layout_term`` and ``vyper_suffix_size`` are accepted for the
+    callers of the old interface and ignored: Vyper suffix reads are stated with `Holds` by the
+    generic summaries (MLOAD/RETURN hypotheses), see `Reasoning/VyperImmutables.lean`."""
+    del vyper_scalar_slots, vyper_layout_term, vyper_suffix_size
+    fork_index(min_fork)
     if runtime_suffix and (creation_code or immutable_sites is not None or layout_term is not None):
         raise ValueError("runtime suffix and other patch modes are separate")
     if immutable_sites is not None and not layout_term:
         raise ValueError("immutable mode requires an imported Lean layout term")
-    if (vyper_scalar_slots is not None or vyper_suffix_size is not None) and (
-            not runtime_suffix or not vyper_layout_term):
-        raise ValueError("Vyper immutable mode requires a runtime suffix and layout term")
-    if disassembly is not None and immutable_sites is not None and any(
-            w != 32 for w, _ in immutable_sites.values()):
-        raise ValueError("disassembly mode covers 32-byte immutables only")
+    if immutable_sites is not None and any(w != 32 for w, _ in immutable_sites.values()):
+        raise ValueError("immutable mode covers 32-byte immutables only (the bytecode file's "
+                         "`codeCheck`)")
+    if (creation_code or runtime_suffix or immutable_sites is not None) and disassembly is None:
+        raise ValueError("creation, immutable and suffix modes need --disassembly")
     if (disassembly is not None
             and (disassembly.tail is None) != (not (creation_code or runtime_suffix))):
         raise ValueError("disassembly mode: the bytecode file's tail does not match the code "
@@ -1639,7 +1374,8 @@ def generate_unit_records(code: bytes, prefix: str, code_term: str,
     analyzed_code = code if keep_metadata else strip_solidity_metadata(code)
     discovered_blocks = blocks(disassemble(analyzed_code))
     unsupported = [
-        ins for block in discovered_blocks for ins in block if not instruction_is_supported(ins)
+        ins for block in discovered_blocks for ins in block
+        if not instruction_is_supported(ins, min_fork)
     ]
     if fail_on_unsupported and unsupported:
         found = ", ".join(
@@ -1647,53 +1383,34 @@ def generate_unit_records(code: bytes, prefix: str, code_term: str,
         )
         raise ValueError(f"unsupported instructions: {found}")
 
+    jumpdests = {ins.pc for ins in disassemble(code) if ins.opcode == 0x5B}
     units: list[GeneratedUnit] = []
     for block in discovered_blocks:
-        for piece in bounded_supported_segments(
-            block, max_summary_instructions
-        ):
+        for piece in bounded_supported_segments(block, max_summary_instructions, min_fork):
             if isinstance(piece, Instruction):
-                units.append(GeneratedUnit(unsupported_boundary_comment(piece, len(analyzed_code))))
+                units.append(GeneratedUnit(unsupported_boundary_comment(
+                    piece, len(analyzed_code), min_fork)))
                 continue
             branches: list[str | None] = (
                 ["taken", "fallthrough"] if piece[-1].opcode == 0x57 else [None]
             )
             pcs = tuple(ins.pc for ins in piece)
             for branch in branches:
-                decode_proof = "(by native_decide)"
-                creation_prefix = None
-                if creation_code:
-                    creation_prefix = code_term
-                    decode_proof = (
-                        "(by exact d tail _ _ _ (by native_decide) "
-                        "(by rw [hcreationCodeSize]; native_decide) (by native_decide))"
-                    )
-                summary = simulate(piece, branch,
-                                   decode_proof, creation_prefix, immutable_sites,
-                                   runtime_suffix)
+                summary = simulate(piece, branch, None, None, immutable_sites, runtime_suffix,
+                                   min_fork)
                 name = summary_name(prefix, piece, branch)
+                try:
+                    rendered = render_summary(prefix, code_term, piece, summary, creation_code,
+                                              None, immutable_sites, layout_term, runtime_suffix,
+                                              disassembly, jumpdests)
+                except ValueError as error:
+                    if disassembly is None:
+                        raise
+                    units.append(GeneratedUnit(
+                        f"/- No summary for the block at pc {piece[0].pc}: {error}. -/"))
+                    continue
                 theorem_names = (name,) if summary.terminal else (name, f"{name}_packed")
-                scalar_copy = (vyper_scalar_slots is not None and
-                               any(static_word_value(src) in vyper_scalar_slots and
-                                   static_word_value(length) == 32
-                                   for src, _, length, _, _ in summary.codecopies))
-                suffix_return = (render_vyper_suffix_return(
-                    prefix, code_term, piece, summary, vyper_layout_term,
-                    vyper_suffix_size, len(code), disassembly)
-                    if vyper_suffix_size is not None and
-                    summary.terminal else None)
-                rendered = (suffix_return if suffix_return is not None else
-                            render_vyper_scalar_summary(
-                                prefix, code_term, piece, summary, vyper_layout_term,
-                                vyper_scalar_slots, len(code), disassembly) if scalar_copy else
-                            render_summary(prefix, code_term, piece, summary, creation_code,
-                                           len(code) if creation_code else None, immutable_sites,
-                                           layout_term, runtime_suffix, disassembly))
-                units.append(GeneratedUnit(
-                    rendered,
-                    theorem_names,
-                    pcs,
-                ))
+                units.append(GeneratedUnit(rendered, theorem_names, pcs))
     return units
 
 
@@ -1707,130 +1424,17 @@ def generate_units(code: bytes, prefix: str, code_term: str,
                    vyper_scalar_slots: dict[int, str] | None = None,
                    vyper_layout_term: str | None = None,
                    vyper_suffix_size: int | None = None,
-                   disassembly: Disassembly | None = None) -> list[str]:
+                   disassembly: Disassembly | None = None,
+                   min_fork: str = DEFAULT_MIN_FORK) -> list[str]:
     """Generate theorem/comment units without a Lean module wrapper."""
     return [
         unit.text for unit in generate_unit_records(
             code, prefix, code_term, fail_on_unsupported, keep_metadata,
             max_summary_instructions, creation_code, immutable_sites, layout_term,
             runtime_suffix, vyper_scalar_slots, vyper_layout_term, vyper_suffix_size,
-            disassembly
+            disassembly, min_fork
         )
     ]
-
-
-def render_immutable_helpers(code: bytes, code_term: str, layout_term: str,
-                             units: list[Unit], sites: dict[int, tuple[int, str]]) -> list[str]:
-    """Emit local decode proofs for the instructions used by this module."""
-    if any(width == 20 for width, _ in sites.values()):
-        return render_immutable_helpers_n(code, code_term, layout_term, units, sites)
-    used_pcs = {pc for unit in units if isinstance(unit, GeneratedUnit)
-                for pc in unit.pcs if pc + 1 in sites}
-    instructions = {ins.pc: ins for ins in disassemble(code)}
-    site_entries = ", ".join(
-        f"({off}, {width}, {json.dumps(key)})"
-        for off, (width, key) in sites.items()
-    )
-    output = [
-        "theorem immutableLayout_sites :",
-        f"    {layout_term}.sites = [{site_entries}] := by native_decide",
-        "",
-        "theorem immutableLayout_inBounds :",
-        f"    {layout_term}.inBounds {code_term} = true := by native_decide",
-        "",
-        "theorem immutableTemplate_size64 :",
-        f"    {code_term}.size < 2 ^ 64 := by native_decide",
-        "",
-        "theorem immutableRuntime_size (immWords : String → UInt256) :",
-        f"    ({layout_term}.runtime {code_term} immWords).size = {code_term}.size := by",
-        "  exact Layout.runtime_size_of_bounds immutableLayout_inBounds",
-        "",
-    ]
-    for pc in sorted(used_pcs):
-        ins = instructions[pc]
-        pc_term = f"(⟨{pc}⟩ : UInt256)"
-        is_site = pc + 1 in sites
-        if is_site:
-            off = pc + 1
-            width, key = sites[off]
-            site_list = list(sites.items())
-            index = next(i for i, (site_off, _) in enumerate(site_list) if site_off == off)
-            def writes(entries: list[tuple[int, tuple[int, str]]]) -> str:
-                return "[" + ", ".join(
-                    f"({site_off}, immWords {json.dumps(site_key)})"
-                    for site_off, (_, site_key) in entries
-                ) + "]"
-            before = writes(site_list[:index])
-            after = writes(site_list[index + 1:])
-            output += [
-                f"theorem immutableDecode_{pc} (immWords : String → UInt256) :",
-                f"    decode ({layout_term}.runtime {code_term} immWords) {pc_term} =",
-                f"      some (.Push .PUSH{width}, some (immWords {json.dumps(key)}, {width})) := by",
-                f"  exact Layout.decodeSite (pc := {pc_term}) (words := immWords)",
-                f"    {off} {json.dumps(key)} {before} {after}",
-                "    (by native_decide) (immutableRuntime_size immWords)",
-                "    (by native_decide) (by native_decide)",
-                "    (by simp [Layout.writes, immutableLayout_sites, WindowDisjointFromWrites,",
-                "      UInt256.toNat, UInt256.size]; try native_decide)",
-                "    (by native_decide) (by rfl)",
-                "    (by",
-                "      rw [writeCascade_size]",
-                "      · simp [writeCascadeSize]; try native_decide",
-                "      · simp [WriteGapsOk]; try native_decide)",
-                "    (by simp [WindowDisjointFromWrites]; try native_decide)",
-                "",
-            ]
-    return output
-
-
-def render_immutable_helpers_n(code: bytes, code_term: str, layout_term: str,
-                               units: list[Unit],
-                               sites: dict[int, tuple[int, str]]) -> list[str]:
-    """Emit decode proofs for mixed PUSH20/PUSH32 layouts."""
-    used_pcs = {pc for unit in units if isinstance(unit, GeneratedUnit)
-                for pc in unit.pcs if pc + 1 in sites}
-    entries = list(sites.items())
-
-    def site_list(items: list[tuple[int, tuple[int, str]]]) -> str:
-        return "[" + ", ".join(
-            f"({off}, {width}, {json.dumps(key)})"
-            for off, (width, key) in items
-        ) + "]"
-
-    output = [
-        "theorem immutableLayout_sites :",
-        f"    {layout_term}.sites = {site_list(entries)} := by native_decide",
-        "",
-        "theorem immutableLayout_inBounds :",
-        f"    {layout_term}.inBoundsN {code_term} = true := by native_decide",
-        "",
-        "theorem immutableTemplate_size64 :",
-        f"    {code_term}.size < 2 ^ 64 := by native_decide",
-        "",
-        "theorem immutableRuntime_size (immWords : String → UInt256) :",
-        f"    ({layout_term}.runtimeN {code_term} immWords).size = {code_term}.size := by",
-        "  exact Layout.runtimeN_size_of_bounds immutableLayout_inBounds",
-        "",
-    ]
-    for pc in sorted(used_pcs):
-        off = pc + 1
-        width, key = sites[off]
-        index = next(i for i, (site_off, _) in enumerate(entries) if site_off == off)
-        before, after = entries[:index], entries[index + 1:]
-        pc_term = f"(⟨{pc}⟩ : UInt256)"
-        output += [
-            f"theorem immutableDecode_{pc} (immWords : String → UInt256) :",
-            f"    decode ({layout_term}.runtimeN {code_term} immWords) {pc_term} =",
-            f"      some (.Push .PUSH{width}, some (Layout.siteWord {width} (immWords {json.dumps(key)}), {width})) := by",
-            f"  exact Layout.decodeSite{width if width == 20 else '32N'}",
-            f"    (pc := {pc_term}) (words := immWords) {off} {json.dumps(key)}",
-            f"    {site_list(before)} {site_list(after)}",
-            "    (by native_decide) immutableLayout_inBounds immutableTemplate_size64",
-            "    (by native_decide) (by native_decide)",
-            "    (by simpa [immutableLayout_sites]) (by native_decide)",
-            "",
-        ]
-    return output
 
 
 def render_module(prefix: str, imports: list[str], units: list[Unit],
@@ -1844,51 +1448,22 @@ def render_module(prefix: str, imports: list[str], units: list[Unit],
                   namespace: str | None = None,
                   disassembly: Disassembly | None = None) -> str:
     """Wrap generated units as an independently elaboratable Lean module."""
+    del creation_code, code_term, immutable_sites, code, layout_term, runtime_suffix
     prefix = lean_ident(prefix)
     namespace = namespace or f"{prefix}Blocks"
-    output = ["import Reasoning.Reach"]
-    if creation_code or runtime_suffix:
-        output.append("import Reasoning.Initcode")
-    if immutable_sites is not None:
-        output.append("import Reasoning.Immutables")
+    output = ["import Reasoning.Reach", "import Reasoning.Memory", "import Reasoning.JumpDest"]
     # a bytecode file that is also in `imports` is imported only once
     output.extend(f"import {module}" for module in imports
                   if disassembly is None or module != disassembly.lean_import)
     if disassembly is not None:
         output += [f"import {disassembly.lean_import}"]
-    output += ["", "variable {fork : Ethereum.Fork}", "", "open Stele ABI Ethereum Ethereum.EVM",
-               "open Reasoning.Theory Reasoning.Reach", "",
-               f"namespace {namespace}", ""]
-    if max_rec_depth is not None:
-        output += [f"set_option maxRecDepth {max_rec_depth}", ""]
-    elif runtime_suffix or (disassembly is not None and immutable_sites is None):
-        # block proofs look their section up in the tree
-        output += ["set_option maxRecDepth 10000", ""]
-    if immutable_sites is not None:
-        if code_term is None or code is None or not layout_term:
-            raise ValueError("immutable mode requires template code and an imported Lean layout term")
-        output += ["open Reasoning.Immutables", "set_option maxRecDepth 10000", ""]
-        helpers = render_immutable_helpers(code, code_term, layout_term, units,
-                                           immutable_sites)
-        if disassembly is not None:
-            # The bytecode file already states the layout facts in this namespace.  Only the decode
-            # lemmas of immutable pushes are kept, for blocks proved without the disassembly.
-            cut = next((i for i, line in enumerate(helpers)
-                        if line.startswith("theorem immutableDecode_")), len(helpers))
-            helpers = (helpers[cut:] if any("immutableDecode_" in unit_text(unit)
-                                            for unit in units) else [])
-        output += helpers
-    if creation_code:
-        if code_term is None:
-            raise ValueError("code term is required in creation mode")
-        if any("exact d tail" in unit_text(unit) for unit in units):
-            # the decoding tactic, for summaries proved without the disassembly
-            output.append(
-                f"private abbrev d := Reasoning.Theory.decode_append_left_of_decode {code_term}")
-        output += [
-            f"private abbrev j := Reasoning.Theory.D_J_contains_append_left {code_term}",
-            "",
-        ]
+    output += ["", f"namespace {namespace}", "",
+               "open EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach",
+               "open EthLib.Execution.Evm.Logic (Holds)",
+               "open EthLib.Execution.State (TransactionState)", "",
+               "variable {fork : Fork}", ""]
+    # block proofs look their section up in the tree
+    output += [f"set_option maxRecDepth {max_rec_depth or 10000}", ""]
     for unit in units:
         output += [unit_text(unit), ""]
     output += [f"end {namespace}", ""]
@@ -1902,15 +1477,15 @@ def generate(code: bytes, prefix: str, code_term: str, imports: list[str],
              immutable_sites: dict[int, tuple[int, str]] | None = None,
              layout_term: str | None = None,
              runtime_suffix: bool = False,
-             namespace: str | None = None) -> str:
+             namespace: str | None = None,
+             disassembly: Disassembly | None = None,
+             min_fork: str = DEFAULT_MIN_FORK) -> str:
     """Generate a single Lean module. Use ``write_outputs`` for file sharding."""
     units = generate_unit_records(code, prefix, code_term, fail_on_unsupported,
                                   keep_metadata, max_summary_instructions,
                                   creation_code, immutable_sites, layout_term,
-                                  runtime_suffix)
-    return render_module(prefix, imports, units, creation_code, code_term,
-                         immutable_sites, code, layout_term, runtime_suffix,
-                         namespace=namespace)
+                                  runtime_suffix, disassembly=disassembly, min_fork=min_fork)
+    return render_module(prefix, imports, units, namespace=namespace, disassembly=disassembly)
 
 
 def top_level_item_start(line: str) -> bool:
@@ -1918,6 +1493,7 @@ def top_level_item_start(line: str) -> bool:
         line.startswith("/--")
         or line.startswith("/- Unsupported")
         or line.startswith("def ")
+        or line.startswith("abbrev ")
         or line.startswith("noncomputable def ")
         or line.startswith("theorem ")
         or line.startswith("end ")
@@ -2061,18 +1637,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-summary-instructions", type=int,
                         default=MAX_SUMMARY_INSTRUCTIONS,
                         help="split long supported runs after this many instructions (default: 64)")
+    parser.add_argument("--min-fork", default=DEFAULT_MIN_FORK,
+                        help="the summaries hold at every fork from this one on "
+                             f"(an EthLib `Fork` constructor; default: {DEFAULT_MIN_FORK})")
     parser.add_argument("--creation-code", action="store_true",
                         help="quantify an arbitrary constructor-argument tail and summarize "
-                             "--code-term ++ tail, lifting decodes and jumps from --code-term")
+                             "--code-term ++ tail (needs --disassembly)")
     parser.add_argument("--layout-term",
-                        help="imported Lean Layout term for immutable-aware runtime summaries")
+                        help="imported Lean Layout term for immutable-aware runtime summaries "
+                             "(needs --disassembly)")
     parser.add_argument("--disassembly",
                         help="Lean module of the code's bytecode file (scripts/gen_bytecode.py), "
                              "e.g. <M>.Bytecode: the summaries' rule chains take their decode "
-                             "facts and literal jump destinations from its disassembly, "
-                             "without native_decide; its namespace is read from the file")
+                             "facts and literal jump destinations from its disassembly; its "
+                             "namespace is read from the file")
     parser.add_argument("--runtime-suffix", action="store_true",
-                        help="summarize template ++ arbitrary appended runtime data")
+                        help="summarize template ++ arbitrary appended runtime data "
+                             "(needs --disassembly)")
     args = parser.parse_args(argv)
     if (args.bytecode is None) == (args.hex_bytecode is None):
         parser.error("provide exactly one of BYTECODE or --hex")
@@ -2081,6 +1662,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.runtime_suffix and args.layout_term is not None:
         parser.error("--runtime-suffix and --layout-term are separate modes")
     try:
+        fork_index(args.min_fork)
         code = (parse_bytecode_text(args.hex_bytecode) if args.hex_bytecode is not None
                 else read_bytecode(args.bytecode, args.code_term))
         imports = [args.bytecode_import, *args.imports]
@@ -2095,7 +1677,8 @@ def main(argv: list[str] | None = None) -> int:
                                       args.fail_on_unsupported, args.keep_metadata,
                                       args.max_summary_instructions,
                                       args.creation_code, immutable_sites,
-                                      layout_term, args.runtime_suffix, disassembly=disassembly)
+                                      layout_term, args.runtime_suffix, disassembly=disassembly,
+                                      min_fork=args.min_fork)
         paths = write_outputs(args.output, args.name, imports, units,
                               args.shard_size, args.creation_code, args.code_term,
                               args.index_output, immutable_sites, code,
