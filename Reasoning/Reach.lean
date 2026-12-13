@@ -888,6 +888,33 @@ def RDrev (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
 def RDstatic (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
   RDend fork msg e0 fun r => r.error = some .writeInStaticContext
 
+/-! A trace segment that contains a path's first state change is stated as a static split:
+`(msg.isStatic = false ∧ P) ∨ (msg.isStatic = true ∧ RDstatic fork …)`, where `P` is the segment's
+ordinary conclusion.  The projections below select the live side. -/
+
+theorem staticSplit_live {msg : Message fork} {P Q : Prop} (hs : msg.isStatic = false)
+    (h : (msg.isStatic = false ∧ P) ∨ (msg.isStatic = true ∧ Q)) : P :=
+  h.elim (·.2) (fun ⟨ht, _⟩ => by rw [ht] at hs; cases hs)
+
+theorem staticSplit_static {msg : Message fork} {P Q : Prop} (hs : msg.isStatic = true)
+    (h : (msg.isStatic = false ∧ P) ∨ (msg.isStatic = true ∧ Q)) : Q :=
+  h.elim (fun ⟨hf, _⟩ => by rw [hf] at hs; cases hs) (·.2)
+
+/-- Continue the live side of a static split. -/
+theorem staticSplit_bind {msg : Message fork} {P P' Q : Prop}
+    (h : (msg.isStatic = false ∧ P) ∨ (msg.isStatic = true ∧ Q))
+    (f : msg.isStatic = false → P → P') :
+    (msg.isStatic = false ∧ P') ∨ (msg.isStatic = true ∧ Q) :=
+  h.imp (fun ⟨hp, x⟩ => ⟨hp, f hp x⟩) id
+
+/-- A segment that may change nothing (a loop running zero iterations) concludes
+    `P ∨ (msg.isStatic = true ∧ Q)`; a later unconditional change completes the split. -/
+theorem staticOr_bind {msg : Message fork} {P P' Q : Prop}
+    (h : P ∨ (msg.isStatic = true ∧ Q))
+    (f : P → (msg.isStatic = false ∧ P') ∨ (msg.isStatic = true ∧ Q)) :
+    (msg.isStatic = false ∧ P') ∨ (msg.isStatic = true ∧ Q) :=
+  h.elim f Or.inr
+
 /-- Halting on `INVALID` (`0xFE`). -/
 def RDinvalid (fork : Fork) (msg : Message fork) (e0 : Evm fork Nat) : Prop :=
   RDend fork msg e0 fun r => r.error = some (.invalidOpcode 0xFE)

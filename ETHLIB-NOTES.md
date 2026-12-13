@@ -257,3 +257,21 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
 - **OwnStorage/SlotMap lemmas** now in `Reasoning/SteleEffects.lean` belong in `Stele/Storage.lean`.
 - **Addresses.** ABI decoding builds `ByteOrder.toBE 20 n`; Reasoning uses `toAddressMasked w`;
   they agree below `2^160` (`toList_toAddressMasked`).
+- **Code reads go through `byteAtOrZero`.** JumpDest/Initcode/BytecodePatching/Immutables state
+  preservation through the bytes `opAt`/`pushData`/`validJumpDestinations` read, and `Holds` on
+  code; the padded-read (`extract'`, `readWithPadding`, `2^64`) side conditions are gone.
+- **Goal-closing decode macros dropped** (`append_decode`, `immutable_decode[_n]`): `opAt` is
+  fork-dependent, so `native_decide` cannot close it for a generic fork. A replacement belongs with
+  whatever succeeds `evm_run` (the benchmarks used them heavily). *(to discuss)*
+- **`Layout.runtime` merged with `runtimeN`**: writes each site's own width; agrees with the old
+  32-byte writes on every `inBounds` layout, differs on mixed widths. *(to discuss)*
+- **Code patching uses `memoryWrite`, not MSTORE's `writeWord`** (which rounds memory up); bridges
+  to `writeCascade` hold for word sites inside the template and need `template.size < 2^256`.
+  Missing: the lemma linking a constructor's grown memory to `Layout.runtime`.
+- **Jump-table preservation is a whole-table equation** under one scan check
+  (`patchScanDisjoint`, `Layout.scanDisjoint`), replacing per-target scans; cost scales with the
+  template's `opcodePositions`. `@[valid_jumps]` lemmas (from EVM/Disassembly, not yet ported)
+  will state `isValidJumpDest (validJumpDestinations code) t = …`; until then `jump_dest` falls
+  back to kernel `decide`, practical only for short code.
+- **Constructor checked-add word lemmas are unconditional** (`BitVec.ofNat` wraps); call sites
+  lose the `hno`/`h0`/`hlt` arguments.

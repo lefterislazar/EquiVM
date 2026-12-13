@@ -926,6 +926,15 @@ def solcStringAbiMem3 (len payloadWord : U256) : ByteArray :=
 
 end Reasoning.Theory
 
+/-- Discharge `mem.size % 32 = 0` for a memory built by MSTOREs. -/
+syntax "mem_mod" : tactic
+macro_rules
+  | `(tactic| mem_mod) => `(tactic| first | omega | (with_reducible apply Reasoning.Theory.size_writeWord_mod); mem_mod | (with_reducible apply Reasoning.Theory.size_twoWordHashMem_mod); mem_mod | with_reducible exact Reasoning.Theory.solcFreePtrMem_mod | (simp only [Reasoning.Theory.solcMappingHashMem_mod, Reasoning.Theory.solcNestedMappingHashMem_mod, Reasoning.Theory.solcReturnMem_mod]; done))
+
+/-- Discharge the `Holds` fact of a two-word hash: the scratch memory holds the key then the slot. -/
+macro "solc_holds" : tactic =>
+  `(tactic| (apply Reasoning.Theory.Holds.of_zero; first | (with_reducible_and_instances apply Reasoning.Theory.holds_writeWord_key_slot); mem_mod | (with_reducible_and_instances apply Reasoning.Theory.holds_writeWord_slot_key); mem_mod | (with_reducible_and_instances apply Reasoning.Theory.holds_twoWordHashMem); mem_mod | with_reducible_and_instances exact Reasoning.Theory.solcMappingHashMem_holds0_64 _ _ | with_reducible_and_instances exact Reasoning.Theory.solcNestedMappingHashMem_holds0_64 _ _ _))
+
 namespace Reasoning.Reach
 open ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory
 open EthLib.Execution.Evm.Logic (Holds holds_memoryWrite size_bufferRead)
@@ -1615,6 +1624,1462 @@ theorem RD.solcConstGetter {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
   have rdDup := rdNext.dup2 hdNext (by rd_ov)
   have rdRet := rdDup.jump hdJump hret
   exact ⟨_, rdRet⟩
+
+
+
+/-! ## Solc mapping getter and store routines -/
+
+/-- The word in storage slot `slot` of the executing account. -/
+abbrev solcSlotWord (σ : TransactionState) (msg : Message fork) (slot : U256) : U256 :=
+  σ.getStorage msg.currentTarget (U256.toBeBytes slot)
+
+@[reducible] def solcSingleMappingLoadToRoutineMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot afterLoadPc routinePc : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p18 := p16 + 2
+  let p20 := p18 + 2
+  let p21 := p20 + 1
+  let p23 := p21 + 2
+  let p24 := p23 + 1
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p29 := p26 + 3
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p36 := p31 + 5
+  let p39 := p36 + 3
+  let p40 := p39 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 3)
+  ∧ opAt fork code p10 = some .and
+  ∧ opAt fork code p11 = some (.push 1)
+  ∧ pushData code p11 1 = 0
+  ∧ opAt fork code p13 = some (.swap 0)
+  ∧ opAt fork code p14 = some (.dup 1)
+  ∧ opAt fork code p15 = some .mstore
+  ∧ opAt fork code p16 = some (.push 1)
+  ∧ pushData code p16 1 = baseSlot
+  ∧ opAt fork code p18 = some (.push 1)
+  ∧ pushData code p18 1 = 32
+  ∧ opAt fork code p20 = some .mstore
+  ∧ opAt fork code p21 = some (.push 1)
+  ∧ pushData code p21 1 = 64
+  ∧ opAt fork code p23 = some (.swap 0)
+  ∧ opAt fork code p24 = some .keccak256
+  ∧ opAt fork code p25 = some .sload
+  ∧ opAt fork code p26 = some (.push 2)
+  ∧ pushData code p26 2 = afterLoadPc
+  ∧ opAt fork code p29 = some (.swap 0)
+  ∧ opAt fork code p30 = some (.dup 2)
+  ∧ opAt fork code p31 = some (.push 4)
+  ∧ pushData code p31 4 = 0xffffffff
+  ∧ opAt fork code p36 = some (.push 2)
+  ∧ pushData code p36 2 = routinePc
+  ∧ opAt fork code p39 = some .and
+  ∧ opAt fork code p40 = some .jump
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcSingleMappingLoadToRoutineMem {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot afterLoadPc routinePc value aux key ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (value :: aux :: key :: ret :: R) mem rdata σ C)
+    (hwf : solcSingleMappingLoadToRoutineMemWf fork code pc baseSlot afterLoadPc routinePc)
+    (hmem : mem.size = 96)
+    (hcanonKey : key.toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routinePc.toNat = true)
+    (hroutineMask : bitwiseAnd routinePc (0xffffffff : U256) = routinePc)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routinePc.toNat (value :: solcSlotWord σ ee (solcMappingSlot baseSlot key) ::
+        afterLoadPc :: value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot mem) rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, ha5, hd7, hd8, hd9, hd10, hd11, ha11, hd13, hd14, hd15, hd16, ha16, hd18, ha18, hd20, hd21, ha21, hd23, hd24, hd25, hd26, ha26, hd29, hd30, hd31, ha31, hd36, ha36, hd39, hd40⟩
+  have hmask : bitwiseAnd key solcAddrMask = key :=
+    solcAddrMask_clean hcanonKey
+  have hmaskLiteral :
+      bitwiseAnd key (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) =
+        key := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact hmask
+  have rdMasked := h
+      |>.jumpdest hd0
+      |>.push1 1 hd1 ha1 (by rd_ov)
+      |>.push1 1 hd3 ha3 (by rd_ov)
+      |>.push1 160 hd5 ha5 (by rd_ov)
+      |>.shl hd7
+      |>.sub hd8
+      |>.dup4 hd9 (by rd_ov)
+      |>.and hd10
+  rw [hmaskLiteral] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd11 ha11 (by rd_ov)
+      |>.swap1 hd13
+      |>.dup2 hd14 (by rd_ov)
+  have rdAfterKey := rdMstore0Prefix.mstoreW hd15
+  have rdMstoreSlotPrefix := rdAfterKey
+      |>.push1 baseSlot hd16 ha16 (by rd_ov)
+      |>.push1 32 hd18 ha18 (by rd_ov)
+  have rdHashMem := rdMstoreSlotPrefix.mstoreW hd20
+  have rdKeccakPrefix := rdHashMem
+      |>.push1 64 hd21 ha21 (by rd_ov)
+      |>.swap1 hd23
+  have rdSlot := rdKeccakPrefix.keccakHolds hd24 (by solc_holds) (by simp) rfl
+  obtain ⟨_, _, rdLoaded⟩ := rdSlot.sload hd25 (by rd_ov)
+  have rdJump := rdLoaded
+      |>.push2 afterLoadPc hd26 ha26 (by rd_ov)
+      |>.swap1 hd29
+      |>.dup3 hd30 (by rd_ov)
+      |>.push4 0xffffffff hd31 ha31 (by rd_ov)
+      |>.push2 routinePc hd36 ha36 (by rd_ov)
+      |>.and hd39
+  rw [hroutineMask] at rdJump
+  exact ⟨_, rdJump.jump hd40 hroutine⟩
+
+@[reducible] def solcSingleMappingStoreDebitMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p24 := p22 + 2
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 0)
+  ∧ opAt fork code p10 = some (.dup 5)
+  ∧ opAt fork code p11 = some .and
+  ∧ opAt fork code p12 = some (.push 1)
+  ∧ pushData code p12 1 = 0
+  ∧ opAt fork code p14 = some (.swap 0)
+  ∧ opAt fork code p15 = some (.dup 1)
+  ∧ opAt fork code p16 = some .mstore
+  ∧ opAt fork code p17 = some (.push 1)
+  ∧ pushData code p17 1 = baseSlot
+  ∧ opAt fork code p19 = some (.push 1)
+  ∧ pushData code p19 1 = 32
+  ∧ opAt fork code p21 = some .mstore
+  ∧ opAt fork code p22 = some (.push 1)
+  ∧ pushData code p22 1 = 64
+  ∧ opAt fork code p24 = some (.dup 0)
+  ∧ opAt fork code p25 = some (.dup 2)
+  ∧ opAt fork code p26 = some .keccak256
+  ∧ opAt fork code p27 = some (.swap 3)
+  ∧ opAt fork code p28 = some (.swap 0)
+  ∧ opAt fork code p29 = some (.swap 3)
+  ∧ opAt fork code p30 = some .sstore
+
+@[reducible] def solcSingleMappingStoreDebitOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p24 := p22 + 2
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  p30 + 1
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcSingleMappingStoreDebitMemSplit {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {baseSlot newValue value aux key ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (newValue :: value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot mem) rdata σ C)
+    (hwf : solcSingleMappingStoreDebitMemWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hcanonKey : key.toNat < 2 ^ 160)
+    (hov : R.length + 16 ≤ 1024) :
+    (ee.isStatic = false ∧
+    ∃ C', RD fork code ee g s0 (solcSingleMappingStoreDebitOutPc pc) ((0 : U256) :: solcAddrMask :: (64 : U256) :: value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot (twoWordHashMem key baseSlot mem)) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot baseSlot key)) newValue) C') ∨
+      (ee.isStatic = true ∧ RDstatic fork ee s0) := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, ha5, hd7, hd8, hd9, hd10, hd11, hd12, ha12, hd14, hd15, hd16, hd17, ha17, hd19, ha19, hd21, hd22, ha22, hd24, hd25, hd26, hd27, hd28, hd29, hd30⟩
+  have hmask : bitwiseAnd key solcAddrMask = key :=
+    solcAddrMask_clean hcanonKey
+  have hmaskLiteral :
+      bitwiseAnd key (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) =
+        key := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact hmask
+  have hbaseSize : (twoWordHashMem key baseSlot mem).size = 96 :=
+    (by rw [size_twoWordHashMem (by rw [hmem]) (by rw [hmem]; omega), hmem])
+  have rdMasked := h
+      |>.jumpdest hd0
+      |>.push1 1 hd1 ha1 (by rd_ov)
+      |>.push1 1 hd3 ha3 (by rd_ov)
+      |>.push1 160 hd5 ha5 (by rd_ov)
+      |>.shl hd7
+      |>.sub hd8
+      |>.dup1 hd9 (by rd_ov)
+      |>.dup6 hd10 (by rd_ov)
+      |>.and hd11
+  rw [hmaskLiteral] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd12 ha12 (by rd_ov)
+      |>.swap1 hd14
+      |>.dup2 hd15 (by rd_ov)
+  have rdAfterKey := rdMstore0Prefix.mstoreW hd16
+  have rdMstoreSlotPrefix := rdAfterKey
+      |>.push1 baseSlot hd17 ha17 (by rd_ov)
+      |>.push1 32 hd19 ha19 (by rd_ov)
+  have rdHashMem := rdMstoreSlotPrefix.mstoreW hd21
+  have rdKeccakPrefix := rdHashMem
+      |>.push1 64 hd22 ha22 (by rd_ov)
+      |>.dup1 hd24 (by rd_ov)
+      |>.dup3 hd25 (by rd_ov)
+  have rdSlot := rdKeccakPrefix.keccakHolds hd26 (by solc_holds) (by simp) rfl
+  have rdBeforeStore := rdSlot
+      |>.swap4 hd27
+      |>.swap1 hd28
+      |>.swap4 hd29
+  by_cases hperm : ee.isStatic = false
+  swap
+  · exact Or.inr ⟨by simpa using hperm,
+      rdBeforeStore.sstoreStatic hd30 (by simpa using hperm)⟩
+  refine Or.inl ⟨hperm, ?_⟩
+  obtain ⟨_, _, rdOut⟩ := rdBeforeStore.sstore hd30 hperm
+  exact ⟨_, rdOut⟩
+
+theorem RD.solcSingleMappingStoreDebitMem {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {baseSlot newValue value aux key ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (newValue :: value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot mem) rdata σ C)
+    (hwf : solcSingleMappingStoreDebitMemWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hperm : ee.isStatic = false)
+    (hcanonKey : key.toNat < 2 ^ 160)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcSingleMappingStoreDebitOutPc pc) ((0 : U256) :: solcAddrMask :: (64 : U256) :: value :: aux :: key :: ret :: R) (twoWordHashMem key baseSlot (twoWordHashMem key baseSlot mem)) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot baseSlot key)) newValue) C' :=
+  staticSplit_live hperm (RD.solcSingleMappingStoreDebitMemSplit h hwf hmem hcanonKey hov)
+
+@[reducible] def solcSingleMappingStoreCreditMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p26 := p24 + 2
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 0)
+  ∧ opAt fork code p10 = some (.dup 4)
+  ∧ opAt fork code p11 = some .and
+  ∧ opAt fork code p12 = some (.push 1)
+  ∧ pushData code p12 1 = 0
+  ∧ opAt fork code p14 = some (.dup 1)
+  ∧ opAt fork code p15 = some (.dup 1)
+  ∧ opAt fork code p16 = some .mstore
+  ∧ opAt fork code p17 = some (.push 1)
+  ∧ pushData code p17 1 = baseSlot
+  ∧ opAt fork code p19 = some (.push 1)
+  ∧ pushData code p19 1 = 32
+  ∧ opAt fork code p21 = some (.swap 0)
+  ∧ opAt fork code p22 = some (.dup 1)
+  ∧ opAt fork code p23 = some .mstore
+  ∧ opAt fork code p24 = some (.push 1)
+  ∧ pushData code p24 1 = 64
+  ∧ opAt fork code p26 = some (.swap 1)
+  ∧ opAt fork code p27 = some (.dup 2)
+  ∧ opAt fork code p28 = some (.swap 0)
+  ∧ opAt fork code p29 = some .keccak256
+  ∧ opAt fork code p30 = some (.swap 4)
+  ∧ opAt fork code p31 = some (.swap 0)
+  ∧ opAt fork code p32 = some (.swap 4)
+  ∧ opAt fork code p33 = some .sstore
+
+@[reducible] def solcSingleMappingStoreCreditOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p26 := p24 + 2
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  p33 + 1
+
+set_option maxHeartbeats 1000000 in
+@[reducible] def solcNestedMappingStoreInnerHashWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p26 := p24 + 2
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 0)
+  ∧ opAt fork code p10 = some (.dup 4)
+  ∧ opAt fork code p11 = some .and
+  ∧ opAt fork code p12 = some (.push 1)
+  ∧ pushData code p12 1 = 0
+  ∧ opAt fork code p14 = some (.dup 1)
+  ∧ opAt fork code p15 = some (.dup 1)
+  ∧ opAt fork code p16 = some .mstore
+  ∧ opAt fork code p17 = some (.push 1)
+  ∧ pushData code p17 1 = baseSlot
+  ∧ opAt fork code p19 = some (.push 1)
+  ∧ pushData code p19 1 = 32
+  ∧ opAt fork code p21 = some (.swap 0)
+  ∧ opAt fork code p22 = some (.dup 1)
+  ∧ opAt fork code p23 = some .mstore
+  ∧ opAt fork code p24 = some (.push 1)
+  ∧ pushData code p24 1 = 64
+  ∧ opAt fork code p26 = some (.dup 0)
+  ∧ opAt fork code p27 = some (.dup 3)
+  ∧ opAt fork code p28 = some .keccak256
+
+@[reducible] def solcNestedMappingStoreInnerHashOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p14 := p12 + 2
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p19 := p17 + 2
+  let p21 := p19 + 2
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p26 := p24 + 2
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  p28 + 1
+
+theorem RD.solcNestedMappingStoreInnerHash {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {baseSlot value spender owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (value :: spender :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingStoreInnerHashWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hcanonOwner : owner.toNat < 2 ^ 160)
+    (hov : R.length + 13 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingStoreInnerHashOutPc pc) (solcMappingSlot baseSlot owner :: (64 : U256) :: (32 : U256) :: (0 : U256) :: owner ::
+        solcAddrMask :: value :: spender :: owner :: ret :: R) (twoWordHashMem owner baseSlot mem) rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, ha5, hd7, hd8, hd9, hd10, hd11, hd12, ha12, hd14, hd15, hd16, hd17, ha17, hd19, ha19, hd21, hd22, hd23, hd24, ha24, hd26, hd27, hd28⟩
+  have hmask :
+      bitwiseAnd (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) owner =
+        owner := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact solcAddrMask_clean_left hcanonOwner
+  have rdMasked := h
+      |>.jumpdest hd0
+      |>.push1 1 hd1 ha1 (by rd_ov)
+      |>.push1 1 hd3 ha3 (by rd_ov)
+      |>.push1 160 hd5 ha5 (by rd_ov)
+      |>.shl hd7
+      |>.sub hd8
+      |>.dup1 hd9 (by rd_ov)
+      |>.dup5 hd10 (by rd_ov)
+      |>.and hd11
+  rw [u256_land_comm owner (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))),
+    hmask] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd12 ha12 (by rd_ov)
+      |>.dup2 hd14 (by rd_ov)
+      |>.dup2 hd15 (by rd_ov)
+  have rdInnerKey := rdMstore0Prefix.mstoreW hd16
+  have rdInnerMemPrefix := rdInnerKey
+      |>.push1 baseSlot hd17 ha17 (by rd_ov)
+      |>.push1 32 hd19 ha19 (by rd_ov)
+      |>.swap1 hd21
+      |>.dup2 hd22 (by rd_ov)
+  have rdInnerMem := rdInnerMemPrefix.mstoreW hd23
+  have rdInnerHashPrefix := rdInnerMem
+      |>.push1 64 hd24 ha24 (by rd_ov)
+      |>.dup1 hd26 (by rd_ov)
+      |>.dup4 hd27 (by rd_ov)
+  exact ⟨_, rdInnerHashPrefix.keccakHolds hd28 (by solc_holds) (by simp) rfl⟩
+
+@[reducible] def solcNestedMappingStoreOuterSstoreWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) : Prop :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  opAt fork code pc = some (.swap 4)
+  ∧ opAt fork code p1 = some (.dup 7)
+  ∧ opAt fork code p2 = some .and
+  ∧ opAt fork code p3 = some (.dup 0)
+  ∧ opAt fork code p4 = some (.dup 4)
+  ∧ opAt fork code p5 = some .mstore
+  ∧ opAt fork code p6 = some (.swap 4)
+  ∧ opAt fork code p7 = some (.dup 2)
+  ∧ opAt fork code p8 = some .mstore
+  ∧ opAt fork code p9 = some (.swap 1)
+  ∧ opAt fork code p10 = some (.dup 2)
+  ∧ opAt fork code p11 = some (.swap 0)
+  ∧ opAt fork code p12 = some .keccak256
+  ∧ opAt fork code p13 = some (.dup 5)
+  ∧ opAt fork code p14 = some (.swap 0)
+  ∧ opAt fork code p15 = some .sstore
+
+@[reducible] def solcNestedMappingStoreOuterSstoreOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  p15 + 1
+
+theorem RD.solcNestedMappingStoreOuterSstoreSplit {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {innerSlot value spender owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (innerSlot :: (64 : U256) :: (32 : U256) :: (0 : U256) :: owner :: solcAddrMask ::
+        value :: spender :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingStoreOuterSstoreWf fork code pc)
+    (hmem : mem.size = 96)
+    (hcanonSpender : spender.toNat < 2 ^ 160)
+    (hov : R.length + 13 ≤ 1024) :
+    (ee.isStatic = false ∧
+    ∃ C', RD fork code ee g s0 (solcNestedMappingStoreOuterSstoreOutPc pc) ((32 : U256) :: (64 : U256) :: owner :: spender :: value :: spender :: owner :: ret :: R) (twoWordHashMem spender innerSlot mem) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot innerSlot spender)) value) C') ∨
+      (ee.isStatic = true ∧ RDstatic fork ee s0) := by
+  rcases hwf with ⟨hd0, hd1, hd2, hd3, hd4, hd5, hd6, hd7, hd8, hd9, hd10, hd11, hd12, hd13, hd14, hd15⟩
+  have hmask : bitwiseAnd spender solcAddrMask = spender :=
+    solcAddrMask_clean hcanonSpender
+  have rdMasked := h
+      |>.swap5 hd0
+      |>.dup8 hd1 (by rd_ov)
+      |>.and hd2
+  rw [hmask] at rdMasked
+  have rdOuterKeyPrefix := rdMasked
+      |>.dup1 hd3 (by rd_ov)
+      |>.dup5 hd4 (by rd_ov)
+  have rdOuterKey := rdOuterKeyPrefix.mstoreW hd5
+  have rdOuterMemPrefix := rdOuterKey
+      |>.swap5 hd6
+      |>.dup3 hd7 (by rd_ov)
+  have rdOuterMem := rdOuterMemPrefix.mstoreW hd8
+  have rdHashPrefix := rdOuterMem
+      |>.swap2 hd9
+      |>.dup3 hd10 (by rd_ov)
+      |>.swap1 hd11
+  have rdSlot := rdHashPrefix.keccakHolds hd12 (by solc_holds) (by simp) rfl
+  have rdBeforeStore := rdSlot
+      |>.dup6 hd13 (by rd_ov)
+      |>.swap1 hd14
+  by_cases hperm : ee.isStatic = false
+  swap
+  · exact Or.inr ⟨by simpa using hperm,
+      rdBeforeStore.sstoreStatic hd15 (by simpa using hperm)⟩
+  refine Or.inl ⟨hperm, ?_⟩
+  obtain ⟨_, _, rdOut⟩ := rdBeforeStore.sstore hd15 hperm
+  exact ⟨_, rdOut⟩
+
+theorem RD.solcNestedMappingStoreOuterSstore {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {innerSlot value spender owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (innerSlot :: (64 : U256) :: (32 : U256) :: (0 : U256) :: owner :: solcAddrMask ::
+        value :: spender :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingStoreOuterSstoreWf fork code pc)
+    (hmem : mem.size = 96)
+    (hperm : ee.isStatic = false)
+    (hcanonSpender : spender.toNat < 2 ^ 160)
+    (hov : R.length + 13 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingStoreOuterSstoreOutPc pc) ((32 : U256) :: (64 : U256) :: owner :: spender :: value :: spender :: owner :: ret :: R) (twoWordHashMem spender innerSlot mem) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot innerSlot spender)) value) C' :=
+  staticSplit_live hperm (RD.solcNestedMappingStoreOuterSstoreSplit h hwf hmem hcanonSpender hov)
+
+def solcNestedMappingCallerHashMem
+    (baseSlot owner : U256) (ee : Message fork) (mem : ByteArray) : ByteArray :=
+  twoWordHashMem (solcSourceWord ee) (solcMappingSlot baseSlot owner)
+    (twoWordHashMem owner baseSlot mem)
+
+@[reducible] def solcNestedMappingCallerStoreMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p18 := p16 + 2
+  let p20 := p18 + 2
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p25 := p23 + 2
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  let p34 := p33 + 1
+  let p35 := p34 + 1
+  let p36 := p35 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 5)
+  ∧ opAt fork code p10 = some .and
+  ∧ opAt fork code p11 = some (.push 1)
+  ∧ pushData code p11 1 = 0
+  ∧ opAt fork code p13 = some (.swap 0)
+  ∧ opAt fork code p14 = some (.dup 1)
+  ∧ opAt fork code p15 = some .mstore
+  ∧ opAt fork code p16 = some (.push 1)
+  ∧ pushData code p16 1 = baseSlot
+  ∧ opAt fork code p18 = some (.push 1)
+  ∧ pushData code p18 1 = 32
+  ∧ opAt fork code p20 = some (.swap 0)
+  ∧ opAt fork code p21 = some (.dup 1)
+  ∧ opAt fork code p22 = some .mstore
+  ∧ opAt fork code p23 = some (.push 1)
+  ∧ pushData code p23 1 = 64
+  ∧ opAt fork code p25 = some (.dup 0)
+  ∧ opAt fork code p26 = some (.dup 3)
+  ∧ opAt fork code p27 = some .keccak256
+  ∧ opAt fork code p28 = some .caller
+  ∧ opAt fork code p29 = some (.dup 4)
+  ∧ opAt fork code p30 = some .mstore
+  ∧ opAt fork code p31 = some (.swap 0)
+  ∧ opAt fork code p32 = some (.swap 1)
+  ∧ opAt fork code p33 = some .mstore
+  ∧ opAt fork code p34 = some (.swap 0)
+  ∧ opAt fork code p35 = some .keccak256
+  ∧ opAt fork code p36 = some .sstore
+
+@[reducible] def solcNestedMappingCallerStoreMemOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p18 := p16 + 2
+  let p20 := p18 + 2
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p25 := p23 + 2
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  let p34 := p33 + 1
+  let p35 := p34 + 1
+  let p36 := p35 + 1
+  p36 + 1
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcNestedMappingCallerStoreMemSplit
+    {code : ByteArray} {g : Nat} {s0 : Evm fork Nat} {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot newValue discard value aux owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (newValue :: discard :: value :: aux :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingCallerStoreMemWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hcanonOwner : owner.toNat < 2 ^ 160)
+    (hov : R.length + 16 ≤ 1024) :
+    (ee.isStatic = false ∧
+    ∃ C', RD fork code ee g s0 (solcNestedMappingCallerStoreMemOutPc pc) (discard :: value :: aux :: owner :: ret :: R) (solcNestedMappingCallerHashMem baseSlot owner ee mem) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot (solcMappingSlot baseSlot owner) (solcSourceWord ee))) newValue) C') ∨
+      (ee.isStatic = true ∧ RDstatic fork ee s0) := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, ha5, hd7, hd8, hd9, hd10, hd11, ha11, hd13, hd14, hd15, hd16, ha16, hd18, ha18, hd20, hd21, hd22, hd23, ha23, hd25, hd26, hd27, hd28, hd29, hd30, hd31, hd32, hd33, hd34, hd35, hd36⟩
+  have hmask : bitwiseAnd owner solcAddrMask = owner :=
+    solcAddrMask_clean hcanonOwner
+  have hmaskLiteral :
+      bitwiseAnd owner (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) =
+        owner := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact hmask
+  have hinnerSize : (twoWordHashMem owner baseSlot mem).size = 96 :=
+    (by rw [size_twoWordHashMem (by rw [hmem]) (by rw [hmem]; omega), hmem])
+  have rdMasked := h
+      |>.jumpdest hd0
+      |>.push1 1 hd1 ha1 (by rd_ov)
+      |>.push1 1 hd3 ha3 (by rd_ov)
+      |>.push1 160 hd5 ha5 (by rd_ov)
+      |>.shl hd7
+      |>.sub hd8
+      |>.dup6 hd9 (by rd_ov)
+      |>.and hd10
+  rw [hmaskLiteral] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd11 ha11 (by rd_ov)
+      |>.swap1 hd13
+      |>.dup2 hd14 (by rd_ov)
+  have rdInnerKey := rdMstore0Prefix.mstoreW hd15
+  have rdInnerMemPrefix := rdInnerKey
+      |>.push1 baseSlot hd16 ha16 (by rd_ov)
+      |>.push1 32 hd18 ha18 (by rd_ov)
+      |>.swap1 hd20
+      |>.dup2 hd21 (by rd_ov)
+  have rdInnerMem := rdInnerMemPrefix.mstoreW hd22
+  have rdInnerHashPrefix := rdInnerMem
+      |>.push1 64 hd23 ha23 (by rd_ov)
+      |>.dup1 hd25 (by rd_ov)
+      |>.dup4 hd26 (by rd_ov)
+  have rdInnerHash := rdInnerHashPrefix.keccakHolds hd27 (by solc_holds) (by simp) rfl
+  have rdCaller := rdInnerHash
+      |>.caller hd28 (by rd_ov)
+      |>.dup5 hd29 (by rd_ov)
+  have rdOuterKey := rdCaller.mstoreW hd30
+  have rdOuterMemPrefix := rdOuterKey
+      |>.swap1 hd31
+      |>.swap2 hd32
+  have rdOuterMem := rdOuterMemPrefix.mstoreW hd33
+  have rdOuterHashPrefix := rdOuterMem
+      |>.swap1 hd34
+  have rdOuterHash := rdOuterHashPrefix.keccakHolds hd35 (by solc_holds) (by simp) rfl
+  by_cases hperm : ee.isStatic = false
+  swap
+  · exact Or.inr ⟨by simpa using hperm,
+      rdOuterHash.sstoreStatic hd36 (by simpa using hperm)⟩
+  refine Or.inl ⟨hperm, ?_⟩
+  obtain ⟨_, _, rdOut⟩ := rdOuterHash.sstore hd36 hperm
+  exact ⟨_, rdOut⟩
+
+theorem RD.solcNestedMappingCallerStoreMem
+    {code : ByteArray} {g : Nat} {s0 : Evm fork Nat} {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot newValue discard value aux owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (newValue :: discard :: value :: aux :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingCallerStoreMemWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hperm : ee.isStatic = false)
+    (hcanonOwner : owner.toNat < 2 ^ 160)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingCallerStoreMemOutPc pc) (discard :: value :: aux :: owner :: ret :: R) (solcNestedMappingCallerHashMem baseSlot owner ee mem) rdata (sstoreState σ ee.currentTarget (U256.toBeBytes (solcMappingSlot (solcMappingSlot baseSlot owner) (solcSourceWord ee))) newValue) C' :=
+  staticSplit_live hperm (RD.solcNestedMappingCallerStoreMemSplit h hwf hmem hcanonOwner hov)
+
+@[reducible] def solcNestedMappingCallerLoadWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p18 := p16 + 2
+  let p20 := p18 + 2
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p25 := p23 + 2
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  let p34 := p33 + 1
+  let p35 := p34 + 1
+  let p36 := p35 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = 1
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 1
+  ∧ opAt fork code p5 = some (.push 1)
+  ∧ pushData code p5 1 = 160
+  ∧ opAt fork code p7 = some .shl
+  ∧ opAt fork code p8 = some .sub
+  ∧ opAt fork code p9 = some (.dup 3)
+  ∧ opAt fork code p10 = some .and
+  ∧ opAt fork code p11 = some (.push 1)
+  ∧ pushData code p11 1 = 0
+  ∧ opAt fork code p13 = some (.swap 0)
+  ∧ opAt fork code p14 = some (.dup 1)
+  ∧ opAt fork code p15 = some .mstore
+  ∧ opAt fork code p16 = some (.push 1)
+  ∧ pushData code p16 1 = baseSlot
+  ∧ opAt fork code p18 = some (.push 1)
+  ∧ pushData code p18 1 = 32
+  ∧ opAt fork code p20 = some (.swap 0)
+  ∧ opAt fork code p21 = some (.dup 1)
+  ∧ opAt fork code p22 = some .mstore
+  ∧ opAt fork code p23 = some (.push 1)
+  ∧ pushData code p23 1 = 64
+  ∧ opAt fork code p25 = some (.dup 0)
+  ∧ opAt fork code p26 = some (.dup 3)
+  ∧ opAt fork code p27 = some .keccak256
+  ∧ opAt fork code p28 = some .caller
+  ∧ opAt fork code p29 = some (.dup 4)
+  ∧ opAt fork code p30 = some .mstore
+  ∧ opAt fork code p31 = some (.swap 0)
+  ∧ opAt fork code p32 = some (.swap 1)
+  ∧ opAt fork code p33 = some .mstore
+  ∧ opAt fork code p34 = some (.dup 1)
+  ∧ opAt fork code p35 = some .keccak256
+  ∧ opAt fork code p36 = some .sload
+
+@[reducible] def solcNestedMappingCallerLoadOutPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p7 := p5 + 2
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p18 := p16 + 2
+  let p20 := p18 + 2
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p25 := p23 + 2
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  let p34 := p33 + 1
+  let p35 := p34 + 1
+  let p36 := p35 + 1
+  p36 + 1
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcNestedMappingCallerLoad {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot value aux owner ret : U256} {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (value :: aux :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingCallerLoadWf fork code pc baseSlot)
+    (hmem : mem.size = 96)
+    (hcanonOwner : owner.toNat < 2 ^ 160)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingCallerLoadOutPc pc) (solcSlotWord σ ee (solcMappingSlot (solcMappingSlot baseSlot owner) (solcSourceWord ee)) ::
+        (0 : U256) :: value :: aux :: owner :: ret :: R) (solcNestedMappingCallerHashMem baseSlot owner ee mem) rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, ha5, hd7, hd8, hd9, hd10, hd11, ha11, hd13, hd14, hd15, hd16, ha16, hd18, ha18, hd20, hd21, hd22, hd23, ha23, hd25, hd26, hd27, hd28, hd29, hd30, hd31, hd32, hd33, hd34, hd35, hd36⟩
+  have hmask : bitwiseAnd owner solcAddrMask = owner :=
+    solcAddrMask_clean hcanonOwner
+  have hmaskLiteral :
+      bitwiseAnd owner (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) =
+        owner := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact hmask
+  have hinnerSize : (twoWordHashMem owner baseSlot mem).size = 96 :=
+    (by rw [size_twoWordHashMem (by rw [hmem]) (by rw [hmem]; omega), hmem])
+  have rdMasked := h
+      |>.jumpdest hd0
+      |>.push1 1 hd1 ha1 (by rd_ov)
+      |>.push1 1 hd3 ha3 (by rd_ov)
+      |>.push1 160 hd5 ha5 (by rd_ov)
+      |>.shl hd7
+      |>.sub hd8
+      |>.dup4 hd9 (by rd_ov)
+      |>.and hd10
+  rw [hmaskLiteral] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd11 ha11 (by rd_ov)
+      |>.swap1 hd13
+      |>.dup2 hd14 (by rd_ov)
+  have rdInnerKey := rdMstore0Prefix.mstoreW hd15
+  have rdInnerMemPrefix := rdInnerKey
+      |>.push1 baseSlot hd16 ha16 (by rd_ov)
+      |>.push1 32 hd18 ha18 (by rd_ov)
+      |>.swap1 hd20
+      |>.dup2 hd21 (by rd_ov)
+  have rdInnerMem := rdInnerMemPrefix.mstoreW hd22
+  have rdInnerHashPrefix := rdInnerMem
+      |>.push1 64 hd23 ha23 (by rd_ov)
+      |>.dup1 hd25 (by rd_ov)
+      |>.dup4 hd26 (by rd_ov)
+  have rdInnerHash := rdInnerHashPrefix.keccakHolds hd27 (by solc_holds) (by simp) rfl
+  have rdCaller := rdInnerHash
+      |>.caller hd28 (by rd_ov)
+      |>.dup5 hd29 (by rd_ov)
+  have rdOuterKey := rdCaller.mstoreW hd30
+  have rdOuterMemPrefix := rdOuterKey
+      |>.swap1 hd31
+      |>.swap2 hd32
+  have rdOuterMem := rdOuterMemPrefix.mstoreW hd33
+  have rdOuterHashPrefix := rdOuterMem
+      |>.dup2 hd34 (by rd_ov)
+  have rdOuterHash := rdOuterHashPrefix.keccakHolds hd35 (by solc_holds) (by simp) rfl
+  obtain ⟨_, _, rdLoaded⟩ := rdOuterHash.sload hd36 (by rd_ov)
+  exact ⟨_, rdLoaded⟩
+
+@[reducible] def solcUintMaxEqBranchWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (targetPc : U256) : Prop :=
+  let p2 := pc + 2
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p7 := p4 + 3
+  opAt fork code pc = some (.push 1)
+  ∧ pushData code pc 1 = 0
+  ∧ opAt fork code p2 = some .not
+  ∧ opAt fork code p3 = some .eq
+  ∧ opAt fork code p4 = some (.push 2)
+  ∧ pushData code p4 2 = targetPc
+  ∧ opAt fork code p7 = some .jumpi
+
+theorem RD.solcUintMaxEqBranchTrue {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {targetPc word discard : U256}
+    {R : List U256} {mem : ByteArray} {rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (word :: discard :: R) mem rdata acc C)
+    (hwf : solcUintMaxEqBranchWf fork code pc targetPc)
+    (hmax : word.toNat = 2 ^ 256 - 1)
+    (htarget : isValidJumpDest (validJumpDestinations code) targetPc.toNat = true)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 targetPc.toNat (discard :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, ha0, hd2, hd3, hd4, ha4, hd7⟩
+  have hlnot0 : (bitwiseNot (0 : U256)).toNat = 2 ^ 256 - 1 := by
+    decide
+  have hword : word = bitwiseNot (0 : U256) := by
+    apply BitVec.eq_of_toNat_eq
+    rw [hmax, hlnot0]
+  have heq : equal (bitwiseNot (0 : U256)) word = (1 : U256) := by
+    rw [hword]
+    exact uInt256_eq_self _
+  have rdEq := h
+      |>.push1 0 hd0 ha0 (by rd_ov)
+      |>.not hd2
+      |>.eq hd3
+  rw [heq] at rdEq
+  have rdTarget := rdEq
+      |>.push2 targetPc hd4 ha4 (by rd_ov)
+      |>.jumpiT hd7 (by decide) htarget
+  exact ⟨_, rdTarget⟩
+
+@[reducible] def solcUintMaxEqBranchFallthroughPc (pc : Nat) : Nat :=
+  let p2 := pc + 2
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p7 := p4 + 3
+  p7 + 1
+
+theorem RD.solcUintMaxEqBranchFalse {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {targetPc word discard : U256}
+    {R : List U256} {mem : ByteArray} {rdata : ByteArray}
+    {acc : TransactionState}
+    (h : RD fork code ee g s0 pc (word :: discard :: R) mem rdata acc C)
+    (hwf : solcUintMaxEqBranchWf fork code pc targetPc)
+    (hnotMax : word.toNat ≠ 2 ^ 256 - 1)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcUintMaxEqBranchFallthroughPc pc) (discard :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, ha0, hd2, hd3, hd4, ha4, hd7⟩
+  have hlnot0 : (bitwiseNot (0 : U256)).toNat = 2 ^ 256 - 1 := by
+    decide
+  have hneq : bitwiseNot (0 : U256) ≠ word := by
+    intro hword
+    apply hnotMax
+    rw [← hword, hlnot0]
+  have heq : equal (bitwiseNot (0 : U256)) word = (0 : U256) :=
+    by unfold equal; rw [if_neg hneq]
+  have rdEq := h
+      |>.push1 0 hd0 ha0 (by rd_ov)
+      |>.not hd2
+      |>.eq hd3
+  rw [heq] at rdEq
+  have rdTarget := rdEq
+      |>.push2 targetPc hd4 ha4 (by rd_ov)
+  have rdFallthrough := rdTarget.jumpiNT hd7 (by decide)
+  exact ⟨_, rdFallthrough⟩
+
+@[reducible] def solcNestedMappingCallerReloadToRoutineMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot contPc routinePc : U256) : Prop :=
+  let p2 := pc + 2
+  let p4 := p2 + 2
+  let p6 := p4 + 2
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p12 := p10 + 2
+  let p13 := p12 + 1
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p17 := p15 + 2
+  let p19 := p17 + 2
+  let p20 := p19 + 1
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p24 := p22 + 2
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  let p29 := p28 + 1
+  let p30 := p29 + 1
+  let p31 := p30 + 1
+  let p32 := p31 + 1
+  let p33 := p32 + 1
+  let p34 := p33 + 1
+  let p35 := p34 + 1
+  let p36 := p35 + 1
+  let p39 := p36 + 3
+  let p40 := p39 + 1
+  let p41 := p40 + 1
+  let p46 := p41 + 5
+  let p49 := p46 + 3
+  let p50 := p49 + 1
+  opAt fork code pc = some (.push 1)
+  ∧ pushData code pc 1 = 1
+  ∧ opAt fork code p2 = some (.push 1)
+  ∧ pushData code p2 1 = 1
+  ∧ opAt fork code p4 = some (.push 1)
+  ∧ pushData code p4 1 = 160
+  ∧ opAt fork code p6 = some .shl
+  ∧ opAt fork code p7 = some .sub
+  ∧ opAt fork code p8 = some (.dup 4)
+  ∧ opAt fork code p9 = some .and
+  ∧ opAt fork code p10 = some (.push 1)
+  ∧ pushData code p10 1 = 0
+  ∧ opAt fork code p12 = some (.swap 0)
+  ∧ opAt fork code p13 = some (.dup 1)
+  ∧ opAt fork code p14 = some .mstore
+  ∧ opAt fork code p15 = some (.push 1)
+  ∧ pushData code p15 1 = baseSlot
+  ∧ opAt fork code p17 = some (.push 1)
+  ∧ pushData code p17 1 = 32
+  ∧ opAt fork code p19 = some (.swap 0)
+  ∧ opAt fork code p20 = some (.dup 1)
+  ∧ opAt fork code p21 = some .mstore
+  ∧ opAt fork code p22 = some (.push 1)
+  ∧ pushData code p22 1 = 64
+  ∧ opAt fork code p24 = some (.dup 0)
+  ∧ opAt fork code p25 = some (.dup 3)
+  ∧ opAt fork code p26 = some .keccak256
+  ∧ opAt fork code p27 = some .caller
+  ∧ opAt fork code p28 = some (.dup 4)
+  ∧ opAt fork code p29 = some .mstore
+  ∧ opAt fork code p30 = some (.swap 0)
+  ∧ opAt fork code p31 = some (.swap 1)
+  ∧ opAt fork code p32 = some .mstore
+  ∧ opAt fork code p33 = some (.swap 0)
+  ∧ opAt fork code p34 = some .keccak256
+  ∧ opAt fork code p35 = some .sload
+  ∧ opAt fork code p36 = some (.push 2)
+  ∧ pushData code p36 2 = contPc
+  ∧ opAt fork code p39 = some (.swap 0)
+  ∧ opAt fork code p40 = some (.dup 3)
+  ∧ opAt fork code p41 = some (.push 4)
+  ∧ pushData code p41 4 = 0xffffffff
+  ∧ opAt fork code p46 = some (.push 2)
+  ∧ pushData code p46 2 = routinePc
+  ∧ opAt fork code p49 = some .and
+  ∧ opAt fork code p50 = some .jump
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcNestedMappingCallerReloadToRoutineMem
+    {code : ByteArray} {g : Nat} {s0 : Evm fork Nat} {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot contPc routinePc discard value aux owner ret : U256}
+    {R : List U256} {mem rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (discard :: value :: aux :: owner :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingCallerReloadToRoutineMemWf fork code pc baseSlot contPc routinePc)
+    (hmem : mem.size = 96)
+    (hcanonOwner : owner.toNat < 2 ^ 160)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routinePc.toNat = true)
+    (hroutineMask : bitwiseAnd routinePc (0xffffffff : U256) = routinePc)
+    (hov : R.length + 16 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 routinePc.toNat (value ::
+        solcSlotWord σ ee (solcMappingSlot (solcMappingSlot baseSlot owner) (solcSourceWord ee)) ::
+        contPc :: discard :: value :: aux :: owner :: ret :: R) (solcNestedMappingCallerHashMem baseSlot owner ee mem) rdata σ C' := by
+  rcases hwf with ⟨hd0, ha0, hd2, ha2, hd4, ha4, hd6, hd7, hd8, hd9, hd10, ha10, hd12, hd13, hd14, hd15, ha15, hd17, ha17, hd19, hd20, hd21, hd22, ha22, hd24, hd25, hd26, hd27, hd28, hd29, hd30, hd31, hd32, hd33, hd34, hd35, hd36, ha36, hd39, hd40, hd41, ha41, hd46, ha46, hd49, hd50⟩
+  have hmask : bitwiseAnd owner solcAddrMask = owner :=
+    solcAddrMask_clean hcanonOwner
+  have hmaskLiteral :
+      bitwiseAnd owner (((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256))) =
+        owner := by
+    rw [show ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) =
+      solcAddrMask from by decide]
+    exact hmask
+  have hinnerSize : (twoWordHashMem owner baseSlot mem).size = 96 :=
+    (by rw [size_twoWordHashMem (by rw [hmem]) (by rw [hmem]; omega), hmem])
+  have rdMasked := h
+      |>.push1 1 hd0 ha0 (by rd_ov)
+      |>.push1 1 hd2 ha2 (by rd_ov)
+      |>.push1 160 hd4 ha4 (by rd_ov)
+      |>.shl hd6
+      |>.sub hd7
+      |>.dup5 hd8 (by rd_ov)
+      |>.and hd9
+  rw [hmaskLiteral] at rdMasked
+  have rdMstore0Prefix := rdMasked
+      |>.push1 0 hd10 ha10 (by rd_ov)
+      |>.swap1 hd12
+      |>.dup2 hd13 (by rd_ov)
+  have rdInnerKey := rdMstore0Prefix.mstoreW hd14
+  have rdInnerMemPrefix := rdInnerKey
+      |>.push1 baseSlot hd15 ha15 (by rd_ov)
+      |>.push1 32 hd17 ha17 (by rd_ov)
+      |>.swap1 hd19
+      |>.dup2 hd20 (by rd_ov)
+  have rdInnerMem := rdInnerMemPrefix.mstoreW hd21
+  have rdInnerHashPrefix := rdInnerMem
+      |>.push1 64 hd22 ha22 (by rd_ov)
+      |>.dup1 hd24 (by rd_ov)
+      |>.dup4 hd25 (by rd_ov)
+  have rdInnerHash := rdInnerHashPrefix.keccakHolds hd26 (by solc_holds) (by simp) rfl
+  have rdCaller := rdInnerHash
+      |>.caller hd27 (by rd_ov)
+      |>.dup5 hd28 (by rd_ov)
+  have rdOuterKey := rdCaller.mstoreW hd29
+  have rdOuterMemPrefix := rdOuterKey
+      |>.swap1 hd30
+      |>.swap2 hd31
+  have rdOuterMem := rdOuterMemPrefix.mstoreW hd32
+  have rdOuterHashPrefix := rdOuterMem
+      |>.swap1 hd33
+  have rdOuterHash := rdOuterHashPrefix.keccakHolds hd34 (by solc_holds) (by simp) rfl
+  obtain ⟨_, _, rdLoaded⟩ := rdOuterHash.sload hd35 (by rd_ov)
+  have rdJump := rdLoaded
+      |>.push2 contPc hd36 ha36 (by rd_ov)
+      |>.swap1 hd39
+      |>.dup4 hd40 (by rd_ov)
+      |>.push4 0xffffffff hd41 ha41 (by rd_ov)
+      |>.push2 routinePc hd46 ha46 (by rd_ov)
+      |>.and hd49
+  rw [hroutineMask] at rdJump
+  exact ⟨_, rdJump.jump hd50 hroutine⟩
+
+@[reducible] def solcPreparedSingleMappingLoadToRoutineMemWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (afterLoadPc routinePc : U256) : Prop :=
+  let p1 := pc + 1
+  let p2 := p1 + 1
+  let p3 := p2 + 1
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p10 := p7 + 3
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p17 := p12 + 5
+  let p20 := p17 + 3
+  let p21 := p20 + 1
+  opAt fork code pc = some (.swap 0)
+  ∧ opAt fork code p1 = some (.dup 4)
+  ∧ opAt fork code p2 = some .and
+  ∧ opAt fork code p3 = some (.dup 1)
+  ∧ opAt fork code p4 = some .mstore
+  ∧ opAt fork code p5 = some .keccak256
+  ∧ opAt fork code p6 = some .sload
+  ∧ opAt fork code p7 = some (.push 2)
+  ∧ pushData code p7 2 = afterLoadPc
+  ∧ opAt fork code p10 = some (.swap 0)
+  ∧ opAt fork code p11 = some (.dup 2)
+  ∧ opAt fork code p12 = some (.push 4)
+  ∧ pushData code p12 4 = 0xffffffff
+  ∧ opAt fork code p17 = some (.push 2)
+  ∧ pushData code p17 2 = routinePc
+  ∧ opAt fork code p20 = some .and
+  ∧ opAt fork code p21 = some .jump
+
+set_option maxHeartbeats 1000000 in
+@[reducible] def solcSingleMappingGetterWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p6 := p5 + 1
+  let p8 := p6 + 2
+  let p9 := p8 + 1
+  let p10 := p9 + 1
+  let p11 := p10 + 1
+  let p13 := p11 + 2
+  let p14 := p13 + 1
+  let p15 := p14 + 1
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = baseSlot
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 32
+  ∧ opAt fork code p5 = some .mstore
+  ∧ opAt fork code p6 = some (.push 1)
+  ∧ pushData code p6 1 = 0
+  ∧ opAt fork code p8 = some (.swap 0)
+  ∧ opAt fork code p9 = some (.dup 1)
+  ∧ opAt fork code p10 = some .mstore
+  ∧ opAt fork code p11 = some (.push 1)
+  ∧ pushData code p11 1 = 64
+  ∧ opAt fork code p13 = some (.swap 0)
+  ∧ opAt fork code p14 = some .keccak256
+  ∧ opAt fork code p15 = some .sload
+  ∧ opAt fork code p16 = some (.dup 1)
+  ∧ opAt fork code p17 = some .jump
+
+@[reducible] def solcNestedMappingGetterWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (baseSlot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p10 := p8 + 2
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p15 := p13 + 2
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p18 := p17 + 1
+  let p19 := p18 + 1
+  let p20 := p19 + 1
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p25 := p24 + 1
+  let p26 := p25 + 1
+  let p27 := p26 + 1
+  let p28 := p27 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = baseSlot
+  ∧ opAt fork code p3 = some (.push 1)
+  ∧ pushData code p3 1 = 32
+  ∧ opAt fork code p5 = some (.swap 0)
+  ∧ opAt fork code p6 = some (.dup 1)
+  ∧ opAt fork code p7 = some .mstore
+  ∧ opAt fork code p8 = some (.push 1)
+  ∧ pushData code p8 1 = 0
+  ∧ opAt fork code p10 = some (.swap 2)
+  ∧ opAt fork code p11 = some (.dup 3)
+  ∧ opAt fork code p12 = some .mstore
+  ∧ opAt fork code p13 = some (.push 1)
+  ∧ pushData code p13 1 = 64
+  ∧ opAt fork code p15 = some (.dup 0)
+  ∧ opAt fork code p16 = some (.dup 4)
+  ∧ opAt fork code p17 = some .keccak256
+  ∧ opAt fork code p18 = some (.swap 0)
+  ∧ opAt fork code p19 = some (.swap 1)
+  ∧ opAt fork code p20 = some .mstore
+  ∧ opAt fork code p21 = some (.swap 0)
+  ∧ opAt fork code p22 = some (.dup 2)
+  ∧ opAt fork code p23 = some .mstore
+  ∧ opAt fork code p24 = some (.swap 0)
+  ∧ opAt fork code p25 = some .keccak256
+  ∧ opAt fork code p26 = some .sload
+  ∧ opAt fork code p27 = some (.dup 1)
+  ∧ opAt fork code p28 = some .jump
+
+@[reducible] def solcNestedMappingGetterSloadPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p10 := p8 + 2
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p15 := p13 + 2
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  let p18 := p17 + 1
+  let p19 := p18 + 1
+  let p20 := p19 + 1
+  let p21 := p20 + 1
+  let p22 := p21 + 1
+  let p23 := p22 + 1
+  let p24 := p23 + 1
+  let p25 := p24 + 1
+  p25 + 1
+
+@[reducible] def solcNestedMappingGetterAfterInnerHashPc (pc : Nat) : Nat :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p5 := p3 + 2
+  let p6 := p5 + 1
+  let p7 := p6 + 1
+  let p8 := p7 + 1
+  let p10 := p8 + 2
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p15 := p13 + 2
+  let p16 := p15 + 1
+  let p17 := p16 + 1
+  p17 + 1
+
+theorem RD.solcSingleMappingGetter {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {baseSlot key ret : U256} {R : List U256}
+    {rdata : ByteArray} {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (key :: ret :: R) solcFreePtrMem rdata σ C)
+    (hwf : solcSingleMappingGetterWf fork code pc baseSlot)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 4 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat (solcSlotWord σ ee (solcMappingSlot baseSlot key) :: ret :: R) (solcMappingHashMem baseSlot key) rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, hd6, ha6, hd8, hd9, hd10, hd11, ha11, hd13, hd14, hd15, hd16, hd17⟩
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 baseSlot hd1 ha1 (by rd_ov)
+  have rd5 := rd3.push1 32 hd3 ha3 (by rd_ov)
+  have rd6 := rd5.mstoreW hd5
+  have rd8 := rd6.push1 0 hd6 ha6 (by rd_ov)
+  have rd9 := rd8.swap1 hd8
+  have rd10 := rd9.dup2 hd9 (by rd_ov)
+  have rd11 := rd10.mstoreW hd10
+  have rd13 := rd11.push1 64 hd11 ha11 (by rd_ov)
+  have rd14 := rd13.swap1 hd13
+  have hslot := solcMappingKeccakSlot baseSlot key
+  have rd15 := rd14.keccakHolds hd14 (by solc_holds) (by simp) rfl
+  obtain ⟨_, _, rd16⟩ := rd15.sload hd15 (by rd_ov)
+  have rd17 := rd16.dup2 hd16 (by rd_ov)
+  exact ⟨_, rd17.jump hd17 hret⟩
+
+set_option maxHeartbeats 2000000 in
+theorem RD.solcNestedMappingInnerHash {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot owner spender ret : U256} {R : List U256} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (spender :: owner :: ret :: R) solcFreePtrMem rdata σ C)
+    (hwf : solcNestedMappingGetterWf fork code pc baseSlot)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingGetterAfterInnerHashPc pc) (solcMappingSlot baseSlot owner :: (64 : U256) :: (32 : U256) :: spender :: (0 : U256) :: ret :: R) (solcMappingHashMem baseSlot owner) rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd3, ha3, hd5, hd6, hd7, hd8, ha8, hd10, hd11, hd12, hd13, ha13, hd15, hd16, hd17, _hd18, _hd19, _hd20, _hd21, _hd22, _hd23, _hd24, _hd25, _hd26, _hd27, _hd28⟩
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 baseSlot hd1 ha1 (by rd_ov)
+  have rd5 := rd3.push1 32 hd3 ha3 (by rd_ov)
+  have rd6 := rd5.swap1 hd5
+  have rd7 := rd6.dup2 hd6 (by rd_ov)
+  have rd9 := rd7.mstoreW hd7
+  have rd10 := rd9.push1 0 hd8 ha8 (by rd_ov)
+  have rd11 := rd10.swap3 hd10
+  have rd12 := rd11.dup4 hd11 (by rd_ov)
+  have rd14 := rd12.mstoreW hd12
+  have rd15 := rd14.push1 64 hd13 ha13 (by rd_ov)
+  have rd16 := rd15.dup1 hd15 (by rd_ov)
+  have rd17 := rd16.dup5 hd16 (by rd_ov)
+  have hinner := solcMappingKeccakSlot baseSlot owner
+  have rd18 := rd17.keccakHolds hd17 (by solc_holds) (by simp) rfl
+  exact ⟨_, rd18⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.solcNestedMappingOuterHash {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat}
+    {pc : Nat} {baseSlot owner spender ret : U256} {R : List U256} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 (solcNestedMappingGetterAfterInnerHashPc pc) (solcMappingSlot baseSlot owner :: (64 : U256) :: (32 : U256) :: spender :: (0 : U256) :: ret :: R) (solcMappingHashMem baseSlot owner) rdata σ C)
+    (hwf : solcNestedMappingGetterWf fork code pc baseSlot)
+    (hov : R.length + 7 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (solcNestedMappingGetterSloadPc pc) (solcMappingSlot (solcMappingSlot baseSlot owner) spender :: ret :: R) (solcNestedMappingHashMem baseSlot owner spender) rdata σ C' := by
+  rcases hwf with ⟨_hd0, _hd1, _hd1a, _hd3, _hd3a, _hd5, _hd6, _hd7, _hd8, _hd8a, _hd10, _hd11, _hd12, _hd13, _hd13a, _hd15, _hd16, _hd17, hd18, hd19, hd20, hd21, hd22, hd23, hd24, hd25, _hd26, _hd27, _hd28⟩
+  have rd19 := h.swap1 hd18
+  have rd20 := rd19.swap2 hd19
+  have rd21 := rd20.mstoreW hd20
+  have rd22 := rd21.swap1 hd21
+  have rd23 := rd22.dup3 hd22 (by rd_ov)
+  have rd24 := rd23.mstoreW hd23
+  have rd25 := rd24.swap1 hd24
+  have hslot := solcNestedMappingKeccakSlot baseSlot owner spender
+  have rd26 := rd25.keccakHolds hd25 (by solc_holds) (by simp) rfl
+  exact ⟨_, rd26⟩
+
+theorem RD.solcNestedMappingLoadAndJump {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {baseSlot slot ret : U256} {R : List U256}
+    {mem : ByteArray} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 (solcNestedMappingGetterSloadPc pc) (slot :: ret :: R) mem rdata σ C)
+    (hwf : solcNestedMappingGetterWf fork code pc baseSlot)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat (solcSlotWord σ ee slot :: ret :: R) mem rdata σ C' := by
+  rcases hwf with ⟨_hd0, _hd1, _hd1a, _hd3, _hd3a, _hd5, _hd6, _hd7, _hd8, _hd8a, _hd10, _hd11, _hd12, _hd13, _hd13a, _hd15, _hd16, _hd17, _hd18, _hd19, _hd20, _hd21, _hd22, _hd23, _hd24, _hd25, hd26, hd27, hd28⟩
+  obtain ⟨_, _, rd27⟩ := h.sload hd26 (by rd_ov)
+  have rd28 := rd27.dup2 hd27 (by rd_ov)
+  exact ⟨_, rd28.jump hd28 hret⟩
 
 
 

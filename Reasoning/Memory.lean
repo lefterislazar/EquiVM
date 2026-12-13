@@ -277,6 +277,28 @@ theorem twoWordHashMem_read64 {key slot : U256} {mem : ByteArray} (hmod : mem.si
   unfold writeWord at this
   exact congrArg (· ++ wordBytes slot) this
 
+/-- The scratch memory holds the key then the slot from 0. -/
+theorem holds_twoWordHashMem {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
+    Holds (twoWordHashMem key slot mem) 0 (wordBytes key ++ wordBytes slot) :=
+  ((holds_writeWord hmod 0 key).writeWord (size_writeWord_mod hmod _ _) slot (by simp)).append
+    (by rw [size_wordBytes]; exact holds_writeWord (size_writeWord_mod hmod _ _) 32 slot)
+
+theorem Holds.of_zero {mem bytes : ByteArray} (h : Holds mem 0 bytes) :
+    Holds mem (0 : U256).toNat bytes := h
+
+/-- `holds_twoWordHashMem` with the two writes spelled out. -/
+theorem holds_writeWord_key_slot {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
+    Holds (writeWord (writeWord mem 0 key) 32 slot) 0 (wordBytes key ++ wordBytes slot) :=
+  holds_twoWordHashMem hmod
+
+/-- The same two words written slot-first: memory holds the key then the slot from 0. -/
+theorem holds_writeWord_slot_key {key slot : U256} {mem : ByteArray} (hmod : mem.size % 32 = 0) :
+    Holds (writeWord (writeWord mem 32 slot) 0 key) 0 (wordBytes key ++ wordBytes slot) :=
+  (holds_writeWord (size_writeWord_mod hmod _ _) 0 key).append
+    (by rw [size_wordBytes]
+        exact (holds_writeWord hmod 32 slot).writeWord (size_writeWord_mod hmod _ _) key
+          (by simp [size_wordBytes]))
+
 /-! ## The function selector -/
 
 /-- SHR by 224 of the first word of call data is the big-endian number of its first 4 bytes. -/
@@ -300,3 +322,45 @@ theorem selector_loadWord (data : ByteArray) :
   omega
 
 end Reasoning.Theory
+
+/-! ## Memory steppers
+
+MSTORE, MLOAD and KECCAK256 stated through the memory facts above: MSTORE makes `writeWord`, and
+an MLOAD or a hash of a range that memory holds grows nothing and gives the word or the hash. -/
+
+namespace Reasoning.Reach
+
+open Reasoning.Theory
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork} {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- MSTORE: memory becomes `writeWord mem a b`. -/
+theorem RD.mstoreW {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mstore) :
+    RD fork code msg g e0 (pc + 1) t (writeWord mem a b) rdata st
+      (C + (3 + growCost mem [(a, 32)])) :=
+  RD.mstoreWord h hdec
+
+/-- MLOAD of a word that memory holds: pushes the word, memory unchanged. -/
+theorem RD.mloadHolds {a v : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mload) (hv : Holds mem a.toNat (wordBytes v)) :
+    RD fork code msg g e0 (pc + 1) (v :: t) mem rdata st (C + 3) := by
+  have := RD.mloadWord h hdec hv.mload
+  rwa [hv.grow_word, hv.growCost_word] at this
+
+/-- KECCAK256 of a range that memory holds: pushes `v`, the hash of the bytes, memory unchanged. -/
+theorem RD.keccakHolds {a b v : U256} {bytes : ByteArray} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .keccak256) (hb : Holds mem a.toNat bytes)
+    (hsize : bytes.size = b.toNat) (hv : keccak bytes = v) :
+    RD fork code msg g e0 (pc + 1) (v :: t) mem rdata st (C + keccak256Cost b) := by
+  have hle : a.toNat + b.toNat ≤ mem.size := by have := hb.1; omega
+  have := RD.keccak256 h hdec
+  rw [grow_of_le hle, growCost_of_le hle, ← hsize, hb.2, hv] at this
+  simpa using this
+
+end Reasoning.Reach

@@ -1,4 +1,4 @@
-import Stele.Value
+import EthLib.Execution.Evm.Machine.Memory
 
 /-!
 # Immutable / library reference patching (legacy)
@@ -14,7 +14,11 @@ selector facts).  `patchRuntime` performs exactly that splice.
 
 `spliceBytes?` is width-agnostic on purpose: the same splice serves 20-byte `linkReferences`
 (external-library placeholders); only `patchRuntime`'s outer gate fixes the 32-byte immutable width.
+The splice is EthLib's `memoryWrite` (an in-place, size-preserving write of a byte range), guarded
+so that it never runs past the template.
 -/
+
+open EthLib.Execution.Evm
 
 namespace Stele
 
@@ -23,7 +27,7 @@ namespace Stele
     library links. -/
 def spliceBytes? (template : ByteArray) (offset : Nat) (value : ByteArray) : Option ByteArray :=
   if offset + value.size ≤ template.size then
-    some (template.extract 0 offset ++ value ++ template.extract (offset + value.size) template.size)
+    some (memoryWrite template offset value)
   else
     none
 
