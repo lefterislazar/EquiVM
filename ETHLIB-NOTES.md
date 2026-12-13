@@ -380,3 +380,16 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - **Still on the old API:** `scripts/generate_rd_blocks.py`, and
     `scripts/test_scaffold_tools.py`'s bytecode-file test, which compares against
     not-yet-regenerated files.
+- **Transient storage matches EthLib exactly.**
+  - `setOwnTransient a ((ownTransient a).store k v)` is, by `rfl`, EthLib's
+    `setTransientStorage a (toBeBytes k) v`. Both write without an account, so the
+    persistent-storage open points do not apply.
+  - The one gap: writing back the transient map of an account with no entry inserts `∅`. That
+    equals the original state only up to `EVM.StateEquiv`.
+  - `EVMStateEquiv` gives equal transient loads, not equal maps. EthLib does not rule out zero
+    entries in `transientStorage`. *(to discuss: an invariant that it has none)*
+- **TransientPackedStorage is deleted.** Its lemmas are PackedStorage's `SlotMap` lemmas applied to
+  `ownTransient evm`.
+- **The Vyper mapping hash is restated with `keccak`/`Holds`.** Scratch-memory facts need
+  `mem.size % 32 = 0` instead of `64 ≤ mem.size`. `wordAt0Mem`/`wordAt32Mem` become
+  `writeWord … 0`/`writeWord … 32`.
