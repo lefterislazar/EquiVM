@@ -185,5 +185,16 @@ forks EquiVM's contracts are compiled for.
   `unconstrained`.
 * Dropped at the user's request: the `evm_run` chain macro.  Steppers keep `hdec` / `hov` as
   named hypotheses, so a later macro can supply them by name.
-* `RD.call` targets Stele's `messageCall` at the pinned frame (both sides make the same
-  accesses and use `callRuns`), the outcome existential: status, output, state up to reads.
+* `RD.call` / `staticcall` / `delegatecall` / `callcode` (via `RD.callKind`) target Stele's
+  `messageCall` at a pinned frame: the callee's frame is existential, and unless the run is
+  `unconstrained` it is the `callMade` outcome of `messageCall` from a frame with the cursor's
+  message and state (up to reads), calldata read from the grown memory.  They are built on
+  EthLib's `callStep_child_of_routes` (EIP-7702 routes included), so they need **Berlin or later**
+  and **no value** (the old `RD.call` also sent no value).  Not yet rebuilt: calls with value
+  (`callValue*`, which EthLib covers with `callStep_value`), the depth-limit outcome
+  (`callDepthLimit`: `messageCall.callNotMade`), and the static-with-value halt.
+  **To discuss**: the old `RD.call` linked its result by an equation with `Θ`; the new one is a
+  relation (`messageCall`) because EthLib's runner of messages is a parameter of the loop, and
+  Stele chooses the child's gas through its oracle.
+* A failed child run aborts the caller's run with the same error, which EthLib proves aborting
+  (`aborts_of_process_eq_error`), so it lands in `unconstrained`.

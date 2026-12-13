@@ -11,6 +11,9 @@ import EthLib.Execution.Proofs.Evm.Instructions.AccountData
 import EthLib.Execution.Proofs.Evm.Instructions.Storage
 import EthLib.Execution.Proofs.Evm.Machine.Memory
 import EthLib.Execution.Proofs.Evm.Instructions.LogData
+import EthLib.Execution.Proofs.Evm.Logic.Route
+import EthLib.Execution.Proofs.Evm.Logic.Call
+import EthLib.Execution.Proofs.Evm.Call.MessageCall
 
 /-!
 # Reach — the `RD` reach-cursor over EthLib's frame loop
@@ -2651,5 +2654,353 @@ theorem RD.dispatchTo {selWord : U256} {rest : List U256} (bodyPC : Nat) :
       htake hjd hbody hov
 
 end Arms
+
+end Reasoning.Reach
+
+/-! ## Calls -/
+
+namespace Reasoning.Reach
+
+open EthLib.Base EthLib.Execution.Evm GasCosts
+open EthLib.Execution.Evm.Logic (Route Routes instruction_call messageInstruction_call
+  instruction_staticcall messageInstruction_staticcall instruction_delegatecall
+  messageInstruction_delegatecall instruction_callcode messageInstruction_callcode routeAddr routeCode routeState routeSub routeCost
+  callStep_of_routes callStep_child_of_routes resumeCall_eq)
+open EthLib.Execution.State (TransactionState)
+open Stele (unconstrained messageCall callAccesses callMessageOf callRuns calleeOf codeAt)
+
+variable {fork : Fork}
+
+/-- The runner of messages fails only with an error that aborts. -/
+theorem runChild_aborts (bound : Nat) (caller : Evm fork Nat) (m : Message fork)
+    (lt : m.gas < bound) (err : EvmError)
+    (h : EVM.runChild (Meter := Nat) fork bound caller m lt = .error err) : err.aborts = true := by
+  unfold EVM.runChild at h
+  split at h
+  · exact (aborts_of_process_eq_error m.gas m rfl).1 _ _ _ _ _ h
+  · exact (aborts_of_process_eq_error m.gas m rfl).2 _ _ _ _ _ h
+
+/-- A run within its bound fails only with an error that aborts. -/
+theorem aborts_of_run_eq_error {bound : Nat} {e : Evm fork Nat} {err : EvmError}
+    (hb : e.gas ≤ bound) (h : run fork bound e = .error err) : err.aborts = true := by
+  rw [run_eq (e := e) hb] at h
+  exact aborts_of_runFrame_eq_error (runChild_aborts bound) h
+
+/-- A step that sends a message whose run fails: the whole run fails with that error. -/
+theorem run_of_step_child_error {bound : Nat} {e caller : Evm fork Nat} {m : Message fork}
+    {resume : Evm fork Nat → Except EvmError (Evm fork Nat)} {err : EvmError}
+    (hb : e.gas ≤ bound) (hrun : e.running = true)
+    (hs : step fork e = .ok (.child caller m resume)) (lt : m.gas < bound)
+    (ran : EVM.runChild (Meter := Nat) fork bound caller m lt = .error err) :
+    run fork bound e = .error err := by
+  rw [run_eq (e := e) hb, runFrame_unfold]
+  simp only [hrun, dite_true]
+  split <;> rename_i heq <;> rw [hs] at heq <;> cases heq
+  split <;> rename_i hchild
+  · rw [ran] at hchild
+    cases hchild
+    rfl
+  · rw [ran] at hchild
+    cases hchild
+
+/-- A step that sends a message whose run ends with `child`, and resumes to `after`. -/
+theorem run_of_step_child {bound : Nat} {e caller after : Evm fork Nat} {m : Message fork}
+    {resume : Evm fork Nat → Except EvmError (Evm fork Nat)}
+    {child : { child : Evm fork Nat // GasMeter.gasHeld child.gas ≤ m.gas }}
+    (hb : e.gas ≤ bound) (hrun : e.running = true)
+    (hs : step fork e = .ok (.child caller m resume)) (lt : m.gas < bound)
+    (ran : EVM.runChild (Meter := Nat) fork bound caller m lt = .ok child)
+    (resumed : resume child.1 = .ok after) :
+    run fork bound e = run fork bound after ∧ after.gas ≤ e.gas := by
+  have hlow := (step_decreases fork hrun hs).2 child.1 after child.2 resumed
+  have hle : after.gas ≤ e.gas := gasHeld_le_of_measure_lt hlow
+  refine ⟨?_, hle⟩
+  rw [run_eq (e := e) hb, run_eq (e := after) (Nat.le_trans hle hb)]
+  exact runFrame_of_step_eq_child hrun hs lt ran resumed
+
+theorem getCode_dropReads (st : TransactionState) (h : Hash32) :
+    (dropReads st).getCode h = st.getCode h := rfl
+
+theorem routes_of_dropReads {a b : TransactionState} (h : dropReads a = dropReads b)
+    {c : ByteArray} {route : Route} (hr : Routes fork b c route) : Routes fork a c route :=
+  hr.congr fun addr => by
+    rw [← getCode_dropReads a, ← getAccount_dropReads a, h, getCode_dropReads,
+      getAccount_dropReads]
+
+/-- Stele's callee of a call along a route is the route's. -/
+theorem calleeOf_of_routes {e : Evm fork Nat} {addr : Address} {c : ByteArray} {route : Route}
+    (hc : e.state.getCode (e.state.getAccount addr).codeHash = .ok c)
+    (hr : Routes fork e.state c route) :
+    calleeOf e addr = ⟨routeAddr addr route, routeCode c route, route.isSome, 0⟩ := by
+  rcases route with _ | ⟨d, c'⟩
+  · by_cases hpec : Fork.pectra ≤ fork
+    · simp [calleeOf, codeAt, hc, hpec, hr hpec, routeAddr, routeCode]
+    · simp [calleeOf, codeAt, hc, hpec, routeAddr, routeCode]
+  · obtain ⟨h1, h2, h3⟩ := hr
+    simp [calleeOf, codeAt, hc, h1, h2, h3, routeAddr, routeCode]
+
+/-- Stele's accesses of a call along a route, from Berlin, are EthLib's. -/
+theorem callAccesses_of_routes (hfork : .berlin ≤ fork) {e : Evm fork Nat} {addr : Address}
+    {c : ByteArray} {route : Route}
+    (hc : e.state.getCode (e.state.getAccount addr).codeHash = .ok c)
+    (hr : Routes fork e.state c route) :
+    callAccesses e addr = { e with
+      state := (routeState (e.state.recordAccountRead addr) route).recordAccountRead
+        e.message.currentTarget
+      substate := routeSub { e.substate with
+        accessedAddresses := e.substate.accessedAddresses.insert addr } route } := by
+  have hc1 : (e.state.recordAccountRead addr).getCode
+      ((e.state.recordAccountRead addr).getAccount addr).codeHash = .ok c := hc
+  rcases route with _ | ⟨d, c'⟩
+  · have hnd : (if fork ≥ .pectra then delegatedAddress c else none) = none := by
+      split
+      · exact hr ‹_›
+      · rfl
+    simp only [callAccesses, accessAddress, recordAccountRead, codeAt, ge_iff_le, hfork, ite_true,
+      hc1, hnd, routeState, routeSub]
+  · obtain ⟨h1, h2, h3⟩ := hr
+    have hd : (if fork ≥ .pectra then delegatedAddress c else none) = some d := by
+      simp [h1, h2]
+    simp only [callAccesses, accessAddress, recordAccountRead, codeAt, ge_iff_le, hfork, ite_true,
+      hc1, hd, routeState, routeSub]
+
+/-- `processMessage` on equal messages, states and substates. -/
+theorem processMessage_congr {m m' : Message fork} {s s' : TransactionState} {sub sub' : Substate}
+    (hm : m = m') (hs : s = s') (hsub : sub = sub') :
+    Subtype.val <$> processMessage (Meter := Nat) fork m s sub =
+      Subtype.val <$> processMessage (Meter := Nat) fork m' s' sub' := by
+  subst hm hs hsub; rfl
+
+section Calls
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- The cursor after a step that sends `m` from `caller` and resumes with `resumeCall`: the
+    callee's frame is existential, and satisfies `R` unless the run is unconstrained. -/
+theorem RD.callCore {e caller : Evm fork Nat} {m : Message fork} {o osz : U256} {t : List U256}
+    {mem' : ByteArray} {R : Evm fork Nat → Prop}
+    (hrun0 : run fork msg.gas e0 = run fork msg.gas e) (hrunning : e.running = true)
+    (hgas : e.gas = g - C) (hC : C ≤ g) (hg : g ≤ msg.gas)
+    (hs : step fork e = .ok (.child caller m (resumeCall fork caller 0 o osz)))
+    (hcode : caller.code = code) (hjd : caller.validJumpDestinations = validJumpDestinations code)
+    (hmsg : caller.message = msg) (hpc : caller.pc = pc) (hstk : caller.stack.val = t)
+    (hmem : caller.memory = mem') (hrn : caller.running = true) (herr : caller.error = none)
+    (hout : caller.output = .empty) (hlen : t.length < STACK_LIMIT)
+    (hR : ∀ lt child, EVM.runChild (Meter := Nat) fork msg.gas caller m lt = .ok child →
+      R child.1) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite mem' o.toNat (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨ R child) := by
+  have hb : e.gas ≤ msg.gas := by omega
+  have lt : m.gas < msg.gas := Nat.lt_of_lt_of_le (step_decreases fork hrunning hs).1 hb
+  have hlen : caller.stack.val.length < STACK_LIMIT := by rw [hstk]; exact hlen
+  rcases hc : EVM.runChild (Meter := Nat) fork msg.gas caller m lt with err | child
+  · have hu : unconstrained (run fork msg.gas e0) := by
+      rw [hrun0]
+      exact Or.inr ⟨err, run_of_step_child_error hb hrunning hs lt hc,
+        runChild_aborts _ _ _ _ _ hc⟩
+    exact ⟨C, e0, Nat.le_refl C, Or.inl hu, Or.inl hu⟩
+  obtain ⟨after, hres, hc1, hc2, hc3, hc4, hc5, hc6, hc7, hc8, hc9, hc10, hc11, _, hc13⟩ :=
+    resumeCall_eq (fork := fork) (child := child.1) (o := o) (osz := osz) hlen
+  obtain ⟨hr, hle⟩ := run_of_step_child hb hrunning hs lt hc hres
+  refine ⟨g - after.gas, child.1, by omega, Or.inr ⟨after, hrun0.trans hr,
+    ⟨hc1.trans hcode, hc2.trans hjd, hc3.trans hmsg, by rw [hc4, hpc], by rw [hc5, hstk],
+      by rw [hc6, hmem], hc13, by rw [hc11, incorporateChild_eq], hc8.trans hrn, hc9.trans herr,
+      hc10.trans hout⟩, by omega, by omega, hg⟩, Or.inr (hR lt child hc)⟩
+
+/-- A call that sends no value of its own (CALL or CALLCODE with value 0, DELEGATECALL,
+    STATICCALL), from Berlin, to an address whose code `calleeCode` runs along `route`.
+
+    The callee's frame `child` is existential: the cursor goes on with its status and output,
+    and the state it ends with.  Unless the run is unconstrained, `child` is the outcome of
+    Stele's `messageCall` from a frame of the cursor. -/
+theorem RD.callKind {kind : CallKind} {op : Op} {ga a i isz o osz : U256} {t : List U256}
+    {calleeCode : ByteArray} {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc
+      (ga :: a :: ((if kind.sendsValue then [0] else []) ++ i :: isz :: o :: osz :: t))
+      mem rdata st C)
+    (hdec : opAt fork code pc = some op)
+    (hnone : instruction (Meter := Nat) fork op = none)
+    (hmsg : messageInstruction (Meter := Nat) fork op = some (callStep kind))
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route)
+    (hdepth : msg.depth + 1 ≤ STACK_DEPTH_LIMIT) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork kind e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) := by
+  rcases h with hu | ⟨e, hrun, hp, hgas, hC, hg⟩
+  · exact ⟨C, e0, Nat.le_refl C, Or.inl hu, Or.inl hu⟩
+  have hb : e.gas ≤ msg.gas := by omega
+  have hlt : e.pc < e.code.size := by rw [hp.hPc, hp.hCode]; exact lt_size_of_opAt hdec
+  have hdec' : Op.ofByte fork e.code[e.pc] = some op := by
+    have := ofByte_of_opAt hdec
+    simp only [hp.hPc, hp.hCode]
+    exact this
+  have hs : step fork e = callStep kind e := step_of_messageInstruction hlt hdec' hnone hmsg
+  have hcode' : e.state.getCode (e.state.getAccount (toAddressMasked a)).codeHash =
+      .ok calleeCode := by
+    rw [← getCode_dropReads e.state, ← getAccount_dropReads e.state, hp.hState, getCode_dropReads,
+      getAccount_dropReads]; exact hcode
+  have hroute' : Routes fork e.state calleeCode route := routes_of_dropReads hp.hState hroute
+  have hlen : t.length < STACK_LIMIT := by
+    have := e.stack.property
+    rw [hp.hStack] at this
+    cases kind <;> simp [CallKind.sendsValue, STACK_LIMIT] at this ⊢ <;> omega
+  have fin : unconstrained (run fork msg.gas e) → ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork kind e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) := fun hu' =>
+    have hu0 : unconstrained (run fork msg.gas e0) := by rw [hrun]; exact hu'
+    ⟨C, e0, Nat.le_refl C, Or.inl hu0, Or.inl hu0⟩
+  obtain ⟨stack, hstack, hcs⟩ := callStep_of_routes hfork hp.hStack hcode' hroute' rfl rfl rfl
+  have hs0 := hs
+  rw [hcs] at hs
+  split at hs
+  · exact fin (unconstrained_of_step hb hp.hRunning (Or.inl ⟨_, hs, Or.inl rfl⟩))
+  split at hs
+  · exact fin (unconstrained_of_step hb hp.hRunning (Or.inr ⟨_, hs, rfl, rfl⟩))
+  split at hs
+  · exact fin (unconstrained_of_step hb hp.hRunning (Or.inr ⟨_, hs, rfl, rfl⟩))
+  rename_i c3
+  have hgas' : callBaseCost fork (decide (toAddressMasked a ∉ e.substate.accessedAddresses)) +
+      routeCost fork (e.substate.accessedAddresses.insert (toAddressMasked a)) route +
+      (extendMemory e.memory.size [(i, isz), (o, osz)]).cost ≤ e.gas := by
+    simp only [messageCallGas, messageCallGasUsing] at c3
+    omega
+  obtain ⟨stack', hstack', hch⟩ := callStep_child_of_routes hfork hp.hStack hcode' hroute'
+    (by rw [hp.hMessage]; exact hdepth) hgas'
+  rw [hch] at hs0
+  simp only at hs0
+  exact RD.callCore hrun hp.hRunning hgas hC hg hs0
+    (by simp [callerFrame, recordAccountRead, hp.hCode])
+    (by simp [callerFrame, recordAccountRead, hp.hJumps])
+    (by simp [callerFrame, recordAccountRead, hp.hMessage])
+    (by simp [callerFrame, recordAccountRead, hp.hPc])
+    (by simp [callerFrame, recordAccountRead, hstack'])
+    (by simp [callerFrame, recordAccountRead, grow, hp.hMemory])
+    (by simp [callerFrame, recordAccountRead, hp.hRunning])
+    (by simp [callerFrame, recordAccountRead, hp.hError])
+    (by simp [callerFrame, recordAccountRead, hp.hOutput]) hlen
+    (fun lt child hc => ⟨e, hp.hMessage, hp.hState, by
+      refine Stele.messageCall.callMade
+        (messageCallGas fork 0 ga.toNat e.gas (extendMemory e.memory.size [(i, isz), (o, osz)]).cost
+          (callBaseCost fork (decide (toAddressMasked a ∉ e.substate.accessedAddresses)) +
+            routeCost fork (e.substate.accessedAddresses.insert (toAddressMasked a)) route)).subCall
+        0 child.1 ?runs ?proc
+      case runs => exact ⟨by simp [BitVec.le_def], by rw [hp.hMessage]; exact hdepth⟩
+      case proc =>
+        unfold EVM.runChild at hc
+        have hc' : processMessage fork _ _ _ = .ok child := hc
+        refine Eq.trans (processMessage_congr ?hm ?hs ?hsub)
+          (congrArg (Subtype.val <$> ·) hc')
+        case hm =>
+          simp [callMessageOf, calleeOf_of_routes hcode' hroute', grow, hp.hMemory, callMessage,
+            callerFrame, recordAccountRead]
+        case hs =>
+          simp [callAccesses_of_routes hfork hcode' hroute', callerFrame, recordAccountRead]
+        case hsub =>
+          simp [callAccesses_of_routes hfork hcode' hroute', callerFrame, recordAccountRead]⟩)
+
+/-! ### The call opcodes, sending no value -/
+
+theorem RD.call {ga a i isz o osz : U256} {t : List U256} {calleeCode : ByteArray} {route : Route}
+    (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc (ga :: a :: 0 :: i :: isz :: o :: osz :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .call)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route) (hdepth : msg.depth + 1 ≤ STACK_DEPTH_LIMIT) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork .call e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) :=
+  RD.callKind (kind := .call) hfork h hdec instruction_call messageInstruction_call hcode hroute
+    hdepth
+
+theorem RD.staticcall {ga a i isz o osz : U256} {t : List U256} {calleeCode : ByteArray}
+    {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc (ga :: a :: i :: isz :: o :: osz :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .staticcall)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route) (hdepth : msg.depth + 1 ≤ STACK_DEPTH_LIMIT) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork .staticcall e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) :=
+  RD.callKind (kind := .staticcall) hfork h hdec instruction_staticcall
+    (messageInstruction_staticcall (Nat.le_trans (by decide) hfork)) hcode hroute hdepth
+
+theorem RD.delegatecall {ga a i isz o osz : U256} {t : List U256} {calleeCode : ByteArray}
+    {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc (ga :: a :: i :: isz :: o :: osz :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .delegatecall)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route) (hdepth : msg.depth + 1 ≤ STACK_DEPTH_LIMIT) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork .delegatecall e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) :=
+  RD.callKind (kind := .delegatecall) hfork h hdec instruction_delegatecall
+    (messageInstruction_delegatecall (Nat.le_trans (by decide) hfork)) hcode hroute hdepth
+
+theorem RD.callcode {ga a i isz o osz : U256} {t : List U256} {calleeCode : ByteArray}
+    {route : Route} (hfork : .berlin ≤ fork)
+    (h : RD fork code msg g e0 pc (ga :: a :: 0 :: i :: isz :: o :: osz :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .callcode)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok calleeCode)
+    (hroute : Routes fork st calleeCode route) (hdepth : msg.depth + 1 ≤ STACK_DEPTH_LIMIT) :
+    ∃ (C' : Nat) (child : Evm fork Nat), C ≤ C' ∧
+      RD fork code msg g e0 (pc + 1) ((if child.error.isNone then 1 else 0) :: t)
+        (memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat
+          (child.output.extract 0 (min osz.toNat child.output.size)))
+        child.output child.state C' ∧
+      (unconstrained (run fork msg.gas e0) ∨
+        ∃ e : Evm fork Nat, e.message = msg ∧ dropReads e.state = dropReads st ∧
+          messageCall fork .callcode e (toAddressMasked a) 0
+            (memoryReadBytes (grow mem [(i, isz), (o, osz)]) i.toNat isz.toNat)
+            (child.error.isNone, incorporateChild fork (callAccesses e (toAddressMasked a)) child,
+              child.output)) :=
+  RD.callKind (kind := .callcode) hfork h hdec instruction_callcode messageInstruction_callcode
+    hcode hroute hdepth
+
+end Calls
 
 end Reasoning.Reach
