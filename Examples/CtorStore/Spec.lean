@@ -10,7 +10,7 @@ private so the runtime surface stays empty while the constructor proof exercises
 `SSTORE`.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI
 
 namespace CtorStore
 
@@ -44,6 +44,6 @@ def ctorStoreConfig : Config :=
 /-- The generated locator puts `stored` in slot 0. -/
 theorem ctorStoreConfig_stored_location :
     ctorStoreConfig.storageBackend.locate? { base := "stored" } =
-      some (.leaf { slot := ⟨0⟩, offset := 0, size := 32, hbound := by decide,
+      some (.leaf { slot := 0, offset := 0, size := 32, hbound := by decide,
                     type := .int (.uint ⟨256, by decide⟩) }) := by
   rfl

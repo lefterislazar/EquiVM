@@ -532,3 +532,17 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     `rdata.size < 2^256`.
   - Stale: `proof_skeleton.py` still emits the old API, and 3 of its tests fail.
     `audit_rd_steppers.py` imports a module that no longer exists.
+- **Examples: CtorStore, Pow, Reuse and Caller** are rebuilt on generated summaries, using only
+  the standard axioms.
+  - **Caller is conditional.** `callerCorrect`/`callerContractCorrect` hold under
+    `callerCallWF`, a `StorageWF`. It requires the callee's code to be fetchable and routable, and
+    the value-free CALL from any read-equivalent frame to give the same result as from the start
+    frame, with output size below `2^256`. This is the "a call coincides only from the cursor's own
+    frame" point above, made concrete. *(to discuss)*
+  - The static-mode SSTORE paths are hand-stepped, because the generator emits SSTORE only under
+    `msg.isStatic = false`.
+  - Generator gaps: there is no "summarize only the initcode prefix" option; the creation
+    constant name is forced to `<prefix>CreationBytecode`; there is no static-halt SSTORE variant.
+  - Local lemmas to promote: `holds_append_left`, `fromSigned_of_nonneg`, the generic
+    `returnEquiv .empty none []` (`cVoidReturnEquiv`), and `(incorporateChild …).state =
+    child.state`.

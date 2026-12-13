@@ -27,7 +27,7 @@ def uint256 : ABIType := .elem (.int uint256Int)
 
 /-- Storage location of the single scalar slot `s` (slot 0, full word). -/
 def sLoc : StorageLoc :=
-  { slot := ⟨0⟩, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
+  { slot := 0, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
 
 /-- `s` storage reference. -/
 def sRef : StorageRef := { base := "s" }

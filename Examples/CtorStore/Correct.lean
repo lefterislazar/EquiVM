@@ -1,318 +1,156 @@
-import Reasoning.Storage
+import Examples.CtorStore.Spec
 import Examples.CtorStore.Bytecode
-import Examples.CtorStore.Initcode
+import Examples.CtorStore.CreationBytecode
+import Examples.CtorStore.RuntimeBlocks
+import Examples.CtorStore.InitcodeBlocks
+import Reasoning.ABI
+import Reasoning.Storage
 import Reasoning.Memory
-import Reasoning.Solc
 import Reasoning.Dispatch
 import Reasoning.SteleBody
 import Reasoning.Reach
-import Stele.Refine
-
-variable {fork : Ethereum.Fork}
+import Reasoning.Constructor
+import Reasoning.VyperImmutables
 
 /-!
-# CtorStore — whole-contract equivalence for a constructor storage write
+# CtorStore — whole-contract refinement for a constructor storage write
 
-The constructor takes one ABI-encoded `uint256` argument and stores it in slot 0.  The runtime has no
-public transitions, so every runtime call reverts and corresponds to Stele no-dispatch.
+The constructor takes one ABI-encoded `uint256` argument and stores it in slot 0.  The runtime has
+no public transitions, so every runtime call reverts and corresponds to Stele no-dispatch.
+
+The bytecode runs are the generated block summaries of `RuntimeBlocks.lean` and
+`InitcodeBlocks.lean` (`scripts/generate_rd_blocks.py`, the latter over the creation code followed
+by any constructor-argument tail).
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+namespace Examples.CtorStore
 
-set_option maxRecDepth 10000
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open Reasoning.VyperImmutables (holds_append_right holds_copy copy_eq_writeWord)
+open EthLib.Execution.Evm.Logic (Holds holds_self)
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork}
 
 /-! ## Runtime side -/
 
 theorem ctorStoreDispatch_none (cd : ByteArray) :
     dispatchMsg CtorStore.contract cd = none := by
-  rw [dispatchMsg_eq_dispatchList CtorStore.contract cd (by rfl)]
+  rw [dispatchMsg_eq_dispatchList CtorStore.contract cd]
   rfl
 
-set_option maxHeartbeats 400000 in
-theorem ctorStoreRuntimeRevert {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = ctorStoreRuntimeBytecode) :
-    RDrev fork ctorStoreRuntimeBytecode g (initState σ σ₀ g A I) := by
-  set s0 := initState σ σ₀ g A I with hs0
-  have rd0 :
-      RD fork ctorStoreRuntimeBytecode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0)
-        ByteArray.empty σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    push1 ⟨128⟩,
-    push1 ⟨64⟩,
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push0,
-    push0,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
+/-- The runtime stores the free pointer and reverts. -/
+theorem ctorStoreRuntimeRevert (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    (hcode : msg.code = ctorStoreRuntimeBytecode) (hg : g ≤ msg.gas) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  RuntimeBlocks.ctorStoreRuntime_block_0 hF (by rd_ov) (RD.initState hcode hg)
 
+/-- Every runtime call refines Stele's no-dispatch, at every supported fork, at the meter `Nat`. -/
 theorem ctorStoreRuntimeCorrect :
-    runtimeRefinement ctorStoreConfig ctorStoreRuntimeBytecode CtorStore.contract := by
-  refine ⟨fun fork _hfork σ σ₀ g A I hcode _hsize => ?_⟩
-  exact (ctorStoreRuntimeRevert (fork := fork) (σ := σ)
-    (σ₀ := σ₀)
-    (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode).reEquivNoDispatch hcode
-      (ctorStoreDispatch_none I.calldata)
+    runtimeRefinementNat ctorStoreConfig ctorStoreRuntimeBytecode CtorStore.contract :=
+  runtimeRefinementNatOn.intro fun _ hfork _ _ _ _ held hcode _ =>
+    (ctorStoreRuntimeRevert hfork hcode held).reEquivNoDispatch (ctorStoreDispatch_none _)
 
 /-! ## Constructor side -/
 
-/-- Solidity deployment accepts only an argument list of the constructor parameter length. -/
-theorem ctorStoreDeployment_args_length {args : List Value} {deployedInitcode : ByteArray} :
-    ctorStoreConfig.selfDeployment ctorStoreInitcode args = some deployedInitcode →
-    args.length = CtorStore.contract.ctor.params.length := by
-  intro h
-  cases args with
-  | nil =>
-      simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract, CtorStore.ctor,
-        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, CtorStore.uint256] at h
-  | cons arg rest =>
-      cases rest with
-      | nil => rfl
-      | cons arg2 rest =>
-          cases arg <;>
-            simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-              CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-              CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-
+/-- Solidity deployment accepts exactly one in-range integer, appended as its 32-byte word. -/
 theorem ctorStoreDeployment_shape {args : List Value} {deployedInitcode : ByteArray} :
-    ctorStoreConfig.selfDeployment ctorStoreInitcode args = some deployedInitcode →
+    ctorStoreConfig.selfDeployment ctorStoreCreationBytecode args = some deployedInitcode →
     ∃ i : Int,
       args = [.int i]
         ∧ 0 ≤ i
-        ∧ i < Int.ofNat (EVM.twoPow 256)
-        ∧ deployedInitcode = ctorStoreInitcode ++ (EVM.Word.toBytesBE (EVM.word i.toNat)).toByteArray := by
+        ∧ i < ((EVM.twoPow 256 : Nat) : Int)
+        ∧ deployedInitcode = ctorStoreCreationBytecode ++ wordBytes (BitVec.ofNat 256 i.toNat) := by
   intro h
-  cases args with
-  | nil =>
-      simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract, CtorStore.ctor,
-        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, CtorStore.uint256] at h
-  | cons arg rest =>
-      cases rest with
-      | cons arg2 rest =>
-          cases arg <;>
-            simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-              CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-              CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-      | nil =>
-          cases arg with
-          | int i =>
-              by_cases hbounds : 0 ≤ i ∧ i < Int.ofNat (EVM.twoPow 256)
-              · simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                  CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                  CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?, hbounds] at h
-                change (((if i < Int.ofNat (EVM.twoPow 256) then some (EVM.word i.toNat) else none).bind
-                    fun word => some word.toBytesBE).bind
-                    fun args => some (ctorStoreInitcode ++ args.toByteArray)) = some deployedInitcode at h
-                split at h
-                · simp at h
-                  refine ⟨i, rfl, hbounds.1, hbounds.2, ?_⟩
-                  exact h.symm
-                · rename_i hnot
-                  exact False.elim (hnot hbounds.2)
-              · simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                  CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                  CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-                change (((if 0 ≤ i ∧ i < Int.ofNat (EVM.twoPow 256) then some (EVM.word i.toNat) else none).bind
-                    fun word => some word.toBytesBE).bind
-                    fun args => some (ctorStoreInitcode ++ args.toByteArray)) = some deployedInitcode at h
-                split at h
-                · rename_i hpos
-                  exact False.elim (hbounds hpos)
-                · simp at h
-          | bool b =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | address a =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | array xs =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | tuple xs =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | fixedBytes n bs =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | bytes =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | struct name fields =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | unit =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-          | storageRef er ty =>
-              simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
-                CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
-                CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
+  rcases args with _ | ⟨v, _ | ⟨v2, rest⟩⟩
+  · simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract, CtorStore.ctor,
+      encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, CtorStore.uint256] at h
+  · cases v with
+    | int i =>
+        by_cases hb : 0 ≤ i ∧ i < ((EVM.twoPow 256 : Nat) : Int)
+        · refine ⟨i, rfl, hb.1, hb.2, ?_⟩
+          simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
+            CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
+            CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
+            encodeABIWord?] at h
+          rw [ite_eq_left hb] at h
+          simp only [Option.bind_some, Option.some.injEq] at h
+          rw [← h, toByteArray_eq_toBytesBE]
+        · simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
+            CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
+            CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
+            encodeABIWord?] at h
+          rw [ite_eq_right hb] at h
+          simp at h
+    | _ =>
+        simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
+          CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
+          CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
+          encodeABIWord?] at h
+  · cases v <;>
+      simp [ctorStoreConfig, genSolidityConstructorDeployment, CtorStore.contract,
+        CtorStore.ctor, encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?,
+        CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
+        encodeABIWord?] at h
 
-theorem ctorStoreInitcode_size : ctorStoreInitcode.size = 28 := by
-  native_decide
+/-- Bytes held by the first part of a concatenation. -/
+theorem holds_append_left {a b bytes : ByteArray} {off : Nat} (h : Holds a off bytes) :
+    Holds (a ++ b) off bytes :=
+  Holds.of_byteAtOrZero (by rw [ByteArray.size_append]; have := h.1; omega) fun i hi => by
+    rw [EthLib.Base.byteAtOrZero_append, ite_eq_left (by have := h.1; omega)]
+    exact h.byteAtOrZero_eq hi
 
-theorem ctorStoreRuntime_size : ctorStoreRuntimeBytecode.size = 8 := by
-  native_decide
+/-- The runtime code sits in the creation code at offset 20. -/
+theorem ctorStoreCreation_holds20 : Holds ctorStoreCreationBytecode 20 ctorStoreRuntimeBytecode :=
+  ⟨by decide +kernel, by decide +kernel⟩
 
-theorem ctorStoreRuntime_extract_all :
-    ctorStoreRuntimeBytecode.extract 0 8 = ctorStoreRuntimeBytecode := by
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by native_decide)
+/-- The constructor argument sits right after the creation code. -/
+theorem ctorStoreArg_holds28 (w : U256) :
+    Holds (ctorStoreCreationBytecode ++ wordBytes w) 28 (wordBytes w) :=
+  holds_append_right (a := ctorStoreCreationBytecode) (off := 0) (holds_self _)
 
-theorem ctorStoreInitcode_runtime_window :
-    ctorStoreInitcode.extract 20 (20 + 8) = ctorStoreRuntimeBytecode := by
-  native_decide
-
-theorem ctorStoreArgTail_extract (w : UInt256) :
-    (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).extract 28 (28 + 32)
-      = (EVM.Word.toBytesBE w).toByteArray := by
-  exact extract_append_right' ctorStoreInitcode (EVM.Word.toBytesBE w).toByteArray 28 (28 + 32)
-    ctorStoreInitcode_size.symm
-    (by rw [ctorStoreInitcode_size, word_toBytesBE_toByteArray_size])
-
-def ctorStoreArgMem (w : UInt256) : ByteArray :=
-  (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).write 28 ByteArray.empty 0 32
-
-def ctorStoreReturnMem (w : UInt256) : ByteArray :=
-  (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).write 20 (ctorStoreArgMem w) 0 8
-
-theorem ctorStoreArgMem_read (w : UInt256) :
-    (ctorStoreArgMem w).readWithPadding 0 32 = UInt256.toByteArray w := by
-  unfold ctorStoreArgMem
-  rw [write0_read_back_from_gen (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray) ByteArray.empty 28 32
-    (by decide)
-    (by rw [ByteArray.size_append, ctorStoreInitcode_size, word_toBytesBE_toByteArray_size])
-    (by decide)]
-  rw [ctorStoreArgTail_extract, word_toBytesBE_toByteArray_eq_toByteArray]
-
-theorem ctorStoreArgMem_mload (w : UInt256) :
-    (if (⟨0⟩ : UInt256).toNat ≥ (ctorStoreArgMem w).size then ⟨0⟩
-      else UInt256.ofNat (fromByteArrayBigEndian ((ctorStoreArgMem w).readWithPadding 0 32)))
-      = w := by
-  rw [if_neg]
-  · rw [ctorStoreArgMem_read, fromByteArrayBigEndian_toByteArray]
-    exact u256_inj (by
-      show (UInt256.ofNat w.val).toNat = w.toNat
-      rw [UInt256.toNat_ofNat_of_lt w.val.isLt]
-      rfl)
-  · intro hbad
-    unfold ctorStoreArgMem at hbad
-    have hsz : ((ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).write 28 ByteArray.empty 0 32).size ≥ 32 := by
-        show ((ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).write 28 ByteArray.empty 0 32).data.size ≥ 32
-        rw [write0_data_from (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray) ByteArray.empty 28 32
-          (by decide)
-          (by rw [ByteArray.size_append, ctorStoreInitcode_size, word_toBytesBE_toByteArray_size]),
-          Array.size_append]
-        have hpart : (((ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).data.extract 28 (28 + 32)).size = 32) := by
-          rw [Array.size_extract]
-          have : (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).data.size
-              = (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).size := rfl
-          rw [ByteArray.size_append, ctorStoreInitcode_size, word_toBytesBE_toByteArray_size] at this
-          omega
-        omega
-    have hz : (⟨0⟩ : UInt256).toNat = 0 := by decide
-    rw [hz] at hbad
-    omega
-
-theorem ctorStoreRuntime_codecopy_mem (w : UInt256) :
-    (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).write 20 (ctorStoreArgMem w) 0 8
-      = ctorStoreReturnMem w := rfl
-
-theorem ctorStoreFinal_read (w : UInt256) :
-    (ctorStoreReturnMem w).readWithPadding 0 8 = ctorStoreRuntimeBytecode := by
-  unfold ctorStoreReturnMem
-  rw [write0_read_back_from_gen (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray) (ctorStoreArgMem w)
-    20 8 (by decide)
-    (by rw [ByteArray.size_append, ctorStoreInitcode_size, word_toBytesBE_toByteArray_size]; omega)
-    (by decide)]
-  rw [show (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).extract 20 (20 + 8)
-      = ctorStoreRuntimeBytecode from by
-    rw [extract_append_left _ _ _ _ (by rw [ctorStoreInitcode_size]),
-      ctorStoreInitcode_runtime_window]]
-
-set_option maxHeartbeats 400000 in
-theorem ctorStoreInitcodeRun {σ σ₀ A I} {g : Sat256}
-    (w : UInt256)
-    (hcode : I.code = ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray)
-    (hperm : I.perm = true) :
-    RDret fork (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray) g
-      (initState σ σ₀ g A I)
-      (sstoreAccountMap I.codeOwner σ ⟨0⟩ w)
+/-- The initcode copies its argument to memory, stores it in slot 0, copies the runtime code to
+    memory and returns it (the generated summary `ctorStoreInit_block_0`). -/
+theorem ctorStoreInitcodeRun (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat} (w : U256)
+    (hcode : msg.code = ctorStoreCreationBytecode ++ wordBytes w) (hg : g ≤ msg.gas)
+    (hstatic : msg.isStatic = false) :
+    RDret fork msg (startFrame msg state substate g)
+      (sstoreState state msg.currentTarget (U256.toBeBytes (0 : U256)) w)
       ctorStoreRuntimeBytecode := by
-  set code := ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray with hcodeDef
-  set s0 := initState σ σ₀ g A I with hs0
-  have rd0 :
-      RD fork code I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  have rdBeforeStore : RD fork code I g s0 ⟨9⟩ [⟨0⟩, w] (ctorStoreArgMem w) (UInt256.ofNat 1)
-      ByteArray.empty σ 7 24 := by
-    subst code
-    exact evm_run rd0 with [
-      raw push1 ⟨32⟩ (ctorStoreDecode0 _) (by evm_ov),
-      raw push1 ⟨28⟩ (by simpa using ctorStoreDecode2 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw push0 (by simpa using ctorStoreDecode4 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw codecopy 3 (ctorStoreArgMem w) (UInt256.ofNat 1)
-        (by simpa using ctorStoreDecode5 ((EVM.Word.toBytesBE w).toByteArray))
-        mem_cost
-        rfl
-        (by decide) (by evm_ov),
-      raw push0 (by simpa using ctorStoreDecode6 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw mload 0 w (UInt256.ofNat 1)
-        (by simpa using ctorStoreDecode7 ((EVM.Word.toBytesBE w).toByteArray))
-        mem_cost
-        (ctorStoreArgMem_mload w)
-        (by decide) (by evm_ov),
-      raw push0 (by simpa using ctorStoreDecode8 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov)]
-  obtain ⟨k', C', rdAfterStore⟩ :=
-    rdBeforeStore.sstore hperm
-      (by simpa using ctorStoreDecode9 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov)
-  subst code
-  exact evm_run rdAfterStore with [
-    raw push1 ⟨8⟩ (by simpa using ctorStoreDecode10 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push1 ⟨20⟩ (by simpa using ctorStoreDecode12 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push0 (by simpa using ctorStoreDecode14 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw codecopy 0 (ctorStoreReturnMem w) (UInt256.ofNat 1)
-      (by simpa using ctorStoreDecode15 ((EVM.Word.toBytesBE w).toByteArray))
-      mem_cost
-      (ctorStoreRuntime_codecopy_mem w)
-      (by decide) (by evm_ov),
-    raw push1 ⟨8⟩ (by simpa using ctorStoreDecode16 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push0 (by simpa using ctorStoreDecode18 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw ret 0 ctorStoreRuntimeBytecode
-      (by simpa using ctorStoreDecode19 ((EVM.Word.toBytesBE w).toByteArray))
-      mem_cost
-      (ctorStoreFinal_read w)
-      (by evm_ov)]
+  have hcopy : memoryWrite (grow .empty [((0 : U256), (32 : U256))]) 0
+      ⟨(bufferRead (ctorStoreCreationBytecode ++ wordBytes w) 28 32).toArray⟩ =
+      writeWord .empty 0 w :=
+    copy_eq_writeWord (ctorStoreArg_holds28 w)
+  have hm : Holds (memoryWrite (grow .empty [((0 : U256), (32 : U256))]) 0
+      ⟨(bufferRead (ctorStoreCreationBytecode ++ wordBytes w) 28 32).toArray⟩) 0
+      (wordBytes w) := by
+    rw [hcopy]; exact holds_writeWord rfl 0 w
+  have hret := holds_copy (mem := writeWord .empty 0 w)
+    (a := (0 : U256)) (len := (8 : U256)) (off := 0) (size_writeWord_mod rfl 0 w) (by decide)
+    (holds_append_left (b := wordBytes w) ctorStoreCreation_holds20) (by decide)
+  rw [← hcopy] at hret
+  exact InitcodeBlocks.ctorStoreInit_block_0 hF (by rd_ov) hm hstatic hret (by decide +kernel)
+    (RD.initState (state := state) (substate := substate) hcode hg)
 
-/-! ## Constructor equivalence -/
+/-! ## The Stele constructor -/
 
-theorem ctorStoreLocStore (evm : EVM.State) (i : Int) (h0 : 0 ≤ i) :
-    storageLocStore evm
-        { slot := ⟨0⟩, offset := 0, size := 32, hbound := by decide,
-          type := .int (.uint ⟨256, by decide⟩) } (.int i)
-      = some (EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ (EVM.word i.toNat)) := by
-  simpa only [wordOfInt_nonneg i h0] using
-    (storageLocStore_uint256_int evm (⟨0⟩ : UInt256) i)
+/-- A non-negative integer's word is its number. -/
+theorem fromSigned_of_nonneg {i : Int} (h0 : 0 ≤ i) :
+    U256.fromSigned i = BitVec.ofNat 256 i.toNat := by
+  obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le h0
+  simp [U256.fromSigned, BitVec.ofInt_natCast]
 
-theorem ctorStoreAssign (evm : EVM.State) (L : Store) (i : Int)
+theorem ctorStoreAssign (evm : Evm fork Nat) (L : Store) (imms : Store) (i : Int)
     (h0 : 0 ≤ i) (hbase : L.get? "stored" = none) :
-    assignStorageRef? ctorStoreConfig { contract := CtorStore.contract, locals := L } evm
+    assignStorageRef? ctorStoreConfig
+        { contract := CtorStore.contract, locals := L, immutables := imms } evm
         .storage { base := "stored", steps := [] } (.int i)
-      = .ok ({ contract := CtorStore.contract, locals := L },
-             EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ (EVM.word i.toNat)) := by
-  have her : evalStorageRef ctorStoreConfig { contract := CtorStore.contract, locals := L } evm
+      = .ok ({ contract := CtorStore.contract, locals := L, immutables := imms },
+             setOwnStorage evm ((ownStorage evm).store 0 (BitVec.ofNat 256 i.toNat))) := by
+  have her : evalStorageRef ctorStoreConfig
+      { contract := CtorStore.contract, locals := L, immutables := imms } evm
       { base := "stored", steps := [] } = .ok { base := "stored", steps := [] } := by
     simp [evalStorageRef, bind, EvalResult.bind, pure]
   have hty : storageTypeAt? CtorStore.contract.storage { base := "stored", steps := [] } =
@@ -321,78 +159,63 @@ theorem ctorStoreAssign (evm : EVM.State) (L : Store) (i : Int)
   have hbackend : ctorStoreConfig.storageBackend =
       solidityStorageBackend CtorStore.generatedStorageBackend.locate? := rfl
   have hloc : CtorStore.generatedStorageBackend.locate?
-      { base := "stored", steps := [] } =
-      some (.leaf { slot := ⟨0⟩, offset := 0, size := 32, hbound := (by decide),
-                    type := .int (.uint ⟨256, (by decide)⟩) }) := rfl
-  exact assignStorageRef_storage_scalar hbase her hty hbackend hloc
-    (Or.inl ⟨_, rfl⟩) (ctorStoreLocStore _ _ h0)
+      { base := "stored", steps := [] } = some (.leaf (uint256Loc 0)) := rfl
+  refine assignStorageRef_storage_scalar hbase her hty hbackend hloc (Or.inl ⟨_, rfl⟩) ?_
+  rw [storageLocStore_uint256_int, fromSigned_of_nonneg h0]
+  rfl
 
-theorem ctorStoreCtorBodyReturns (evm : EVM.State) (locals : Store) (i : Int)
+theorem ctorStoreCtorBodyReturns (evm : Evm fork Nat) (locals imms : Store) (i : Int)
     (h0 : 0 ≤ i)
     (hx : locals.get? "x" = some (.int i))
-    (hbase : locals.get? "stored" = none) (hperm : evm.executionEnv.perm = true) :
-    ExecTransitionBody fork ctorStoreConfig CtorStore.contract evm locals CtorStore.contract.ctor.body
-      (.returned { contract := CtorStore.contract, locals := locals }
-        (EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ (EVM.word i.toNat)) none) := by
+    (hbase : locals.get? "stored" = none) (hperm : evm.message.isStatic = false) :
+    ExecTransitionBody fork ctorStoreConfig CtorStore.contract evm locals
+      CtorStore.contract.ctor.body
+      (.returned { contract := CtorStore.contract, locals := locals, immutables := imms }
+        (setOwnStorage evm ((ownStorage evm).store 0 (BitVec.ofNat 256 i.toNat))) none)
+      imms := by
   refine ExecFuncBody.execBlockOK
-    (ExecBlock.consNormal (ExecStmt.assign
-      (hperm := Or.inr hperm)
-      ?_ (ctorStoreAssign evm locals i h0 hbase)) ExecBlock.nil)
+    (ExecBlock.consNormal (ExecStmt.assign (Or.inr hperm) ?_
+      (ctorStoreAssign evm locals imms i h0 hbase)) ExecBlock.nil)
   show evalExpr? ctorStoreConfig _ evm (.var "x") = .ok (.int i)
   simp only [evalExpr?, EvalResult.ofOption, hx]
 
-theorem ctorStoreSteleCtorExec
-    {σ : Ethereum.AccountMap}
-    {σ₀ : Ethereum.AccountMap}
-    {g : Ethereum.UInt256}
-    {A : Ethereum.Substate}
-    {I : Ethereum.ExecutionEnv}
-    (i : Int) (h0 : 0 ≤ i) (hperm : I.perm = true) :
-    steleCtorExec fork ctorStoreConfig CtorStore.contract [.int i] σ σ₀ g A I
+theorem ctorStoreSteleCtorExec (evm : Evm fork Nat) (i : Int) (h0 : 0 ≤ i)
+    (hperm : evm.message.isStatic = false) :
+    steleCtorExec fork ctorStoreConfig CtorStore.contract [.int i] evm
       (.returned
         { contract := CtorStore.contract
-          locals := Std.HashMap.ofList (List.zip (CtorStore.contract.ctor.params.map Param.name) [.int i]) }
-        (EVM.storageStore
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          I.codeOwner ⟨0⟩ (EVM.word i.toNat))
-        none) := by
-  refine steleCtorExec.intro
-    (evmState := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-    (argsStore := Std.HashMap.ofList (List.zip (CtorStore.contract.ctor.params.map Param.name) [.int i]))
-    ?_ rfl rfl ?_
-  · rfl
-  · exact ctorStoreCtorBodyReturns _ _ i h0
-      (by simp [CtorStore.contract, CtorStore.ctor])
-      (by simp [CtorStore.contract, CtorStore.ctor]) hperm
+          locals := Std.HashMap.ofList
+            (List.zip (CtorStore.contract.ctor.params.map Param.name) [.int i])
+          immutables := ∅ }
+        (setOwnStorage evm ((ownStorage evm).store 0 (BitVec.ofNat 256 i.toNat))) none) := by
+  refine steleCtorExec.intro rfl rfl ?_
+  rw [initialImmutables_noImmutables rfl]
+  exact ctorStoreCtorBodyReturns _ _ _ i h0
+    (by simp [CtorStore.contract, CtorStore.ctor])
+    (by simp [CtorStore.contract, CtorStore.ctor]) hperm
 
-/-- The creation/initcode bytecode refines the Stele constructor specification. -/
+/-! ## Constructor refinement -/
+
+/-- The creation/initcode bytecode refines the Stele constructor, at every supported fork, at the
+    meter `Nat`. -/
 theorem ctorStoreConstructorCorrect :
-    typedConstructorRefinement ctorStoreConfig ctorStoreInitcode CtorStore.contract
+    typedConstructorRefinementNat ctorStoreConfig ctorStoreCreationBytecode CtorStore.contract
       (fun _ => ctorStoreRuntimeBytecode) := by
-  intro fork _hfork σ σ₀ g A I args deployedInitcode hdeploy hcode _hcalldata hperm
-  rcases ctorStoreDeployment_shape hdeploy with ⟨i, hargs, h0, _hlt, hdeployed⟩
-  subst args
-  rw [hdeployed] at hcode
-  have hrd := ctorStoreInitcodeRun (fork := fork) (σ := σ)
-      (σ₀ := σ₀)
-      (A := A) (I := I) (g := Sat256.ofUInt256 g) (w := EVM.word i.toNat) hcode hperm
-  rcases hrd with hoog | ⟨s, hX, hacc⟩
-  · exact typedConstructorRefinementFor.outOfGas
-      (Xi_error_of_X (g := g) (by
-        rw [← hcode] at hoog
-        simpa [initState, Sat256.ofUInt256] using hoog))
-  · have hsuccess := Xi_success_of_X (g := g) (by
-      rw [← hcode] at hX
-      simpa [initState, Sat256.ofUInt256] using hX)
-    rw [hacc] at hsuccess
-    refine typedConstructorRefinementFor.execution hsuccess
-      (ctorStoreSteleCtorExec (fork := fork) (σ := σ) (σ₀ := σ₀) (g := g) (A := A) (I := I)
-        i h0 hperm) ?_
-    refine ctorResultEquiv.success rfl rfl ?_ rfl
-    simp [storageStore_accountMap, initState]
+  intro fork hfork msg state substate g held args d hdeploy hcode _ hstatic
+  rcases ctorStoreDeployment_shape hdeploy with ⟨i, rfl, h0, _, rfl⟩
+  rcases RDend.xi (held := held)
+      (ctorStoreInitcodeRun hfork (state := state) (substate := substate) _ hcode held hstatic)
+    with hu | ⟨r, hr, herr, hout, hst⟩
+  · exact .unconstrained hu
+  · refine .execution (ctorStoreSteleCtorExec _ i h0 hstatic)
+      (.success hr herr rfl ?_ hout)
+    exact (stateEquiv_of_dropReads hst).trans
+      (StateEquiv.symm (setOwnStorage_storage_store_stateEquiv _ 0 _))
 
-/-- The full contract equivalence combines constructor/initcode and runtime equivalence. -/
+/-- **Whole-contract refinement** at the meter `Nat`: the constructor, and the runtime code it
+    deploys. -/
 theorem ctorStoreCorrect :
-    contractRefinement ctorStoreConfig ctorStoreInitcode
-      CtorStore.contract :=
-  contractRefinement.of_constant ctorStoreConstructorCorrect ctorStoreRuntimeCorrect
+    contractRefinementNat ctorStoreConfig ctorStoreCreationBytecode CtorStore.contract :=
+  contractRefinementNat.of_constant ctorStoreConstructorCorrect ctorStoreRuntimeCorrect
+
+end Examples.CtorStore

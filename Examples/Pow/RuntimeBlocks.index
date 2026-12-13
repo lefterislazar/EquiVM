@@ -1,0 +1,72 @@
+pow_block_0_taken	RuntimeBlocks.lean:16-47	0 2 4 5 6 7 8 11
+pow_block_0_taken_packed	RuntimeBlocks.lean:16-55	0 2 4 5 6 7 8 11
+pow_block_0_fallthrough	RuntimeBlocks.lean:57-88	0 2 4 5 6 7 8 11
+pow_block_0_fallthrough_packed	RuntimeBlocks.lean:57-96	0 2 4 5 6 7 8 11
+pow_block_12	RuntimeBlocks.lean:98-109	12 13 14
+pow_block_15_taken	RuntimeBlocks.lean:111-136	15 16 17 19 20 21 24
+pow_block_15_taken_packed	RuntimeBlocks.lean:111-144	15 16 17 19 20 21 24
+pow_block_15_fallthrough	RuntimeBlocks.lean:146-171	15 16 17 19 20 21 24
+pow_block_15_fallthrough_packed	RuntimeBlocks.lean:146-179	15 16 17 19 20 21 24
+pow_block_25_taken	RuntimeBlocks.lean:181-210	25 26 27 29 30 31 36 37 40
+pow_block_25_taken_packed	RuntimeBlocks.lean:181-218	25 26 27 29 30 31 36 37 40
+pow_block_25_fallthrough	RuntimeBlocks.lean:220-249	25 26 27 29 30 31 36 37 40
+pow_block_25_fallthrough_packed	RuntimeBlocks.lean:220-257	25 26 27 29 30 31 36 37 40
+pow_block_41	RuntimeBlocks.lean:259-272	41 42 43 44
+pow_block_45	RuntimeBlocks.lean:274-312	45 46 49 51 52 53 54 55 56 57 60 61 62 65
+pow_block_45_packed	RuntimeBlocks.lean:274-319	45 46 49 51 52 53 54 55 56 57 60 61 62 65
+pow_block_66	RuntimeBlocks.lean:321-333	66 67 70
+pow_block_66_packed	RuntimeBlocks.lean:321-340	66 67 70
+pow_block_71	RuntimeBlocks.lean:342-369	71 72 74 75 78 79 80 83
+pow_block_71_packed	RuntimeBlocks.lean:342-377	71 72 74 75 78 79 80 83
+pow_block_84	RuntimeBlocks.lean:379-403	84 85 87 88 89 90 91 92
+pow_block_93_taken	RuntimeBlocks.lean:405-430	93 94 95 98 99 100 103
+pow_block_93_taken_packed	RuntimeBlocks.lean:405-438	93 94 95 98 99 100 103
+pow_block_93_fallthrough	RuntimeBlocks.lean:440-465	93 94 95 98 99 100 103
+pow_block_93_fallthrough_packed	RuntimeBlocks.lean:440-473	93 94 95 98 99 100 103
+pow_block_104	RuntimeBlocks.lean:475-486	104 105 106
+pow_block_107	RuntimeBlocks.lean:488-516	107 108 109 111 112 113 114 115 116
+pow_block_107_packed	RuntimeBlocks.lean:488-523	107 108 109 111 112 113 114 115 116
+pow_block_117_taken	RuntimeBlocks.lean:525-546	117 118 119 120 121 122 125
+pow_block_117_taken_packed	RuntimeBlocks.lean:525-554	117 118 119 120 121 122 125
+pow_block_117_fallthrough	RuntimeBlocks.lean:556-577	117 118 119 120 121 122 125
+pow_block_117_fallthrough_packed	RuntimeBlocks.lean:556-585	117 118 119 120 121 122 125
+pow_block_126	RuntimeBlocks.lean:587-621	126 128 129 130 131 132 134 135 136 137 138 141
+pow_block_126_packed	RuntimeBlocks.lean:587-628	126 128 129 130 131 132 134 135 136 137 138 141
+pow_block_142	RuntimeBlocks.lean:630-661	142 143 144 145 146 147 148 149 150 151
+pow_block_142_packed	RuntimeBlocks.lean:630-669	142 143 144 145 146 147 148 149 150 151
+pow_block_152	RuntimeBlocks.lean:671-684	152 153 154 155
+pow_block_156	RuntimeBlocks.lean:686-715	156 157 158 159 160 161 162 163 164
+pow_block_156_packed	RuntimeBlocks.lean:686-723	156 157 158 159 160 161 162 163 164
+pow_block_165	RuntimeBlocks.lean:725-745	165 166 169 170 173
+pow_block_165_packed	RuntimeBlocks.lean:725-752	165 166 169 170 173
+pow_block_174_taken	RuntimeBlocks.lean:754-775	174 175 176 177 180
+pow_block_174_taken_packed	RuntimeBlocks.lean:754-783	174 175 176 177 180
+pow_block_174_fallthrough	RuntimeBlocks.lean:785-806	174 175 176 177 180
+pow_block_174_fallthrough_packed	RuntimeBlocks.lean:785-814	174 175 176 177 180
+pow_block_181	RuntimeBlocks.lean:816-827	181 182 183
+pow_block_184	RuntimeBlocks.lean:829-845	184 185 186
+pow_block_184_packed	RuntimeBlocks.lean:829-852	184 185 186
+pow_block_187	RuntimeBlocks.lean:854-884	187 188 189 190 191 192 193 196 197 200
+pow_block_187_packed	RuntimeBlocks.lean:854-891	187 188 189 190 191 192 193 196 197 200
+pow_block_201	RuntimeBlocks.lean:893-915	201 202 203 204 205 206
+pow_block_201_packed	RuntimeBlocks.lean:893-922	201 202 203 204 205 206
+pow_block_207_taken	RuntimeBlocks.lean:924-955	207 208 209 211 212 213 214 215 216 219
+pow_block_207_taken_packed	RuntimeBlocks.lean:924-963	207 208 209 211 212 213 214 215 216 219
+pow_block_207_fallthrough	RuntimeBlocks.lean:965-996	207 208 209 211 212 213 214 215 216 219
+pow_block_207_fallthrough_packed	RuntimeBlocks.lean:965-1004	207 208 209 211 212 213 214 215 216 219
+pow_block_220	RuntimeBlocks.lean:1006-1022	220 223 226
+pow_block_220_packed	RuntimeBlocks.lean:1006-1029	220 223 226
+pow_block_227	RuntimeBlocks.lean:1031-1038	227
+pow_block_227_packed	RuntimeBlocks.lean:1031-1044	227
+pow_block_228	RuntimeBlocks.lean:1046-1074	228 229 230 233 234 235 236 237 240
+pow_block_228_packed	RuntimeBlocks.lean:1046-1081	228 229 230 233 234 235 236 237 240
+pow_block_241	RuntimeBlocks.lean:1083-1111	241 242 243 244 245 246 247 248 249
+pow_block_241_packed	RuntimeBlocks.lean:1083-1118	241 242 243 244 245 246 247 248 249
+pow_block_250	RuntimeBlocks.lean:1120-1140	250 251 254 255 258
+pow_block_250_packed	RuntimeBlocks.lean:1120-1147	250 251 254 255 258
+pow_block_259	RuntimeBlocks.lean:1149-1176	259 260 261 262 263 264
+pow_block_259_packed	RuntimeBlocks.lean:1149-1184	259 260 261 262 263 264
+pow_block_265	RuntimeBlocks.lean:1186-1224	265 266 267 269 270 271 272 273 276 277 278 279 280 283
+pow_block_265_packed	RuntimeBlocks.lean:1186-1231	265 266 267 269 270 271 272 273 276 277 278 279 280 283
+pow_block_284	RuntimeBlocks.lean:1233-1255	284 285 286 287 288 289
+pow_block_284_packed	RuntimeBlocks.lean:1233-1262	284 285 286 287 288 289

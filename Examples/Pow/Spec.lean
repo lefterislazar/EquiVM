@@ -6,9 +6,8 @@ import Stele.MetaSolidityLayout
 /-!
 # Pow — the Stele specification for `Pow.sol`'s `pow2(uint256 n)`
 
-This is the Stele-level spec only (pure data — it compiles on its own; no bytecode yet).  It is the
-analogue of `truthContract`/`truthTransition`, and the contract we'll use to work out the loop +
-`Reaches`-combinator machinery, since it has a function argument and a `while` over a symbolic `n`.
+This is the Stele-level spec only (pure data; it compiles on its own).  The refinement proof is in
+`Correct.lean`; it exercises a function argument and a `while` over a symbolic `n`.
 
 The transition body mirrors the compiled `Pow.sol`:
 
@@ -23,7 +22,7 @@ The transition body mirrors the compiled `Pow.sol`:
   is `locals.insert`, which overwrites — Stele has no separate local-assignment statement).
 * `return r`.
 
-Loop invariant we'll prove the EVM maintains, coupled to this `while`:
+Loop invariant the EVM maintains (`Correct.lean`, `powLoop`), coupled to this `while`:
 `r = 2^i  ∧  i ≤ n`  (variant `n - i`); at exit (`i = n`): `r = 2^n`.
 -/
 

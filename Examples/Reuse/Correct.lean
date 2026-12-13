@@ -1,1174 +1,665 @@
-import Reasoning.Storage
-import Reasoning.WordArithmetic
 import Examples.Reuse.Bytecode
+import Examples.Reuse.RuntimeBlocks
 import Examples.Reuse.Selectors
 import Examples.Reuse.Initcode
+import Examples.Reuse.InitcodeBlocks
 import Examples.Reuse.Spec
+import Reasoning.ABIViews
 import Reasoning.ABI
-import Reasoning.Dispatch
 import Reasoning.EVMWord
+import Reasoning.WordArithmetic
+import Reasoning.Dispatch
+import Reasoning.SteleBody
+import Reasoning.Storage
 import Reasoning.Memory
 import Reasoning.Solc
-import Reasoning.SteleBody
-import Reasoning.Stepping
 import Reasoning.Reach
 import Reasoning.Constructor
-import Stele.Refine
-import Mathlib.Tactic.IntervalCases
-
-variable {fork : Ethereum.Fork}
-
--- Concrete decoder facts must reduce the empty padding of a complete PUSH operand.
-set_option allowUnsafeReducibility true in
-attribute [local semireducible] ByteArray.zeroes
+import Reasoning.VyperImmutables
 
 /-!
 # Reuse — correctness
 
 The deployed (optimizer-on) runtime bytecode of `C` refines its Stele spec (`Reuse.cContract`) under
-`cConfig`.
+`cConfig`, and so does the whole contract (empty constructor plus runtime).
 
 The point of this example is the **internal-call reuse** scenario: `f` is a public function (its own
-external ABI entry) that `g` calls internally.  solc emits `f`'s body once as a shared routine, so
-the proof should introduce a single `RD`-routine lemma for that body and apply it at *both* the
-external-entry refinement (`f`) and the internal-call refinement (inside `g`) — without re-unfolding
-`f`'s body.  See `C.sol` for the compiled-shape evidence.
+external ABI entry) that `g` calls internally.  solc emits `f`'s body once as a shared routine
+(pc 102, checked `v * 2` then checked `+ 1`), so the proof has a single routine lemma for that body
+(`cFRoutine` / `cFRoutine_overflow`) and applies it at *both* the external entry (`f`, return
+address 67) and the internal call inside `g` (return address 134) — without re-unfolding `f`'s body.
+See `C.sol` for the compiled-shape evidence.
 
-The bytecode proof uses the selector and jump-destination facts in `Bytecode.lean`, then discharges
-the optimizer-on dispatch, decode, and shared-body routine.
+The bytecode runs compose the generated block summaries of `RuntimeBlocks.lean`
+(`scripts/generate_rd_blocks.py`).  The one hand-stepped segment is `g`'s `SSTORE` in static mode
+(`cX_g_static`): the generated summary of block 134 covers only the non-static `SSTORE`.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+namespace Examples.Reuse
 
-set_option maxRecDepth 2000000
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.Evm.Logic (Holds holds_self)
+open EthLib.Execution.State (TransactionState)
 
-/-- The 4-byte selector word the dispatcher computes from `calldata[0:32]`. -/
-abbrev cSelWord (I : ExecutionEnv) : UInt256 :=
-  UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
+set_option maxRecDepth 100000
 
-/-- The single `uint256` ABI argument decoded from calldata offset 4. -/
-abbrev cArgWord (I : ExecutionEnv) : UInt256 :=
-  uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ : UInt256).toNat 32)
+variable {fork : Fork}
 
-/-- The Stele value corresponding to `C`'s single `uint256` ABI argument. -/
-abbrev cArgValue (I : ExecutionEnv) : Value :=
-  .int (Int.ofNat (cArgWord I).toNat)
+/-! ## Dispatch and decoding -/
 
-/-- The decoded calldata store for `f(uint256)` and `g(uint256)`. -/
-abbrev cArgStore (I : ExecutionEnv) : Store :=
-  (∅ : Store).insert "v" (cArgValue I)
+/-- `f`'s selector bytes `0xb3de648b`. -/
+abbrev cFSel : ByteArray := ⟨#[0xb3, 0xde, 0x64, 0x8b]⟩
 
-/-- `C`'s two selector arms begin at pc 28 (`f(uint256)`). -/
-abbrev cFirstArmPc : UInt256 := ⟨28⟩
-
-/-- `C`'s selectors in bytecode dispatch order. -/
-def cSelBytes : ℕ → ByteArray
-  | 0 => ⟨#[0xb3, 0xde, 0x64, 0x8b]⟩
-  | _ => ⟨#[0xe4, 0x20, 0x26, 0x4a]⟩
-
-/-- The word returned by the shared `f` routine on the EVM happy path. -/
-abbrev cFResultWord (I : ExecutionEnv) : UInt256 :=
-  UInt256.mul (cArgWord I) ⟨2⟩ + ⟨1⟩
-
-/-- The Stele value returned by `f` on the happy path. -/
-abbrev cFResultValue (I : ExecutionEnv) : Value :=
-  .int (Int.ofNat (cFResultWord I).toNat)
-
-/-- The standard Solidity panic selector word used by checked arithmetic reverts. -/
-def cPanicSelector : UInt256 :=
-  ⟨35408467139433450592217433187231851964531694900788300625387963629091585785856⟩
-
-def cPanicMem0 (mem : ByteArray) : ByteArray :=
-  (UInt256.toByteArray cPanicSelector).write 0 mem 0 32
-
-def cPanicMem (mem : ByteArray) : ByteArray :=
-  (UInt256.toByteArray (⟨17⟩ : UInt256)).write 0 (cPanicMem0 mem) 4 32
-
-/-- Both selector arms decode as `DUP1; PUSH4; EQ; PUSH1; JUMPI`. -/
-theorem cArmsWellFormed :
-    ∀ j, j ≤ 1 → armWellFormed cBytecode (nthArmPc cBytecode cFirstArmPc j) := by
-  intro j hj
-  interval_cases j
-  all_goals exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
-
-/-- EVM selector coupling for `f(uint256)`. -/
-theorem cFEvmSelector {cd : ByteArray} (hsz : 4 ≤ cd.size) :
-    UInt256.eq ⟨3017696395⟩
-        (UInt256.shiftRight (uInt256OfByteArray (cd.readBytes 0 32)) ⟨224⟩)
-      = if ((⟨#[0xb3, 0xde, 0x64, 0x8b]⟩ : ByteArray) == cd.extract 0 4) then ⟨1⟩ else ⟨0⟩ :=
-  evmSelectorDecode hsz 0xb3 0xde 0x64 0x8b ⟨3017696395⟩ (by decide)
-
-/-- EVM selector coupling for `g(uint256)`. -/
-theorem cGEvmSelector {cd : ByteArray} (hsz : 4 ≤ cd.size) :
-    UInt256.eq ⟨3827312202⟩
-        (UInt256.shiftRight (uInt256OfByteArray (cd.readBytes 0 32)) ⟨224⟩)
-      = if ((⟨#[0xe4, 0x20, 0x26, 0x4a]⟩ : ByteArray) == cd.extract 0 4) then ⟨1⟩ else ⟨0⟩ :=
-  evmSelectorDecode hsz 0xe4 0x20 0x26 0x4a ⟨3827312202⟩ (by decide)
-
-/-- Per-arm selector coupling. -/
-theorem cArmEq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size) (j : ℕ) (hj : j < 2) :
-    UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc j)) (cSelWord I)
-      = if (cSelBytes j == I.calldata.extract 0 4) then ⟨1⟩ else ⟨0⟩ := by
-  interval_cases j
-  · exact cFEvmSelector hsz
-  · exact cGEvmSelector hsz
-
-/-- Selector identification for the two-arm dispatcher. -/
-theorem cMatches {I : ExecutionEnv} (i : ℕ) (hi : i < 2) (hsz : 4 ≤ I.calldata.size)
-    (hsel : (cSelBytes i == I.calldata.extract 0 4) = true) :
-    (∀ j, j < i → UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc j))
-        (cSelWord I) = ⟨0⟩)
-    ∧ UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc i))
-        (cSelWord I) ≠ ⟨0⟩ := by
-  have hci : I.calldata.extract 0 4 = cSelBytes i := (byteArray_eq_of_beq hsel).symm
-  refine ⟨fun j hj => ?_, ?_⟩
-  · rw [cArmEq I hsz j (by omega), hci]
-    interval_cases i
-    · omega
-    ·
-      interval_cases j
-      decide
-  · rw [cArmEq I hsz i hi, hci]
-    interval_cases i <;> decide
-
-/-- Generic dispatcher driver: reaches the selected external wrapper body. -/
-theorem cReachBody {σ σ₀ A I} {g : Sat256} (i : ℕ) (hi1 : i ≤ 1)
-    (bodyPC : UInt256)
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (heq0 : ∀ j, j < i →
-      UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc j))
-        (cSelWord I) = ⟨0⟩)
-    (htake : UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc i))
-        (cSelWord I) ≠ ⟨0⟩)
-    (hjd : (D_J cBytecode 0).contains bodyPC = true)
-    (hbody : armTgt cBytecode (nthArmPc cBytecode cFirstArmPc i) = bodyPC) :
-    ∃ k C, RD fork cBytecode I g (initState σ σ₀ g A I) bodyPC
-        [cSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  exact solcDispatchReachBody
-    (firstArmPc := cFirstArmPc) (bodyPC := bodyPC) (i := i)
-    hcode hwv hsz hsize (by solc_dispatch_prefix) (by jump_dest)
-    (fun j hj => cArmsWellFormed j (le_trans hj hi1)) heq0 htake hjd hbody
+/-- `g`'s selector bytes `0xe420264a`. -/
+abbrev cGSel : ByteArray := ⟨#[0xe4, 0x20, 0x26, 0x4a]⟩
 
 theorem cDispatch_none_short {cd : ByteArray} (h : cd.size < 4) :
     dispatchMsg Reuse.cContract cd = none := by
-  rw [dispatchMsg_eq_dispatchList Reuse.cContract cd (by rfl)]
-  change dispatchList [Reuse.fTransition, Reuse.gTransition] cd = none
+  rw [dispatchMsg_eq_dispatchList Reuse.cContract cd]
   exact dispatchList_none_short _ (by
     intro t ht
-    simp at ht
+    simp only [Reuse.cContract, List.mem_cons, List.not_mem_nil, or_false] at ht
     rcases ht with rfl | rfl
     · rw [selectorOf, cFSelectorBytes]; rfl
     · rw [selectorOf, cGSelectorBytes]; rfl) h
 
-theorem cDispatch_none_nomatch {cd : ByteArray}
-    (hnm : ∀ i, i < 2 → (cSelBytes i == cd.extract 0 4) = false) :
+theorem cDispatch_none_nomatch {cd : ByteArray} (hf : (cFSel == cd.extract 0 4) = false)
+    (hg : (cGSel == cd.extract 0 4) = false) :
     dispatchMsg Reuse.cContract cd = none := by
-  apply dispatchMsg_none_of_all_ne (hfallback := by rfl)
-  intro t ht
-  simp [Reuse.cContract] at ht
+  refine dispatchMsg_none_of_all_ne (h := fun t ht => ?_)
+  simp only [Reuse.cContract, List.mem_cons, List.not_mem_nil, or_false] at ht
   rcases ht with rfl | rfl
-  · rw [selectorOf, cFSelectorBytes]; simpa [cSelBytes] using hnm 0 (by omega)
-  · rw [selectorOf, cGSelectorBytes]; simpa [cSelBytes] using hnm 1 (by omega)
+  · rw [selectorOf, cFSelectorBytes]; exact hf
+  · rw [selectorOf, cGSelectorBytes]; exact hg
 
-theorem cDispatch_f {cd : ByteArray}
-    (hsel : ((⟨#[0xb3, 0xde, 0x64, 0x8b]⟩ : ByteArray) == cd.extract 0 4) = true) :
+theorem cDispatch_f {cd : ByteArray} (hsel : (cFSel == cd.extract 0 4) = true) :
     dispatchMsg Reuse.cContract cd = some Reuse.fTransition := by
-  apply dispatchMsg_eq_some_of_split (pre := []) (post := [Reuse.gTransition])
-  · rfl
+  apply dispatchMsg_eq_some_of_split (pre := []) (post := [Reuse.gTransition]) (htr := rfl)
   · intro t ht; cases ht
   · rw [selectorOf, cFSelectorBytes]; exact hsel
 
-theorem cDispatch_g {cd : ByteArray}
-    (hf : ((⟨#[0xb3, 0xde, 0x64, 0x8b]⟩ : ByteArray) == cd.extract 0 4) = false)
-    (hg : ((⟨#[0xe4, 0x20, 0x26, 0x4a]⟩ : ByteArray) == cd.extract 0 4) = true) :
+theorem cDispatch_g {cd : ByteArray} (hf : (cFSel == cd.extract 0 4) = false)
+    (hg : (cGSel == cd.extract 0 4) = true) :
     dispatchMsg Reuse.cContract cd = some Reuse.gTransition := by
-  apply dispatchMsg_eq_some_of_split (pre := [Reuse.fTransition]) (post := [])
-  · rfl
+  apply dispatchMsg_eq_some_of_split (pre := [Reuse.fTransition]) (post := []) (htr := rfl)
   · intro t ht
-    simp at ht
-    rcases ht with rfl
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
+    subst ht
     rw [selectorOf, cFSelectorBytes]; exact hf
   · rw [selectorOf, cGSelectorBytes]; exact hg
 
-theorem cBodyReverts_nonPayable (t : TransitionDecl) (ht : t ∈ Reuse.cContract.transitions)
-    (evm : EVM.State) (locals : Store) (h : evm.executionEnv.weiValue ≠ ⟨0⟩) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm locals t.body .reverted := by
-  simp [Reuse.cContract] at ht
-  rcases ht with rfl | rfl <;> exact bodyReverts_nonPayable h
+/-- The decoded argument store of `f(uint256 v)` and `g(uint256 v)`. -/
+abbrev cArgStore (cd : ByteArray) : Stele.Store :=
+  (∅ : Stele.Store).insert "v" (.int (Int.ofNat (calldataWord cd 4).toNat))
 
-theorem cX_callvalue_ne {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  exact solcGuardCallvalueNonzeroRevert
-    (ctgt := solcGuardTgt cBytecode) (opC := solcGuardTgtOp cBytecode)
-    (wC := solcGuardTgtWidth cBytecode)
-    (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-      (by decide) (by decide))
-    hwv (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+/-- With at least 36 bytes of calldata (and no huge length), `v` decodes to `CALLDATALOAD 4`. -/
+theorem cDecode_ok {t : TransitionDecl} (ht : t = Reuse.fTransition ∨ t = Reuse.gTransition)
+    {cd : ByteArray} (hsz : 36 ≤ cd.size) (hbig : cd.size < 2 ^ 255 + 4) :
+    decodeCalldata (t.params.map Param.name) (transitionSignature t).paramTypes cd
+      = some (cArgStore cd) := by
+  rcases ht with rfl | rfl <;> exact decodeCalldata_uint256_ok (x := "v") hsz hbig
 
-theorem cX_short {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩) (hsz : I.calldata.size < 4) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ) (σ₀ := σ₀)
-    (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt cBytecode) (opC := solcGuardTgtOp cBytecode)
-    (wC := solcGuardTgtWidth cBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  exact solcCalldataShortRevert
-    (bodyPc := solcDispatchBodyPc cBytecode)
-    (rtgt := solcCalldataRevertTgt cBytecode)
-    (opR := solcCalldataRevertTgtOp cBytecode)
-    (wR := solcCalldataRevertTgtWidth cBytecode)
-    h1 hsz (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by jump_dest) (by decide) (by decide) (by decide)
+theorem cDecode_none_short {t : TransitionDecl}
+    (ht : t = Reuse.fTransition ∨ t = Reuse.gTransition) {cd : ByteArray} (hsz : cd.size < 36) :
+    decodeCalldata (t.params.map Param.name) (transitionSignature t).paramTypes cd = none := by
+  rcases ht with rfl | rfl <;> exact decodeCalldata_uint256_none_short (x := "v") hsz
 
-/-- With calldata long enough for a selector but no selector match, the dispatcher reverts. -/
-theorem cX_noMatch {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hnm : ∀ i, i < 2 → (cSelBytes i == I.calldata.extract 0 4) = false) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  have heq0 : ∀ j, j < 2 →
-      UInt256.eq (armSelNat cBytecode (nthArmPc cBytecode cFirstArmPc j))
-        (cSelWord I) = ⟨0⟩ := by
-    intro j hj
-    rw [cArmEq I hsz j hj, hnm j hj]
-    rfl
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ) (σ₀ := σ₀)
-    (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt cBytecode) (opC := solcGuardTgtOp cBytecode)
-    (wC := solcGuardTgtWidth cBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  obtain ⟨k2, C2, h2⟩ := solcCalldataOk
-    (bodyPc := solcDispatchBodyPc cBytecode)
-    (selLoadTgt := solcCalldataRevertTgt cBytecode)
-    (opR := solcCalldataRevertTgtOp cBytecode)
-    (wR := solcCalldataRevertTgtWidth cBytecode)
-    h1 hsz hsize (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨k3, C3, h3⟩ := solcSelectorLoad h2 (by decide) (by decide) (by decide) (by decide) (by simp)
-  have h4 : RD fork cBytecode I g (initState σ σ₀ g A I) cFirstArmPc
-      [cSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k3 C3 := by
-    simpa [cFirstArmPc, cSelWord, solcFirstArmPcFromPrefix, solcSelectorLoadPc,
-      solcCalldataJumpiPc, solcCalldataRevertPushPc, solcDispatchBodyPc] using h3
-  have h5 := h4
-    |>.selectorArmNotTakenAuto (cArmsWellFormed 0 (by omega)) (heq0 0 (by omega)) (by simp)
-    |>.selectorArmNotTakenAuto (cArmsWellFormed 1 (by omega)) (heq0 1 (by omega)) (by simp)
-  have h48 : ∃ k C, RD fork cBytecode I g (initState σ σ₀ g A I) ⟨48⟩
-      [cSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    refine ⟨k3 + 5 + 5, C3 + 22 + 22, ?_⟩
-    simpa [cFirstArmPc, nthArmPc, selArmNextPc, armTgtWidth, selArmJumpiPc,
-      selArmPushTgtPc, selArmEqPc, selArmPush4Pc] using h5
-  obtain ⟨_, _, h48rd⟩ := h48
-  exact evm_run h48rd with [
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+theorem cDecode_none_huge {t : TransitionDecl}
+    (ht : t = Reuse.fTransition ∨ t = Reuse.gTransition) {cd : ByteArray}
+    (hbig : 2 ^ 255 + 4 ≤ cd.size) :
+    decodeCalldata (t.params.map Param.name) (transitionSignature t).paramTypes cd = none := by
+  rcases ht with rfl | rfl <;> exact decodeCalldata_uint256_none_huge (x := "v") hbig
 
-/-- Calldata decode for `f(uint256)` succeeds when the one word argument is present. -/
-theorem cDecode_f_ok {I : ExecutionEnv}
-    (hsz36 : 36 ≤ I.calldata.size) (hbig : I.calldata.size < 2 ^ 255 + 4) :
-    decodeCalldata (Reuse.fTransition.params.map Param.name)
-        (transitionSignature Reuse.fTransition).paramTypes I.calldata = some (cArgStore I) := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = _
-  simpa [Reuse.uint256, abiUInt256, cArgStore, cArgValue, cArgWord, calldataWord]
-    using decodeCalldata_uint256_ok (cd := I.calldata) (x := "v") hsz36 hbig
+/-- The `f` arm's `EQ` against the selector word is Stele's 4-byte comparison. -/
+theorem cFEvmSelector (msg : Message fork) (hsz : 4 ≤ msg.data.size) :
+    equal (3017696395 : U256) (solcSelectorWord msg) =
+      if (cFSel == msg.data.extract 0 4) then 1 else 0 :=
+  solcSelectorWord_equal msg hsz (sel := cFSel) rfl
 
-/-- Calldata decode for `g(uint256)` succeeds when the one word argument is present. -/
-theorem cDecode_g_ok {I : ExecutionEnv}
-    (hsz36 : 36 ≤ I.calldata.size) (hbig : I.calldata.size < 2 ^ 255 + 4) :
-    decodeCalldata (Reuse.gTransition.params.map Param.name)
-        (transitionSignature Reuse.gTransition).paramTypes I.calldata = some (cArgStore I) := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = _
-  simpa [Reuse.uint256, abiUInt256, cArgStore, cArgValue, cArgWord, calldataWord]
-    using decodeCalldata_uint256_ok (cd := I.calldata) (x := "v") hsz36 hbig
+/-- The `g` arm's `EQ` against the selector word is Stele's 4-byte comparison. -/
+theorem cGEvmSelector (msg : Message fork) (hsz : 4 ≤ msg.data.size) :
+    equal (3827312202 : U256) (solcSelectorWord msg) =
+      if (cGSel == msg.data.extract 0 4) then 1 else 0 :=
+  solcSelectorWord_equal msg hsz (sel := cGSel) rfl
 
-/-- `f(uint256)` calldata decode fails when the argument word is incomplete. -/
-theorem cDecode_f_none_short {I : ExecutionEnv} (hshort : I.calldata.size < 36) :
-    decodeCalldata (Reuse.fTransition.params.map Param.name)
-        (transitionSignature Reuse.fTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = none
-  simpa [Reuse.uint256, abiUInt256]
-    using decodeCalldata_uint256_none_short (cd := I.calldata) (x := "v") hshort
+/-! ## Stele side -/
 
-/-- `g(uint256)` calldata decode fails when the argument word is incomplete. -/
-theorem cDecode_g_none_short {I : ExecutionEnv} (hshort : I.calldata.size < 36) :
-    decodeCalldata (Reuse.gTransition.params.map Param.name)
-        (transitionSignature Reuse.gTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = none
-  simpa [Reuse.uint256, abiUInt256]
-    using decodeCalldata_uint256_none_short (cd := I.calldata) (x := "v") hshort
+section Stele
 
-/-- `f(uint256)` calldata decode fails on the huge-size branch matching solc's signed check. -/
-theorem cDecode_f_none_huge {I : ExecutionEnv} (hbig : 2 ^ 255 + 4 ≤ I.calldata.size) :
-    decodeCalldata (Reuse.fTransition.params.map Param.name)
-        (transitionSignature Reuse.fTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = none
-  simpa [Reuse.uint256, abiUInt256]
-    using decodeCalldata_uint256_none_huge (cd := I.calldata) (x := "v") hbig
+/-- The word the shared `f` routine computes: `v * 2 + 1`. -/
+abbrev cFResult (v : U256) : U256 := v * 2 + 1
 
-/-- `g(uint256)` calldata decode fails on the huge-size branch matching solc's signed check. -/
-theorem cDecode_g_none_huge {I : ExecutionEnv} (hbig : 2 ^ 255 + 4 ≤ I.calldata.size) :
-    decodeCalldata (Reuse.gTransition.params.map Param.name)
-        (transitionSignature Reuse.gTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["v"] [Reuse.uint256] I.calldata = none
-  simpa [Reuse.uint256, abiUInt256]
-    using decodeCalldata_uint256_none_huge (cd := I.calldata) (x := "v") hbig
+theorem cFResult_toNat {v : U256} (hbound : 2 * v.toNat + 1 < 2 ^ 256) :
+    (cFResult v).toNat = 2 * v.toNat + 1 := by
+  rw [cFResult, add1_toNat (by rw [mul2_toNat (by omega)]; omega), mul2_toNat (by omega)]
 
-namespace Reasoning.Theory
-
-
-end Reasoning.Theory
-
-namespace Reasoning.Reach
-
-/-- Reuse's Solidity checked-arithmetic panic block at pc 161. -/
-theorem RD.cPanicOverflowRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {R : List UInt256} {mem : ByteArray} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨161⟩ R mem (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 2 ≤ 1024) :
-    RDrev fork cBytecode g s0 := by
-  have hsel : UInt256.shiftLeft (⟨0x4e487b71⟩ : UInt256) ⟨224⟩ = cPanicSelector := by
-    decide
-  have rd168₀ := evm_run h with [
-    jumpdest, push4 ⟨0x4e487b71⟩, push1 ⟨224⟩, shl, push0 ]
-  have rd168 := rd168₀
-  rw [hsel] at rd168
-  have rd171 := evm_run rd168 with [
-    raw mstore 0 (cPanicMem0 mem) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨17⟩, push1 ⟨4⟩ ]
-  have rd176 := evm_run rd171 with [
-    raw mstore 0 (cPanicMem mem) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨36⟩, push0 ]
-  exact rd176.rev 0 (by decide) mem_cost (by evm_ov)
-
-/-- Reuse's solc checked multiply routine at pc 181, specialized to `v * 2`. -/
-theorem RD.cCheckedMul2 {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨181⟩ (⟨2⟩ :: v :: ret :: R) mem aw rdata acc k C)
-    (hmul : 2 * v.toNat < UInt256.size)
-    (hret : (D_J cBytecode 0).contains ret = true) (hov : R.length + 10 ≤ 1024) :
-    ∃ k' C', RD fork cBytecode ee g s0 ret (UInt256.mul v ⟨2⟩ :: R) mem aw rdata acc k' C' := by
-  have hcond :
-      UInt256.lor
-          (UInt256.eq v (UInt256.div (UInt256.mul v ⟨2⟩) ⟨2⟩))
-          (UInt256.isZero ⟨2⟩) ≠ ⟨0⟩ := by
-    rw [Reasoning.Theory.cDiv_mul2 hmul, uInt256_eq_self]
-    decide
-  exact ⟨_, _, evm_run h with [
-    jumpdest, dup1, dup3, mul, dup2, iszero, dup3, dup3, div, dup5, eq, or,
-    push1 ⟨121⟩, jumpiT hcond (by jump_dest),
-    jumpdest, swap3, swap2, pop, pop, jump hret ]⟩
-
-/-- Reuse's checked multiply routine panics when `v * 2` overflows. -/
-theorem RD.cCheckedMul2_overflow {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨181⟩ (⟨2⟩ :: v :: ret :: R) mem (UInt256.ofNat 3)
-      rdata acc k C)
-    (hover : UInt256.size ≤ 2 * v.toNat) (hov : R.length + 10 ≤ 1024) :
-    RDrev fork cBytecode g s0 := by
-  have heq : UInt256.eq v (UInt256.div (UInt256.mul v ⟨2⟩) ⟨2⟩) = ⟨0⟩ :=
-    Reasoning.Theory.cEq_mul2_div_overflow hover
-  have hcond :
-      UInt256.lor
-          (UInt256.eq v (UInt256.div (UInt256.mul v ⟨2⟩) ⟨2⟩))
-          (UInt256.isZero ⟨2⟩) = ⟨0⟩ := by
-    rw [heq]
-    decide
-  have rd193₀ := evm_run h with [
-    jumpdest, dup1, dup3, mul, dup2, iszero, dup3, dup3, div, dup5, eq, or ]
-  have rd193 := rd193₀
-  rw [hcond] at rd193
-  have rd196 := evm_run rd193 with [ push1 ⟨121⟩, jumpiNT (by decide) ]
-  have rd161 := evm_run rd196 with [ push1 ⟨121⟩, push1 ⟨161⟩, jump (by jump_dest) ]
-  exact RD.cPanicOverflowRevert rd161 (by evm_ov)
-
-/-- Reuse's solc checked add routine at pc 201, specialized to `v + 1`. -/
-theorem RD.cCheckedAdd1 {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨201⟩ (⟨1⟩ :: v :: ret :: R) mem aw rdata acc k C)
-    (hadd : v.toNat + 1 < UInt256.size)
-    (hret : (D_J cBytecode 0).contains ret = true) (hov : R.length + 7 ≤ 1024) :
-    ∃ k' C', RD fork cBytecode ee g s0 ret ((v + ⟨1⟩) :: R) mem aw rdata acc k' C' := by
-  have hsum : (v + ⟨1⟩).toNat = v.toNat + 1 := add1_toNat hadd
-  have hgt : UInt256.gt ⟨1⟩ (v + ⟨1⟩) = ⟨0⟩ :=
-    Reasoning.Theory.ugt_zero (by
-      change 1 ≤ (v + ⟨1⟩).toNat
-      rw [hsum]
-      omega)
-  have hcond : UInt256.isZero (UInt256.gt ⟨1⟩ (v + ⟨1⟩)) ≠ ⟨0⟩ := by
-    rw [hgt]
-    decide
-  exact ⟨_, _, evm_run h with [
-    jumpdest, dup1, dup3, add, dup1, dup3, gt, iszero,
-    push1 ⟨121⟩, jumpiT hcond (by jump_dest),
-    jumpdest, swap3, swap2, pop, pop, jump hret ]⟩
-
-/-- Reuse's checked add routine panics when `v + 1` overflows. -/
-theorem RD.cCheckedAdd1_overflow {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨201⟩ (⟨1⟩ :: v :: ret :: R) mem (UInt256.ofNat 3)
-      rdata acc k C)
-    (hover : UInt256.size ≤ v.toNat + 1) (hov : R.length + 7 ≤ 1024) :
-    RDrev fork cBytecode g s0 := by
-  have hgt : UInt256.gt ⟨1⟩ (v + ⟨1⟩) = ⟨1⟩ :=
-    Reasoning.Theory.cAdd1_overflow_gt hover
-  have rd208₀ := evm_run h with [
-    jumpdest, dup1, dup3, add, dup1, dup3, gt ]
-  have rd208 := rd208₀
-  rw [hgt] at rd208
-  have rd209₀ := evm_run rd208 with [ iszero ]
-  have rd209 := rd209₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd209
-  have rd212 := evm_run rd209 with [ push1 ⟨121⟩, jumpiNT (by decide) ]
-  have rd161 := evm_run rd212 with [ push1 ⟨121⟩, push1 ⟨161⟩, jump (by jump_dest) ]
-  exact RD.cPanicOverflowRevert rd161 (by evm_ov)
-
-/-- The shared `f` routine at pc 102, used by both external `f` and internal `g`. -/
-theorem RD.cFRoutine {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨102⟩ (v :: ret :: R) mem aw rdata acc k C)
-    (hbound : 2 * v.toNat + 1 < UInt256.size)
-    (hret : (D_J cBytecode 0).contains ret = true) (hov : R.length + 13 ≤ 1024) :
-    ∃ k' C', RD fork cBytecode ee g s0 ret ((UInt256.mul v ⟨2⟩ + ⟨1⟩) :: R)
-      mem aw rdata acc k' C' := by
-  have hmul : 2 * v.toNat < UInt256.size := by omega
-  have hprod : (UInt256.mul v ⟨2⟩).toNat = 2 * v.toNat := mul2_toNat hmul
-  have hadd : (UInt256.mul v ⟨2⟩).toNat + 1 < UInt256.size := by
-    rw [hprod]
-    exact hbound
-  have rd181 := evm_run h with [
-    jumpdest, push0, push1 ⟨112⟩, dup3, push1 ⟨2⟩, push1 ⟨181⟩,
-    jump (by jump_dest) ]
-  obtain ⟨_, _, rd112⟩ := RD.cCheckedMul2 rd181 hmul (by jump_dest) (by evm_ov)
-  have rd201 := evm_run rd112 with [
-    jumpdest, push1 ⟨121⟩, swap1, push1 ⟨1⟩, push1 ⟨201⟩, jump (by jump_dest) ]
-  obtain ⟨_, _, rd121⟩ := RD.cCheckedAdd1 rd201 hadd (by jump_dest) (by evm_ov)
-  exact ⟨_, _, evm_run rd121 with [
-    jumpdest, swap3, swap2, pop, pop, jump hret ]⟩
-
-/-- The shared `f` routine panics when checked arithmetic would overflow. -/
-theorem RD.cFRoutine_overflow {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨102⟩ (v :: ret :: R) mem (UInt256.ofNat 3) rdata acc k C)
-    (hover : UInt256.size ≤ 2 * v.toNat + 1) (hov : R.length + 13 ≤ 1024) :
-    RDrev fork cBytecode g s0 := by
-  have rd181 := evm_run h with [
-    jumpdest, push0, push1 ⟨112⟩, dup3, push1 ⟨2⟩, push1 ⟨181⟩,
-    jump (by jump_dest) ]
-  by_cases hmulOver : UInt256.size ≤ 2 * v.toNat
-  · exact RD.cCheckedMul2_overflow rd181 hmulOver (by evm_ov)
-  · have hmul : 2 * v.toNat < UInt256.size := by
-      omega
-    have hprod : (UInt256.mul v ⟨2⟩).toNat = 2 * v.toNat := mul2_toNat hmul
-    have haddOver : UInt256.size ≤ (UInt256.mul v ⟨2⟩).toNat + 1 := by
-      rw [hprod]
-      exact hover
-    obtain ⟨_, _, rd112⟩ := RD.cCheckedMul2 rd181 hmul (by jump_dest) (by evm_ov)
-    have rd201 := evm_run rd112 with [
-      jumpdest, push1 ⟨121⟩, swap1, push1 ⟨1⟩, push1 ⟨201⟩, jump (by jump_dest) ]
-    exact RD.cCheckedAdd1_overflow rd201 haddOver (by evm_ov)
-
-/-- External return wrapper at pc 67: ABI-encode and return one `uint256` word. -/
-theorem RD.cEncodeReturn {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {val : UInt256} {Rt : List UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨67⟩ (val :: Rt) solcFreePtrMem (UInt256.ofNat 3) rdata acc k C)
-    (hov : Rt.length + 4 ≤ 1024) :
-    RDret fork cBytecode g s0 acc (UInt256.toByteArray val) :=
-  evm_run h with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide) mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2,
-    raw mstore 6 (solcReturnMem val) (UInt256.ofNat 5) (by decide) mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide) mem_cost
-      (solcReturnMem_mload64 val)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray val) (by decide) mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-        show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide,
-        solcReturnMem_read128])
-      (by evm_ov) ]
-
-/-- Reuse's shared one-`uint256` ABI decoder at pc 139, returning to a dynamic address. -/
-theorem RD.cDecodeUint256 {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {de ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨139⟩ (⟨4⟩ :: de :: ret :: R) mem aw rdata acc k C)
-    (hsltval : UInt256.slt (UInt256.sub de ⟨4⟩) ⟨32⟩ = ⟨0⟩)
-    (hret : (D_J cBytecode 0).contains ret = true) (hov : R.length + 15 ≤ 1024) :
-    ∃ k' C', RD fork cBytecode ee g s0 ret
-      (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32) :: R)
-      mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push1 ⟨154⟩,
-    jumpiT (by rw [hsltval]; decide) (by jump_dest),
-    jumpdest, pop, calldataload, swap2, swap1, pop, jump hret ]⟩
-
-/-- Reuse's ABI decoder failure path at pc 139 (`calldata` too short or huge). -/
-theorem RD.cDecodeUint256_revert {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {de ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork cBytecode ee g s0 ⟨139⟩ (⟨4⟩ :: de :: ret :: R) mem aw rdata acc k C)
-    (hsltval : UInt256.slt (UInt256.sub de ⟨4⟩) ⟨32⟩ = ⟨1⟩)
-    (hov : R.length + 15 ≤ 1024) :
-    RDrev fork cBytecode g s0 :=
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push1 ⟨154⟩,
-    jumpiNT (by rw [hsltval]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-end Reasoning.Reach
-
-/-- External `f(uint256)` wrapper: dispatch and decode, then jump into the shared `f` routine. -/
-theorem cX_f_to102 {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (hmatch : (cSelBytes 0 == I.calldata.extract 0 4) = true) :
-    ∃ k C, RD fork cBytecode I g (initState σ σ₀ g A I) ⟨102⟩
-        [cArgWord I, ⟨67⟩, cSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-  obtain ⟨heq0, htake⟩ := cMatches 0 (by omega) (by omega) hmatch
-  obtain ⟨k, C, rd52⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 0 (by omega) ⟨52⟩ hcode hwv (by omega)
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd52 with [
-    jumpdest, push1 ⟨67⟩, push1 ⟨63⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hsz255 hsize
-  obtain ⟨k1, C1, rd63⟩ := RD.cDecodeUint256 rd139 hsltval (by jump_dest) (by evm_ov)
-  exact ⟨_, _, evm_run rd63 with [
-    jumpdest, push1 ⟨102⟩, jump (by jump_dest) ]⟩
-
-/-- External `g(uint256)` wrapper: dispatch and decode, then jump to `g`'s body at pc 127. -/
-theorem cX_g_to127 {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (_hfmiss : (cSelBytes 0 == I.calldata.extract 0 4) = false)
-    (hgmatch : (cSelBytes 1 == I.calldata.extract 0 4) = true) :
-    ∃ k C, RD fork cBytecode I g (initState σ σ₀ g A I) ⟨127⟩
-        [cArgWord I, ⟨100⟩, cSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-  obtain ⟨heq0, htake⟩ := cMatches 1 (by omega) (by omega) hgmatch
-  obtain ⟨k, C, rd85⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 1 (by omega) ⟨85⟩ hcode hwv (by omega)
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd85 with [
-    jumpdest, push1 ⟨100⟩, push1 ⟨96⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hsz255 hsize
-  obtain ⟨k1, C1, rd96⟩ := RD.cDecodeUint256 rd139 hsltval (by jump_dest) (by evm_ov)
-  exact ⟨_, _, evm_run rd96 with [
-    jumpdest, push1 ⟨127⟩, jump (by jump_dest) ]⟩
-
-/-- `g`'s body performs an internal jump into the same shared `f` routine at pc 102. -/
-theorem cX_g_internalCall_to102 {σ σ₀ A I} {g : Sat256} {k C : ℕ}
-    (rd127 : RD fork cBytecode I g (initState σ σ₀ g A I) ⟨127⟩
-        [cArgWord I, ⟨100⟩, cSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C) :
-    ∃ k' C', RD fork cBytecode I g (initState σ σ₀ g A I) ⟨102⟩
-        [cArgWord I, ⟨134⟩, cArgWord I, ⟨100⟩, cSelWord I] solcFreePtrMem
-        (UInt256.ofNat 3) ByteArray.empty σ k' C' := by
-  exact ⟨_, _, evm_run rd127 with [
-    jumpdest, push1 ⟨134⟩, dup2, push1 ⟨102⟩, jump (by jump_dest) ]⟩
-
-/-- External `f(uint256)` happy path: decode, run the shared routine, encode one word. -/
-theorem cX_f_success {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (hmatch : (cSelBytes 0 == I.calldata.extract 0 4) = true)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size) :
-    RDret fork cBytecode g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (cFResultWord I)) := by
-  obtain ⟨_, _, rd102⟩ := cX_f_to102 (g := g) hcode hwv hsz36 hsz255 hsize hmatch
-  obtain ⟨_, _, rd67⟩ := RD.cFRoutine rd102 hbound (by jump_dest) (by evm_ov)
-  exact RD.cEncodeReturn rd67 (by evm_ov)
-
-/-- External `f(uint256)` overflow path: the shared routine panics. -/
-theorem cX_f_overflow {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (hmatch : (cSelBytes 0 == I.calldata.extract 0 4) = true)
-    (hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd102⟩ := cX_f_to102 (g := g) hcode hwv hsz36 hsz255 hsize hmatch
-  exact RD.cFRoutine_overflow rd102 hover (by evm_ov)
-
-/-- External `g(uint256)` happy path: reuse `f`'s routine and store its result in slot 0.  With
-    write permission the run returns; in static mode it halts at that `SSTORE`. -/
-theorem cX_g_success {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (hfmiss : (cSelBytes 0 == I.calldata.extract 0 4) = false)
-    (hgmatch : (cSelBytes 1 == I.calldata.extract 0 4) = true)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size) :
-    (I.perm = true ∧ RDret fork cBytecode g (initState σ σ₀ g A I)
-      (sstoreAccountMap I.codeOwner σ ⟨0⟩ (cFResultWord I)) ByteArray.empty)
-    ∨ (I.perm = false ∧ RDstatic fork cBytecode g (initState σ σ₀ g A I)) := by
-  obtain ⟨_, _, rd127⟩ :=
-    cX_g_to127 (fork := fork) (σ := σ) (σ₀ := σ₀) (A := A) (g := g)
-      hcode hwv hsz36 hsz255 hsize hfmiss hgmatch
-  obtain ⟨_, _, rd102⟩ := cX_g_internalCall_to102 (fork := fork) rd127
-  obtain ⟨_, _, rd134⟩ := RD.cFRoutine (fork := fork) rd102 hbound (by jump_dest) (by evm_ov)
-  have rd136 := evm_run rd134 with [ jumpdest, push0 ]
-  by_cases hp : I.perm = true
-  · obtain ⟨_, _, rd137⟩ := RD.sstore rd136 hp (by decide) (by evm_ov)
-    have rd100 := evm_run rd137 with [ pop, jump (by jump_dest), jumpdest ]
-    exact Or.inl ⟨hp, rd100.stop (by decide) (by evm_ov)⟩
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, RD.sstoreStatic rd136 hpf (by decide) (by evm_ov)⟩
-
-/-- External `g(uint256)` overflow path: the internal call to `f` panics before storage writes. -/
-theorem cX_g_overflow {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz36 : 36 ≤ I.calldata.size) (hsz255 : I.calldata.size < 2 ^ 255 + 4)
-    (hsize : I.calldata.size < UInt256.size)
-    (hfmiss : (cSelBytes 0 == I.calldata.extract 0 4) = false)
-    (hgmatch : (cSelBytes 1 == I.calldata.extract 0 4) = true)
-    (hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd127⟩ :=
-    cX_g_to127 (σ := σ) (σ₀ := σ₀) (A := A) (g := g)
-      hcode hwv hsz36 hsz255 hsize hfmiss hgmatch
-  obtain ⟨_, _, rd102⟩ := cX_g_internalCall_to102 rd127
-  exact RD.cFRoutine_overflow rd102 hover (by evm_ov)
-
-/-! ## Decode-failure traces -/
-
-/-- External `f(uint256)`: selector matched, but the `uint256` word is incomplete. -/
-theorem cX_f_shortarg {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hshort : I.calldata.size < 36)
-    (hmatch : (cSelBytes 0 == I.calldata.extract 0 4) = true) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨heq0, htake⟩ := cMatches 0 (by omega) hsz4 hmatch
-  obtain ⟨_, _, rd52⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 0 (by omega) ⟨52⟩ hcode hwv hsz4
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd52 with [
-    jumpdest, push1 ⟨67⟩, push1 ⟨63⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
-  exact RD.cDecodeUint256_revert rd139 hsltval (by evm_ov)
-
-/-- External `f(uint256)`: selector matched, but solc's signed length check rejects huge calldata. -/
-theorem cX_f_hugearg {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
-    (hmatch : (cSelBytes 0 == I.calldata.extract 0 4) = true) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨heq0, htake⟩ := cMatches 0 (by omega) hsz4 hmatch
-  obtain ⟨_, _, rd52⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 0 (by omega) ⟨52⟩ hcode hwv hsz4
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd52 with [
-    jumpdest, push1 ⟨67⟩, push1 ⟨63⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_32 hbig hsize
-  exact RD.cDecodeUint256_revert rd139 hsltval (by evm_ov)
-
-/-- External `g(uint256)`: selector matched, but the `uint256` word is incomplete. -/
-theorem cX_g_shortarg {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hshort : I.calldata.size < 36)
-    (_hfmiss : (cSelBytes 0 == I.calldata.extract 0 4) = false)
-    (hgmatch : (cSelBytes 1 == I.calldata.extract 0 4) = true) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨heq0, htake⟩ := cMatches 1 (by omega) hsz4 hgmatch
-  obtain ⟨_, _, rd85⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 1 (by omega) ⟨85⟩ hcode hwv hsz4
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd85 with [
-    jumpdest, push1 ⟨100⟩, push1 ⟨96⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
-  exact RD.cDecodeUint256_revert rd139 hsltval (by evm_ov)
-
-/-- External `g(uint256)`: selector matched, but solc's signed length check rejects huge calldata. -/
-theorem cX_g_hugearg {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
-    (_hfmiss : (cSelBytes 0 == I.calldata.extract 0 4) = false)
-    (hgmatch : (cSelBytes 1 == I.calldata.extract 0 4) = true) :
-    RDrev fork cBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨heq0, htake⟩ := cMatches 1 (by omega) hsz4 hgmatch
-  obtain ⟨_, _, rd85⟩ :=
-    cReachBody (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := g) 1 (by omega) ⟨85⟩ hcode hwv hsz4
-      hsize heq0 htake (by jump_dest) (by decide)
-  have rd139 := evm_run rd85 with [
-    jumpdest, push1 ⟨100⟩, push1 ⟨96⟩, calldatasize, push1 ⟨4⟩, push1 ⟨139⟩,
-    jump (by jump_dest) ]
-  have hsltval :
-      UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_32 hbig hsize
-  exact RD.cDecodeUint256_revert rd139 hsltval (by evm_ov)
-
-/-! ## Source-side body obligations -/
-
-theorem cFResultWord_toNat {I : ExecutionEnv}
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size) :
-    (cFResultWord I).toNat = 2 * (cArgWord I).toNat + 1 := by
-  unfold cFResultWord
-  have hmul : 2 * (cArgWord I).toNat < UInt256.size := by omega
-  have hprod : (UInt256.mul (cArgWord I) ⟨2⟩).toNat = 2 * (cArgWord I).toNat :=
-    mul2_toNat hmul
-  have hadd : (UInt256.mul (cArgWord I) ⟨2⟩).toNat + 1 < UInt256.size := by
-    rw [hprod]
-    exact hbound
-  rw [add1_toNat hadd, hprod]
-
-theorem cArgStore_v (I : ExecutionEnv) :
-    (cArgStore I).get? "v" = some (cArgValue I) := by
-  simp [cArgStore, cArgValue]
-
-theorem cEvalFReturn_ok (evm : EVM.State) (I : ExecutionEnv)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size) :
-    evalExpr? cConfig { contract := Reuse.cContract, locals := cArgStore I } evm
+/-- `f`'s range-checked return expression evaluates to the routine's word. -/
+theorem cEvalFReturn_ok {L imms : Stele.Store} {evm : Evm fork Nat} {v : U256}
+    (hv : L.get? "v" = some (.int (Int.ofNat v.toNat))) (hbound : 2 * v.toNat + 1 < 2 ^ 256) :
+    evalExpr? cConfig { contract := Reuse.cContract, locals := L, immutables := imms } evm
       (.inRange Reuse.uint256Int
         (.binary .add (.binary .mul (.var "v") (.intLit 2)) (.intLit 1))) =
-      .ok (cFResultValue I) := by
-  have hres := cFResultWord_toNat (I := I) hbound
-  have hnotNeg : ¬ Int.ofNat (cArgWord I).toNat * 2 + 1 < 0 := by
-    have hn : 0 ≤ Int.ofNat (cArgWord I).toNat := Int.natCast_nonneg _
-    nlinarith
-  have hnotGe : ¬ Int.ofNat (cArgWord I).toNat * 2 + 1 ≥ (2 : Int) ^ 256 := by
-    have hlt : Int.ofNat (2 * (cArgWord I).toNat + 1) < (2 : Int) ^ 256 :=
-      Int.ofNat_lt.mpr (by simpa [UInt256.size] using hbound)
-    have heq : Int.ofNat (2 * (cArgWord I).toNat + 1) =
-        Int.ofNat (cArgWord I).toNat * 2 + 1 := by
-      rw [show 2 * (cArgWord I).toNat + 1 = (cArgWord I).toNat * 2 + 1 by omega]
-      simp
-    omega
-  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure]
-  rw [cArgStore_v]
-  simp only [evalBinaryOp?, Reuse.uint256Int]
-  rw [show (decide (Int.ofNat (cArgWord I).toNat * 2 + 1 < 0) ||
-        decide (Int.ofNat (cArgWord I).toNat * 2 + 1 ≥ (2 : Int) ^ 256)) = false by
-      rw [decide_eq_false hnotNeg, decide_eq_false hnotGe]
-      rfl]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  simp only [cFResultValue]
-  rw [hres]
-  rw [show Int.ofNat (2 * (cArgWord I).toNat + 1) =
-      Int.ofNat (cArgWord I).toNat * 2 + 1 by
-      rw [show 2 * (cArgWord I).toNat + 1 = (cArgWord I).toNat * 2 + 1 by omega]
-      simp]
+      .ok (.int (Int.ofNat (cFResult v).toNat)) := by
+  have he : Int.ofNat v.toNat * 2 + 1 = Int.ofNat (cFResult v).toNat := by
+    rw [cFResult_toNat hbound]; simp only [Int.ofNat_eq_natCast]; push_cast; ring
+  have hlt : ¬ (Int.ofNat v.toNat * 2 + 1 < 0 ∨ Int.ofNat v.toNat * 2 + 1 ≥ (2 : Int) ^ 256) := by
+    rw [he]; simp only [Int.ofNat_eq_natCast]
+    have := (cFResult v).isLt; omega
+  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure, hv, evalBinaryOp?,
+    Reuse.uint256Int]
+  rw [ite_eq_right (by simpa using hlt), he]
 
-theorem cEvalFReturn_revert (evm : EVM.State) (I : ExecutionEnv)
-    (hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1) :
-    evalExpr? cConfig { contract := Reuse.cContract, locals := cArgStore I } evm
+/-- `f`'s range check fails when `v * 2 + 1` does not fit 256 bits. -/
+theorem cEvalFReturn_revert {L imms : Stele.Store} {evm : Evm fork Nat} {v : U256}
+    (hv : L.get? "v" = some (.int (Int.ofNat v.toNat))) (hover : 2 ^ 256 ≤ 2 * v.toNat + 1) :
+    evalExpr? cConfig { contract := Reuse.cContract, locals := L, immutables := imms } evm
       (.inRange Reuse.uint256Int
         (.binary .add (.binary .mul (.var "v") (.intLit 2)) (.intLit 1))) = .revert := by
-  have hge : Int.ofNat (cArgWord I).toNat * 2 + 1 ≥ (2 : Int) ^ 256 := by
-    have hge' : (2 : Int) ^ 256 ≤ Int.ofNat (2 * (cArgWord I).toNat + 1) :=
-      Int.ofNat_le.mpr (by simpa [UInt256.size] using hover)
-    have heq : Int.ofNat (2 * (cArgWord I).toNat + 1) =
-        Int.ofNat (cArgWord I).toNat * 2 + 1 := by
-      rw [show 2 * (cArgWord I).toNat + 1 = (cArgWord I).toNat * 2 + 1 by omega]
-      simp
-    omega
-  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure]
-  rw [cArgStore_v]
-  simp only [evalBinaryOp?, Reuse.uint256Int]
-  rw [show (decide (Int.ofNat (cArgWord I).toNat * 2 + 1 < 0) ||
-        decide (Int.ofNat (cArgWord I).toNat * 2 + 1 ≥ (2 : Int) ^ 256)) = true by
-      rw [decide_eq_true hge]
-      simp]
-  rfl
+  have hge : Int.ofNat v.toNat * 2 + 1 ≥ (2 : Int) ^ 256 := by
+    simp only [Int.ofNat_eq_natCast]; omega
+  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure, hv, evalBinaryOp?,
+    Reuse.uint256Int]
+  rw [ite_eq_left (by simp; omega)]
 
-theorem cFBodyReturns (evm : EVM.State) (I : ExecutionEnv)
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore I) Reuse.fTransition.body
-      (.returned { contract := Reuse.cContract, locals := cArgStore I } evm
-        (some [(cFResultValue I)])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true hwv)).returns
-      (cEvalFReturn_ok evm I hbound)
+/-- `f`'s body returns `v * 2 + 1`. -/
+theorem cFBodyReturns {L imms : Stele.Store} (evm : Evm fork Nat) {v : U256}
+    (hwv : evm.message.value = 0) (hv : L.get? "v" = some (.int (Int.ofNat v.toNat)))
+    (hbound : 2 * v.toNat + 1 < 2 ^ 256) :
+    ExecTransitionBody fork cConfig Reuse.cContract evm L Reuse.fTransition.body
+      (.returned { contract := Reuse.cContract, locals := L, immutables := imms } evm
+        (some [.int (Int.ofNat (cFResult v).toNat)])) imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true hwv)).returns (cEvalFReturn_ok hv hbound)
 
-theorem cFBodyReverts_overflow (evm : EVM.State) (I : ExecutionEnv)
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore I) Reuse.fTransition.body
-      .reverted := by
-  exact ExecFuncBody.execBlockRevert <|
+/-- `f`'s body reverts on overflow. -/
+theorem cFBodyReverts_overflow {L imms : Stele.Store} (evm : Evm fork Nat) {v : U256}
+    (hwv : evm.message.value = 0) (hv : L.get? "v" = some (.int (Int.ofNat v.toNat)))
+    (hover : 2 ^ 256 ≤ 2 * v.toNat + 1) :
+    ExecTransitionBody fork cConfig Reuse.cContract evm L Reuse.fTransition.body .reverted imms :=
+  ExecFuncBody.execBlockRevert <|
     (ABlock.start.requireStep (evalCallvalueEq_true hwv)).run
-      (ExecBlock.consRevert (ExecStmt.returnRevert (by simp [evalExprs?, cEvalFReturn_revert evm I hover, EvalResult.bind, bind, pure])))
+      (ExecBlock.consRevert (ExecStmt.returnRevert (by
+        simp [evalExprs?, cEvalFReturn_revert (imms := imms) (evm := evm) hv hover,
+          EvalResult.bind, bind, pure])))
 
-abbrev cGStoreAfterF (I : ExecutionEnv) : Store :=
-  (cArgStore I).insert "r" (cFResultValue I)
+/-- `g`'s internal call `r := f(v)` returns `v * 2 + 1` into `r`. -/
+theorem cGInternalCall {imms : Stele.Store} (evm : Evm fork Nat) (cd : ByteArray)
+    (hwv : evm.message.value = 0) (hbound : 2 * (calldataWord cd 4).toNat + 1 < 2 ^ 256) :
+    ExecStmt fork cConfig { contract := Reuse.cContract, locals := cArgStore cd, immutables := imms }
+      evm (.internalCall "f" [.var "v"] "r")
+      (.ok { contract := Reuse.cContract
+             locals := (cArgStore cd).insert "r"
+               (.int (Int.ofNat (cFResult (calldataWord cd 4)).toNat))
+             immutables := imms } evm) :=
+  internalCallTransitionReturn (callee := Reuse.fTransition) (locals := cArgStore cd)
+    (argVals := [.int (Int.ofNat (calldataWord cd 4).toNat)])
+    (by simp only [evalExprs?, evalExpr?, EvalResult.ofOption, store_get_self, EvalResult.bind,
+      bind, pure])
+    rfl rfl (cFBodyReturns evm hwv (store_get_self _ _ _) hbound)
 
-theorem cGStoreAfterF_r (I : ExecutionEnv) :
-    (cGStoreAfterF I).get? "r" = some (cFResultValue I) := by
-  simp [cGStoreAfterF, cFResultValue]
-
-theorem cGStoreAfterF_s_none (I : ExecutionEnv) :
-    (cGStoreAfterF I).get? "s" = none := by
-  simp [cGStoreAfterF, cArgStore, cFResultValue, cArgValue]
-
-theorem cEvalArgs_v (evm : EVM.State) (I : ExecutionEnv) :
-    evalExprs? cConfig { contract := Reuse.cContract, locals := cArgStore I } evm [.var "v"] =
-      .ok [cArgValue I] := by
-  simp only [evalExprs?, evalExpr?, EvalResult.ofOption, cArgStore_v, EvalResult.bind, bind, pure]
-
-theorem cEvalR (evm : EVM.State) (I : ExecutionEnv) :
-    evalExpr? cConfig { contract := Reuse.cContract, locals := cGStoreAfterF I } evm (.var "r") =
-      .ok (cFResultValue I) := by
-  simp only [evalExpr?, EvalResult.ofOption, cGStoreAfterF_r]
-
-theorem cLookupF : lookupCallable? Reuse.cContract "f" = some Reuse.fTransition.toCallable := by
-  rfl
-
-theorem cBindFArg (I : ExecutionEnv) :
-    bindParams? Reuse.fTransition.toCallable.params [cArgValue I] = some (cArgStore I) := by
-  change bindParams? [{ name := "v", ty := Reuse.uint256 }] [cArgValue I] =
-    some ((∅ : Store).insert "v" (cArgValue I))
-  rfl
-
-theorem cStorageLocStore_uint256 (evm : EVM.State) (val : UInt256) :
-    storageLocStore evm Reuse.sLoc (.int (Int.ofNat val.toNat)) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ val) := by
-  exact storageLocStore_uint256 evm ⟨0⟩ val
-
-theorem cAssignS (evm : EVM.State) (I : ExecutionEnv) :
-    assignStorageRef? cConfig { contract := Reuse.cContract, locals := cGStoreAfterF I } evm
-        .storage Reuse.sRef (cFResultValue I) =
-      .ok ({ contract := Reuse.cContract, locals := cGStoreAfterF I },
-        Stele.EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ (cFResultWord I)) := by
-  apply assignStorageRef_storage_scalar (hbackend := rfl)
-    (hleaf := Or.inl ⟨_, rfl⟩)
-    (er := ({ base := "s", steps := [] } : EvaledStorageRef))
-    (ty := .elem (.int Reuse.uint256Int)) (loc := Reuse.sLoc)
-  · exact cGStoreAfterF_s_none I
-  · simp [evalStorageRef, evalStorageRefSteps, Reuse.sRef, EvalResult.bind, bind, pure]
+/-- `s = r` writes the routine's word to slot 0. -/
+theorem cAssignS {imms : Stele.Store} (evm : Evm fork Nat) (cd : ByteArray) (w : U256) :
+    assignStorageRef? cConfig
+        { contract := Reuse.cContract
+          locals := (cArgStore cd).insert "r" (.int (Int.ofNat w.toNat))
+          immutables := imms } evm .storage Reuse.sRef (.int (Int.ofNat w.toNat)) =
+      .ok ({ contract := Reuse.cContract
+             locals := (cArgStore cd).insert "r" (.int (Int.ofNat w.toNat))
+             immutables := imms },
+           setOwnStorage evm ((ownStorage evm).store 0 w)) := by
+  refine assignStorageRef_storage_scalar (er := { base := "s", steps := [] })
+    (layout := cStorageLayout) (loc := uint256Loc 0)
+    (ty := .elem (.int Reuse.uint256Int)) ?_ ?_ ?_ rfl rfl (Or.inl ⟨_, rfl⟩) ?_
+  · simp [Reuse.sRef]
+  · simp [evalStorageRef, Reuse.sRef, bind, EvalResult.bind, pure]
   · simp [storageTypeAt?, Reuse.cContract]
-  · rfl
-  · exact cStorageLocStore_uint256 evm (cFResultWord I)
+  · rw [storageLocStore_uint256]; rfl
 
-theorem cGBodyReturns (evm : EVM.State) (I : ExecutionEnv)
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size)
-    (hperm : evm.executionEnv.perm = true) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore I) Reuse.gTransition.body
-      (.returned { contract := Reuse.cContract, locals := cGStoreAfterF I }
-        (Stele.EVM.storageStore evm evm.executionEnv.codeOwner ⟨0⟩ (cFResultWord I)) none) := by
-  refine ExecFuncBody.execBlockOK ?_
-  refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) ?_
-  have hcall : ExecStmt fork cConfig { contract := Reuse.cContract, locals := cArgStore I } evm
-      (.internalCall "f" [.var "v"] "r")
-      (.ok { contract := Reuse.cContract, locals := cGStoreAfterF I } evm) := by
-    simpa [cGStoreAfterF] using
-      internalCallTransitionReturn (cfg := cConfig)
-        (caller := { contract := Reuse.cContract, locals := cArgStore I })
-        (evm := evm) (calleeEvm := evm) (name := "f") (args := [.var "v"])
-        (retVar := "r") (argVals := [cArgValue I]) (callee := Reuse.fTransition)
-        (locals := cArgStore I)
-        (calleeStele := { contract := Reuse.cContract, locals := cArgStore I })
-        (value := cFResultValue I)
-        (cEvalArgs_v evm I) cLookupF (cBindFArg I) (cFBodyReturns evm I hwv hbound)
-  refine ExecBlock.consNormal hcall ?_
-  exact ExecBlock.consNormal (ExecStmt.assign
-    (hperm := by first | assumption | exact Or.inr ‹_› | exact Or.inl rfl)
-    (cEvalR evm I) (cAssignS evm I)) ExecBlock.nil
+/-- `g`'s body: `r := f(v)` then `s = r`. -/
+theorem cGBodyReturns {imms : Stele.Store} (evm : Evm fork Nat) (cd : ByteArray)
+    (hwv : evm.message.value = 0) (hbound : 2 * (calldataWord cd 4).toNat + 1 < 2 ^ 256)
+    (hstatic : evm.message.isStatic = false) :
+    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore cd) Reuse.gTransition.body
+      (.returned { contract := Reuse.cContract
+                   locals := (cArgStore cd).insert "r"
+                     (.int (Int.ofNat (cFResult (calldataWord cd 4)).toNat))
+                   immutables := imms }
+        (setOwnStorage evm ((ownStorage evm).store 0 (cFResult (calldataWord cd 4)))) none)
+      imms :=
+  ExecFuncBody.execBlockOK <|
+    ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) <|
+    ExecBlock.consNormal (cGInternalCall evm cd hwv hbound) <|
+    ExecBlock.consNormal (ExecStmt.assign (Or.inr hstatic)
+      (by simp only [evalExpr?, EvalResult.ofOption, store_get_self]) (cAssignS evm cd _))
+      ExecBlock.nil
 
 /-- Static mode: `g` halts at its storage write. -/
-theorem cGBodyStatic (evm : EVM.State) (I : ExecutionEnv)
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size)
-    (hperm : evm.executionEnv.perm = false) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore I) Reuse.gTransition.body
-      .staticViolation := by
-  refine ExecFuncBody.execBlockStatic ?_
-  refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) ?_
-  have hcall : ExecStmt fork cConfig { contract := Reuse.cContract, locals := cArgStore I } evm
-      (.internalCall "f" [.var "v"] "r")
-      (.ok { contract := Reuse.cContract, locals := cGStoreAfterF I } evm) := by
-    simpa [cGStoreAfterF] using
-      internalCallTransitionReturn (cfg := cConfig)
-        (caller := { contract := Reuse.cContract, locals := cArgStore I })
-        (evm := evm) (calleeEvm := evm) (name := "f") (args := [.var "v"])
-        (retVar := "r") (argVals := [cArgValue I]) (callee := Reuse.fTransition)
-        (locals := cArgStore I)
-        (calleeStele := { contract := Reuse.cContract, locals := cArgStore I })
-        (value := cFResultValue I)
-        (cEvalArgs_v evm I) cLookupF (cBindFArg I) (cFBodyReturns evm I hwv hbound)
-  refine ExecBlock.consNormal hcall ?_
-  exact ExecBlock.consStatic (ExecStmt.assignStatic (cEvalR evm I) (cAssignS evm I) hperm)
+theorem cGBodyStatic {imms : Stele.Store} (evm : Evm fork Nat) (cd : ByteArray)
+    (hwv : evm.message.value = 0) (hbound : 2 * (calldataWord cd 4).toNat + 1 < 2 ^ 256)
+    (hstatic : evm.message.isStatic = true) :
+    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore cd) Reuse.gTransition.body
+      .staticViolation imms :=
+  ExecFuncBody.execBlockStatic <|
+    ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) <|
+    ExecBlock.consNormal (cGInternalCall evm cd hwv hbound) <|
+    ExecBlock.consStatic (ExecStmt.assignStatic
+      (by simp only [evalExpr?, EvalResult.ofOption, store_get_self]) (cAssignS evm cd _) hstatic)
 
-theorem cGBodyReverts_overflow (evm : EVM.State) (I : ExecutionEnv)
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1) :
-    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore I) Reuse.gTransition.body
-      .reverted := by
-  refine ExecFuncBody.execBlockRevert ?_
-  refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) ?_
-  exact ExecBlock.consRevert <|
-    internalCallTransitionRevert (cfg := cConfig)
-      (caller := { contract := Reuse.cContract, locals := cArgStore I })
-      (evm := evm) (name := "f") (args := [.var "v"]) (retVar := "r")
-      (argVals := [cArgValue I]) (callee := Reuse.fTransition) (locals := cArgStore I)
-      (cEvalArgs_v evm I) cLookupF (cBindFArg I) (cFBodyReverts_overflow evm I hwv hover)
+/-- `g`'s body reverts when the internal call to `f` overflows. -/
+theorem cGBodyReverts_overflow {imms : Stele.Store} (evm : Evm fork Nat) (cd : ByteArray)
+    (hwv : evm.message.value = 0) (hover : 2 ^ 256 ≤ 2 * (calldataWord cd 4).toNat + 1) :
+    ExecTransitionBody fork cConfig Reuse.cContract evm (cArgStore cd) Reuse.gTransition.body
+      .reverted imms :=
+  ExecFuncBody.execBlockRevert <|
+    ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) <|
+    ExecBlock.consRevert <|
+      internalCallTransitionRevert
+        (caller := { contract := Reuse.cContract, locals := cArgStore cd, immutables := imms })
+        (callee := Reuse.fTransition) (locals := cArgStore cd)
+        (argVals := [.int (Int.ofNat (calldataWord cd 4).toNat)])
+        (by simp only [evalExprs?, evalExpr?, EvalResult.ofOption, store_get_self,
+          EvalResult.bind, bind, pure])
+        rfl rfl (cFBodyReverts_overflow evm hwv (store_get_self _ _ _) hover)
 
-theorem cUint256ReturnEncoding (I : ExecutionEnv) :
-    encodeReturnValue? Reuse.uint256 (cFResultValue I) =
-      some (UInt256.toByteArray (cFResultWord I)) := by
-  exact uint256ReturnEncoding (cFResultWord I)
+end Stele
 
-/-! ## Top-level revert obligations -/
+/-! ## The bytecode runs -/
 
-/-- No selector matches: the EVM falls through to the no-match revert and Stele does not dispatch. -/
-theorem cNoDispatch {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = cBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩)
-    (hnm : ∀ i, i < 2 → (cSelBytes i == I.calldata.extract 0 4) = false) :
-    runtimeRefinementFor fork cConfig Reuse.cContract
-      σ σ₀ g A I := by
-  by_cases hsz : 4 ≤ I.calldata.size
-  · exact (cX_noMatch (g := Sat256.ofUInt256 g) hcode hwv hsz hsize hnm).reEquivNoDispatch
-      hcode (cDispatch_none_nomatch hnm)
-  · have hshort : I.calldata.size < 4 := by omega
-    exact (cX_short (g := Sat256.ofUInt256 g) hcode hwv hshort).reEquivNoDispatch hcode
-      (cDispatch_none_short hshort)
+section Runs
 
-/-- Calldata shorter than a selector: the size guard reverts before dispatch. -/
-theorem cShortRevert {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = cBytecode) (_hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) (hsz : I.calldata.size < 4) :
-    runtimeRefinementFor fork cConfig Reuse.cContract
-      σ σ₀ g A I := by
-  exact (cX_short (g := Sat256.ofUInt256 g) hcode hwv hsz).reEquivNoDispatch hcode
-    (cDispatch_none_short hsz)
+open RuntimeBlocks
 
-/-- Non-zero callvalue: both Stele transition bodies and the bytecode revert as non-payable. -/
-theorem cNonPayable {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = cBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
-    runtimeRefinementFor fork cConfig Reuse.cContract
-      σ σ₀ g A I := by
-  exact (cX_callvalue_ne (g := Sat256.ofUInt256 g) hcode hwv).reEquivElim hcode
-    fun _ _ hrev => by
-      by_cases hdisp : dispatchMsg Reuse.cContract I.calldata = none
-      · exact reEquiv_noDispatch hdisp hrev
-      · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
-        have htmem : t ∈ Reuse.cContract.transitions := by
-          rw [dispatchMsg_eq_dispatchList Reuse.cContract I.calldata (by rfl)] at ht
-          exact dispatchList_some_mem ht
-        by_cases hdec : decodeCalldata (t.params.map Param.name)
-            (transitionSignature t).paramTypes I.calldata = none
-        · exact reEquiv_decodingFailed ht hdec hrev
-        · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
-          exact reEquiv_execution ht hca
-            (cBodyReverts_nonPayable t htmem
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I) callargs
-              (by simp only [initState]; exact hwv))
-            (by rw [hrev]; exact execResultsEquiv.revert rfl rfl)
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {mem rdata : ByteArray} {st : TransactionState}
+include hF
 
-/-- Runtime equivalence when the global non-payable guard accepts the call. -/
-theorem cReEquiv_callvalueZero {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = cBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) :
-    runtimeRefinementFor fork cConfig Reuse.cContract
-      σ σ₀ g A I := by
-  by_cases hselShort : I.calldata.size < 4
-  · exact cShortRevert hcode hsize hwv hselShort
-  · have hsz4 : 4 ≤ I.calldata.size := by omega
-    by_cases hf : (cSelBytes 0 == I.calldata.extract 0 4) = true
-    · have hd := cDispatch_f (cd := I.calldata) hf
-      by_cases hsz36 : 36 ≤ I.calldata.size
-      · by_cases hbig : I.calldata.size < 2 ^ 255 + 4
-        · have hdec := cDecode_f_ok (I := I) hsz36 hbig
-          by_cases hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size
-          · have hbody := cFBodyReturns (fork := fork)
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-              (by simp only [initState]; exact hwv) hbound
-            exact (cX_f_success (g := Sat256.ofUInt256 g) hcode hwv hsz36 hbig hsize hf
-                hbound).reEquivExecution hcode hd hdec hbody
-              (returnEquiv_of_encode (cUint256ReturnEncoding I))
-          · have hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1 := by omega
-            have hbody := cFBodyReverts_overflow (fork := fork)
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-              (by simp only [initState]; exact hwv) hover
-            exact (cX_f_overflow (g := Sat256.ofUInt256 g) hcode hwv hsz36 hbig hsize hf
-                hover).reEquivExecutionRevert hcode hd hdec hbody
-        · have hbigge : 2 ^ 255 + 4 ≤ I.calldata.size := by omega
-          have hdec := cDecode_f_none_huge (I := I) hbigge
-          exact (cX_f_hugearg (g := Sat256.ofUInt256 g) hcode hwv hsz4 hsize hbigge
-              hf).reEquivDecodingFailed hcode hd hdec
-      · have hshort : I.calldata.size < 36 := by omega
-        have hdec := cDecode_f_none_short (I := I) hshort
-        exact (cX_f_shortarg (g := Sat256.ofUInt256 g) hcode hwv hsz4 hsize hshort
-            hf).reEquivDecodingFailed hcode hd hdec
-    · rw [Bool.not_eq_true] at hf
-      by_cases hg : (cSelBytes 1 == I.calldata.extract 0 4) = true
-      · have hd := cDispatch_g (cd := I.calldata) hf hg
-        by_cases hsz36 : 36 ≤ I.calldata.size
-        · by_cases hbig : I.calldata.size < 2 ^ 255 + 4
-          · have hdec := cDecode_g_ok (I := I) hsz36 hbig
-            by_cases hbound : 2 * (cArgWord I).toNat + 1 < UInt256.size
-            · by_cases hperm : I.perm = true
-              · have hbody := cGBodyReturns (fork := fork) (hperm := hperm)
-                  (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-                  (by simp only [initState]; exact hwv) hbound
-                exact (permSplit_true hperm (cX_g_success (g := Sat256.ofUInt256 g) hcode hwv
-                    hsz36 hbig hsize hf hg hbound)).reEquivExecutionGen hcode hd hdec hbody
-                  (by rw [storageStore_accountMap]; simp [initState])
-                  (returnEquiv.fallthrough rfl rfl (by native_decide))
-              · have hpf : I.perm = false := by simpa using hperm
-                have hbody := cGBodyStatic (fork := fork)
-                  (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-                  (by simp only [initState]; exact hwv) hbound
-                  (by simp only [initState]; exact hpf)
-                exact (permSplit_false hpf (cX_g_success (g := Sat256.ofUInt256 g) hcode hwv
-                    hsz36 hbig hsize hf hg hbound)).reEquivStaticHalt hcode hd hdec hbody
-            · have hover : UInt256.size ≤ 2 * (cArgWord I).toNat + 1 := by omega
-              have hbody := cGBodyReverts_overflow (fork := fork)
-                (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-                (by simp only [initState]; exact hwv) hover
-              exact (cX_g_overflow (g := Sat256.ofUInt256 g) hcode hwv hsz36 hbig hsize
-                  hf hg hover).reEquivExecutionRevert hcode hd hdec hbody
-          · have hbigge : 2 ^ 255 + 4 ≤ I.calldata.size := by omega
-            have hdec := cDecode_g_none_huge (I := I) hbigge
-            exact (cX_g_hugearg (g := Sat256.ofUInt256 g) hcode hwv hsz4 hsize hbigge
-                hf hg).reEquivDecodingFailed hcode hd hdec
-        · have hshort : I.calldata.size < 36 := by omega
-          have hdec := cDecode_g_none_short (I := I) hshort
-          exact (cX_g_shortarg (g := Sat256.ofUInt256 g) hcode hwv hsz4 hsize hshort
-              hf hg).reEquivDecodingFailed hcode hd hdec
-      · rw [Bool.not_eq_true] at hg
-        have hnm : ∀ i, i < 2 → (cSelBytes i == I.calldata.extract 0 4) = false := by
-          intro i hi
-          interval_cases i
-          · exact hf
-          · exact hg
-        exact cNoDispatch hcode hsize hwv hnm
+/-- **The shared `f` routine** (pc 102): checked `v * 2`, then checked `+ 1`, then a jump to the
+    return address `ret`.  Used by the external `f` (`ret = 67`) and by `g` (`ret = 134`). -/
+theorem cFRoutine {v ret : U256} {R : List U256} {C : Nat} (hR : R.length + 16 ≤ 1024)
+    (hbound : 2 * v.toNat + 1 < 2 ^ 256)
+    (hret : isValidJumpDest (validJumpDestinations cBytecode) ret.toNat = true)
+    (h : RD fork cBytecode msg g e0 102 (v :: ret :: R) mem rdata st C) :
+    ∃ C', RD fork cBytecode msg g e0 ret.toNat (cFResult v :: R) mem rdata st C' := by
+  have hmul : 2 * v.toNat < 2 ^ 256 := by omega
+  have h181 := c_block_102 hF (by rd_ov) h
+  have h121 := c_block_181_taken hF (by rd_ov)
+    (by rw [cDiv_mul2 hmul, uInt256_eq_self]; decide) h181
+  have h112 := c_block_121 hF (by jump_dest) h121
+  have h201 := c_block_112 hF (by rd_ov) h112
+  have h121' := c_block_201_taken hF (by rd_ov)
+    (by rw [ugt_zero (by rw [add1_toNat (by rw [mul2_toNat hmul]; omega)]; exact Nat.le_add_left _ _),
+          isZero_zero]
+        decide) h201
+  have h121'' := c_block_121 hF (by jump_dest) h121'
+  exact ⟨_, c_block_121 hF hret h121''⟩
 
-/-- **Correctness of `C`.** -/
-theorem cCorrect : runtimeRefinement cConfig cBytecode Reuse.cContract := by
-  refine ⟨fun fork _hfork σ σ₀ g A I hcode hsize => ?_⟩
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · exact cReEquiv_callvalueZero hcode hsize hwv
-  · exact cNonPayable hcode hwv
+/-- The shared `f` routine panics (`Panic(0x11)`) when `v * 2` or `v * 2 + 1` overflows. -/
+theorem cFRoutine_overflow {v ret : U256} {R : List U256} {C : Nat} (hR : R.length + 16 ≤ 1024)
+    (hover : 2 ^ 256 ≤ 2 * v.toNat + 1)
+    (h : RD fork cBytecode msg g e0 102 (v :: ret :: R) mem rdata st C) :
+    RDrev fork msg e0 := by
+  have h181 := c_block_102 hF (by rd_ov) h
+  by_cases hmul : 2 * v.toNat < 2 ^ 256
+  · -- the multiplication fits; the addition overflows
+    have h121 := c_block_181_taken hF (by rd_ov)
+      (by rw [cDiv_mul2 hmul, uInt256_eq_self]; decide) h181
+    have h112 := c_block_121 hF (by jump_dest) h121
+    have h201 := c_block_112 hF (by rd_ov) h112
+    have h212 := c_block_201_fallthrough hF (by rd_ov)
+      (by rw [cAdd1_overflow_gt (by rw [mul2_toNat hmul]; omega)]; decide) h201
+    exact c_block_161 hF (by rd_ov) (c_block_212 hF (by rd_ov) h212)
+  · -- the multiplication overflows
+    have h196 := c_block_181_fallthrough hF (by rd_ov)
+      (by rw [cEq_mul2_div_overflow (by omega)]; decide) h181
+    exact c_block_161 hF (by rd_ov) (c_block_196 hF (by rd_ov) h196)
 
-/-! ## Constructor and full-contract equivalence -/
+/-- **The shared decoder** (pc 139): the signed length check passes and `CALLDATALOAD 4` is
+    returned to the wrapper continuation `k`. -/
+theorem cDecodeOk {k : U256} {R : List U256} {C : Nat} (hR : R.length + 16 ≤ 1024)
+    (hk : isValidJumpDest (validJumpDestinations cBytecode) k.toNat = true)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 0)
+    (h : RD fork cBytecode msg g e0 139 (4 :: BitVec.ofNat 256 msg.data.size :: k :: R)
+      mem rdata st C) :
+    ∃ C', RD fork cBytecode msg g e0 k.toNat (calldataWord msg.data 4 :: R) mem rdata st C' := by
+  rw [sub_eq_sub] at hslt
+  have h154 := c_block_139_taken hF (by rd_ov) (by rw [hslt, isZero_zero]; decide) h
+  have hk' := c_block_154 hF hk h154
+  exact ⟨_, hk'⟩
 
-def cInitReturnMem : ByteArray :=
-  (cInitcode).write 12 ByteArray.empty 0 271
+/-- The decoder's signed length check fails (short or huge argument area) and reverts. -/
+theorem cDecodeBad {k : U256} {R : List U256} {C : Nat} (hR : R.length + 16 ≤ 1024)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 1)
+    (h : RD fork cBytecode msg g e0 139 (4 :: BitVec.ofNat 256 msg.data.size :: k :: R)
+      mem rdata st C) :
+    RDrev fork msg e0 := by
+  rw [sub_eq_sub] at hslt
+  exact c_block_151 hF (by rd_ov)
+    (c_block_139_fallthrough hF (by rd_ov) (by rw [hslt]; decide) h)
 
-theorem cBytecode_size : cBytecode.size = 271 := by
-  native_decide
+variable {state : TransactionState} {substate : Substate}
 
-theorem cInitcode_runtime_window :
-    (cInitcode).extract 12 (12 + 271) = cBytecode := by
-  native_decide
+/-- `callvalue ≠ 0`: the non-payable guard reverts. -/
+theorem cX_callvalue_ne (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value ≠ 0) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  c_block_11 hF (by rd_ov)
+    (c_block_0_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv) (RD.initState hcode hg))
 
-theorem cInitcodeDecode0 :
-    decode cInitcode ⟨0⟩ = some (.Push .PUSH2, some (⟨271⟩, 2)) := by
-  native_decide
+/-- `callvalue = 0`: the guard jumps to pc 14, the free pointer stored. -/
+theorem cGuard (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 14 [msg.value]
+      solcFreePtrMem .empty state C :=
+  ⟨_, c_block_0_taken hF (by rd_ov) (by rw [hwv, isZero_zero]; decide) (RD.initState hcode hg)⟩
 
-theorem cInitcodeDecode3 :
-    decode cInitcode ⟨3⟩ = some (.Push .PUSH1, some (⟨12⟩, 1)) := by
-  native_decide
+/-- `calldatasize < 4`: the size check reverts. -/
+theorem cX_short (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : msg.data.size < 4) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := cGuard hF (state := state) (substate := substate) hcode hg hwv
+  c_block_48 hF (by rd_ov) (c_block_14_taken hF (by rd_ov) (lt_four_ne_zero_of_lt hsz) h)
 
-theorem cInitcodeDecode5 :
-    decode cInitcode ⟨5⟩ = some (.PUSH0, .none) := by
-  native_decide
+/-- Past the size check, at the first selector arm (pc 23). -/
+theorem cAtSelector (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 23 [] solcFreePtrMem
+      .empty state C :=
+  let ⟨_, h⟩ := cGuard hF (state := state) (substate := substate) hcode hg hwv
+  ⟨_, c_block_14_fallthrough hF (by rd_ov) (lt_four_eq_zero_of_ge hsz hsize) h⟩
 
-theorem cInitcodeDecode6 :
-    decode cInitcode ⟨6⟩ = some (.CODECOPY, .none) := by
-  native_decide
+/-- The `f` arm misses: at the `g` arm (pc 38). -/
+theorem cAtGArm (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = false) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 38 [solcSelectorWord msg]
+      solcFreePtrMem .empty state C :=
+  let ⟨_, h⟩ := cAtSelector hF (state := state) (substate := substate) hcode hg hwv hsz hsize
+  ⟨_, c_block_23_fallthrough hF (by rd_ov) ((cFEvmSelector msg hsz).trans (by rw [hf]; rfl)) h⟩
 
-theorem cInitcodeDecode7 :
-    decode cInitcode ⟨7⟩ = some (.Push .PUSH2, some (⟨271⟩, 2)) := by
-  native_decide
+/-- Neither selector matches: the fallthrough reverts. -/
+theorem cX_noMatch (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = false) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := cAtGArm hF (state := state) (substate := substate) hcode hg hwv hsz hsize hf
+  c_block_48 hF (by rd_ov)
+    (c_block_38_fallthrough hF (by rd_ov) ((cGEvmSelector msg hsz).trans (by rw [hgm]; rfl)) h)
 
-theorem cInitcodeDecode10 :
-    decode cInitcode ⟨10⟩ = some (.PUSH0, .none) := by
-  native_decide
+/-- The `f` wrapper (pc 52): at the decoder with continuation 63 and return address 67. -/
+theorem cX_fToDecode (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = true) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 139
+      [4, BitVec.ofNat 256 msg.data.size, 63, 67, solcSelectorWord msg] solcFreePtrMem .empty
+      state C :=
+  let ⟨_, h⟩ := cAtSelector hF (state := state) (substate := substate) hcode hg hwv hsz hsize
+  ⟨_, c_block_52 hF (by rd_ov)
+    (c_block_23_taken hF (by rd_ov)
+      (ne_of_eq_of_ne (cFEvmSelector msg hsz) (by rw [hf]; decide)) h)⟩
 
-theorem cInitcodeDecode11 :
-    decode cInitcode ⟨11⟩ = some (.RETURN, .none) := by
-  native_decide
+/-- The `g` wrapper (pc 85): at the decoder with continuation 96 and return address 100. -/
+theorem cX_gToDecode (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 139
+      [4, BitVec.ofNat 256 msg.data.size, 96, 100, solcSelectorWord msg] solcFreePtrMem .empty
+      state C :=
+  let ⟨_, h⟩ := cAtGArm hF (state := state) (substate := substate) hcode hg hwv hsz hsize hf
+  ⟨_, c_block_85 hF (by rd_ov)
+    (c_block_38_taken hF (by rd_ov)
+      (ne_of_eq_of_ne (cGEvmSelector msg hsz) (by rw [hgm]; decide)) h)⟩
 
-theorem cFinal_read :
-    cInitReturnMem.readWithPadding 0 271 = cBytecode := by
-  unfold cInitReturnMem
-  rw [write0_read_back_from_gen cInitcode ByteArray.empty 12 271
-    (by decide) (by native_decide) (by decide)]
-  exact cInitcode_runtime_window
+/-- External `f`, decoded: the shared routine is entered with `v` and return address 67. -/
+theorem cX_fTo102 (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = true) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 102
+      [calldataWord msg.data 4, 67, solcSelectorWord msg] solcFreePtrMem .empty state C := by
+  have hsize : msg.data.size < 2 ^ 256 := by omega
+  obtain ⟨_, h⟩ := cX_fToDecode hF (state := state) (substate := substate) hcode hg hwv
+    (by omega) hsize hf
+  obtain ⟨_, h63⟩ := cDecodeOk hF (by rd_ov) (by jump_dest)
+    (solcDecodeLenCheckOk_4_32 hsz36 hbig hsize) h
+  exact ⟨_, c_block_63 hF (by rd_ov) h63⟩
 
-set_option maxHeartbeats 400000 in
-theorem cInitcodeRun {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = cInitcode) :
-    RDret fork cInitcode g
-      (initState σ σ₀ g A I) σ
-      cBytecode := by
-  set s0 := initState σ σ₀ g A I with hs0
-  have rd0 :
-      RD fork cInitcode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    raw push2 ⟨271⟩ cInitcodeDecode0 (by evm_ov),
-    raw push1 ⟨12⟩ cInitcodeDecode3 (by evm_ov),
-    raw push0 cInitcodeDecode5 (by evm_ov),
-    raw codecopy 27 cInitReturnMem (UInt256.ofNat 9) cInitcodeDecode6
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    raw push2 ⟨271⟩ cInitcodeDecode7 (by evm_ov),
-    raw push0 cInitcodeDecode10 (by evm_ov),
-    raw ret 0 cBytecode cInitcodeDecode11
-      mem_cost
-      cFinal_read
-      (by evm_ov)]
+/-- External `g`, decoded: `g`'s body (pc 127) calls the shared routine with return address 134. -/
+theorem cX_gTo102 (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true) :
+    ∃ C, RD fork cBytecode msg g (startFrame msg state substate g) 102
+      [calldataWord msg.data 4, 134, calldataWord msg.data 4, 100, solcSelectorWord msg]
+      solcFreePtrMem .empty state C := by
+  have hsize : msg.data.size < 2 ^ 256 := by omega
+  obtain ⟨_, h⟩ := cX_gToDecode hF (state := state) (substate := substate) hcode hg hwv
+    (by omega) hsize hf hgm
+  obtain ⟨_, h96⟩ := cDecodeOk hF (by rd_ov) (by jump_dest)
+    (solcDecodeLenCheckOk_4_32 hsz36 hbig hsize) h
+  exact ⟨_, c_block_127 hF (by rd_ov) (c_block_96 hF (by rd_ov) h96)⟩
 
-/-- The creation/initcode bytecode refines the Stele constructor specification. -/
+/-- External `f`: the short or huge argument area reverts in the decoder. -/
+theorem cX_f_badLen (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = true)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := cX_fToDecode hF (state := state) (substate := substate) hcode hg hwv hsz hsize hf
+  cDecodeBad hF (by rd_ov) hslt h
+
+/-- External `g`: the short or huge argument area reverts in the decoder. -/
+theorem cX_g_badLen (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz : 4 ≤ msg.data.size) (hsize : msg.data.size < 2 ^ 256)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := cX_gToDecode hF (state := state) (substate := substate) hcode hg hwv hsz hsize hf
+    hgm
+  cDecodeBad hF (by rd_ov) hslt h
+
+omit hF in
+/-- The memory `f` returns from: the result word at the free pointer `128`. -/
+theorem cReturnMem (v : U256) : writeWord solcFreePtrMem 128 v = solcReturnMem v := rfl
+
+/-- External `f` happy path: the routine's word is ABI-encoded and returned. -/
+theorem cX_f_success (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = true)
+    (hbound : 2 * (calldataWord msg.data 4).toNat + 1 < 2 ^ 256) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (cFResult (calldataWord msg.data 4))) := by
+  obtain ⟨_, h102⟩ := cX_fTo102 hF (state := state) (substate := substate) hcode hg hwv hsz36 hbig
+    hf
+  obtain ⟨_, h67⟩ := cFRoutine hF (by rd_ov) hbound (by jump_dest) h102
+  exact c_block_67 hF (by rd_ov) solcFreePtrMem_holds64
+    (by rw [cReturnMem]; exact solcReturnMem_holds64 _)
+    (by rw [cReturnMem]; exact solcReturnMem_holds128 _) (by rw [size_wordBytes]; decide) h67
+
+/-- External `f` overflow path: the shared routine panics. -/
+theorem cX_f_overflow (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = true)
+    (hover : 2 ^ 256 ≤ 2 * (calldataWord msg.data 4).toNat + 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h102⟩ := cX_fTo102 hF (state := state) (substate := substate) hcode hg hwv hsz36 hbig hf
+  cFRoutine_overflow hF (by rd_ov) hover h102
+
+/-- External `g` happy path, non-static: `f`'s routine, then `SSTORE` of its word to slot 0. -/
+theorem cX_g_success (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true)
+    (hbound : 2 * (calldataWord msg.data 4).toNat + 1 < 2 ^ 256)
+    (hstatic : msg.isStatic = false) :
+    RDret fork msg (startFrame msg state substate g)
+      (sstoreState state msg.currentTarget (U256.toBeBytes 0) (cFResult (calldataWord msg.data 4)))
+      .empty := by
+  obtain ⟨_, h102⟩ := cX_gTo102 hF (state := state) (substate := substate) hcode hg hwv hsz36 hbig
+    hf hgm
+  obtain ⟨_, h134⟩ := cFRoutine hF (by rd_ov) hbound (by jump_dest) h102
+  obtain ⟨_, _, h100⟩ := c_block_134 hF (by rd_ov) hstatic (by jump_dest) h134
+  exact c_block_100 hF h100
+
+/-- External `g` in static mode: the `SSTORE` at pc 136 halts.  Hand-stepped (`JUMPDEST; PUSH0;
+    SSTORE`): the generated summary of block 134 covers only the non-static `SSTORE`. -/
+theorem cX_g_static (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true)
+    (hbound : 2 * (calldataWord msg.data 4).toNat + 1 < 2 ^ 256)
+    (hstatic : msg.isStatic = true) :
+    RDstatic fork msg (startFrame msg state substate g) := by
+  obtain ⟨_, h102⟩ := cX_gTo102 hF (state := state) (substate := substate) hcode hg hwv hsz36 hbig
+    hf hgm
+  obtain ⟨_, h134⟩ := cFRoutine hF (by rd_ov) hbound (by jump_dest) h102
+  have d0 := Examples.Reuse.Bytecode.decodes_code hF (t := 134) rfl
+  have r1 := h134.jumpdest d0.head
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push0 d1.head (by rd_ov)
+  have d2 := d1.next 1 rfl
+  exact r2.sstoreStatic d2.head hstatic
+
+/-- External `g` overflow path: the internal call to `f`'s routine panics before the store. -/
+theorem cX_g_overflow (hcode : msg.code = cBytecode) (hg : g ≤ msg.gas) (hwv : msg.value = 0)
+    (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hf : (cFSel == msg.data.extract 0 4) = false)
+    (hgm : (cGSel == msg.data.extract 0 4) = true)
+    (hover : 2 ^ 256 ≤ 2 * (calldataWord msg.data 4).toNat + 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h102⟩ := cX_gTo102 hF (state := state) (substate := substate) hcode hg hwv hsz36 hbig
+    hf hgm
+  cFRoutine_overflow hF (by rd_ov) hover h102
+
+end Runs
+
+/-! ## Refinement -/
+
+/-- A void transition's empty output is its (empty) ABI return encoding. -/
+theorem cVoidReturnEquiv : returnEquiv .empty none [] :=
+  .fallthrough rfl rfl (by
+    simp only [encodeReturnValues?, encodeABIValues?, abiTupleHeadSize?, List.reverse_nil,
+      encodeABIValuesFrom?, bind, Option.bind, List.append_nil]
+    rfl)
+
+/-- Non-zero call value: the bytecode reverts and every Stele transition body reverts too. -/
+theorem cNonPayable {msg : Message fork} {state : TransactionState} {substate : Substate}
+    {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas}
+    (h : RDrev fork msg (startFrame msg state substate g)) (hwv : msg.value ≠ 0) :
+    runtimeRefinementFor fork cConfig Reuse.cContract msg state substate g held := by
+  by_cases hdisp : dispatchMsg Reuse.cContract msg.data = none
+  · exact h.reEquivNoDispatch hdisp
+  · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
+    have htmem : t ∈ Reuse.cContract.transitions := by
+      rw [dispatchMsg_eq_dispatchList Reuse.cContract msg.data] at ht
+      exact dispatchList_some_mem ht
+    by_cases hdec : cConfig.externalABI.decodeCalldata? (t.params.map Param.name)
+        (transitionSignature t).paramTypes msg.data = none
+    · exact h.reEquivDecodingFailed ht hdec
+    · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
+      simp only [Reuse.cContract, List.mem_cons, List.not_mem_nil, or_false] at htmem
+      exact h.reEquivExecutionRevert ht hca
+        (by rcases htmem with rfl | rfl <;> exact bodyReverts_nonPayable hwv)
+
+/-- **`callvalue = 0`**: split on calldata size, selectors, argument length, overflow and (for `g`)
+    static mode. -/
+theorem cReEquiv_callvalueZero {msg : Message fork} {state : TransactionState}
+    {substate : Substate} {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hF : Fork.dencun ≤ fork) (hcode : msg.code = cBytecode) (hwv : msg.value = 0)
+    (hsize : msg.data.size < 2 ^ 256) :
+    runtimeRefinementFor fork cConfig Reuse.cContract msg state substate g held := by
+  have hg : g ≤ msg.gas := held
+  have hwv' : (startFrame msg state substate g).message.value = 0 := hwv
+  by_cases hsz4 : msg.data.size < 4
+  · exact (cX_short hF hcode hg hwv hsz4).reEquivNoDispatch (cDispatch_none_short hsz4)
+  rw [Nat.not_lt] at hsz4
+  cases hf : (cFSel == msg.data.extract 0 4)
+  · cases hgm : (cGSel == msg.data.extract 0 4)
+    · exact (cX_noMatch hF hcode hg hwv hsz4 hsize hf hgm).reEquivNoDispatch
+        (cDispatch_none_nomatch hf hgm)
+    -- `g`
+    have hd := cDispatch_g hf hgm
+    by_cases hsz36 : msg.data.size < 36
+    · exact (cX_g_badLen hF hcode hg hwv hsz4 hsize hf hgm
+        (solcDecodeLenCheckShort_4_32 hsz4 hsz36 hsize)).reEquivDecodingFailed hd
+        (cDecode_none_short (.inr rfl) hsz36)
+    rw [Nat.not_lt] at hsz36
+    by_cases hbig : 2 ^ 255 + 4 ≤ msg.data.size
+    · exact (cX_g_badLen hF hcode hg hwv hsz4 hsize hf hgm
+        (solcDecodeLenCheckHuge_4_32 hbig hsize)).reEquivDecodingFailed hd
+        (cDecode_none_huge (.inr rfl) hbig)
+    rw [Nat.not_le] at hbig
+    have hdec := cDecode_ok (.inr rfl) hsz36 hbig
+    by_cases hbound : 2 * (calldataWord msg.data 4).toNat + 1 < 2 ^ 256
+    · cases hstatic : msg.isStatic
+      · exact (cX_g_success hF hcode hg hwv hsz36 hbig hf hgm hbound hstatic).reEquivExecutionGen
+          hd hdec (cGBodyReturns (imms := ∅) _ msg.data hwv' hbound hstatic)
+          (StateEquiv.symm (setOwnStorage_storage_store_stateEquiv _ 0 _))
+          cVoidReturnEquiv
+      · exact (cX_g_static hF hcode hg hwv hsz36 hbig hf hgm hbound hstatic).reEquivStaticHalt
+          hd hdec (cGBodyStatic _ msg.data hwv' hbound hstatic)
+    · rw [Nat.not_lt] at hbound
+      exact (cX_g_overflow hF hcode hg hwv hsz36 hbig hf hgm hbound).reEquivExecutionRevert hd hdec
+        (cGBodyReverts_overflow _ msg.data hwv' hbound)
+  -- `f`
+  have hd := cDispatch_f hf
+  by_cases hsz36 : msg.data.size < 36
+  · exact (cX_f_badLen hF hcode hg hwv hsz4 hsize hf
+      (solcDecodeLenCheckShort_4_32 hsz4 hsz36 hsize)).reEquivDecodingFailed hd
+      (cDecode_none_short (.inl rfl) hsz36)
+  rw [Nat.not_lt] at hsz36
+  by_cases hbig : 2 ^ 255 + 4 ≤ msg.data.size
+  · exact (cX_f_badLen hF hcode hg hwv hsz4 hsize hf
+      (solcDecodeLenCheckHuge_4_32 hbig hsize)).reEquivDecodingFailed hd
+      (cDecode_none_huge (.inl rfl) hbig)
+  rw [Nat.not_le] at hbig
+  have hdec := cDecode_ok (.inl rfl) hsz36 hbig
+  by_cases hbound : 2 * (calldataWord msg.data 4).toNat + 1 < 2 ^ 256
+  · exact (cX_f_success hF hcode hg hwv hsz36 hbig hf hbound).reEquivExecution hd hdec
+      (cFBodyReturns (imms := ∅) _ hwv' (store_get_self _ _ _) hbound)
+      (returnEquiv_of_encode (uint256ReturnEncoding _))
+  · rw [Nat.not_lt] at hbound
+    exact (cX_f_overflow hF hcode hg hwv hsz36 hbig hf hbound).reEquivExecutionRevert hd hdec
+      (cFBodyReverts_overflow _ hwv' (store_get_self _ _ _) hbound)
+
+/-- Every message to `cBytecode` at the meter `Nat` refines the spec. -/
+theorem cReEquiv {msg : Message fork} {state : TransactionState} {substate : Substate}
+    {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas} (hF : Fork.dencun ≤ fork)
+    (hcode : msg.code = cBytecode) (hsize : msg.data.size < 2 ^ 256) :
+    runtimeRefinementFor fork cConfig Reuse.cContract msg state substate g held := by
+  by_cases hwv : msg.value = 0
+  · exact cReEquiv_callvalueZero hF hcode hwv hsize
+  · exact cNonPayable (cX_callvalue_ne hF hcode held hwv) hwv
+
+/-- **Runtime refinement of `C`**, at every supported fork, at the meter `Nat`. -/
+theorem cCorrect : runtimeRefinementNat cConfig cBytecode Reuse.cContract :=
+  runtimeRefinementNatOn.intro fun _ hfork _ _ _ _ _ hcode hsize => cReEquiv hfork hcode hsize
+
+/-! ## Constructor and whole contract -/
+
+/-- The runtime code sits in the initcode at offset 12. -/
+theorem cInitcode_holds12 : Holds cInitcode 12 cBytecode :=
+  Reasoning.VyperImmutables.holds_append_right (off := 0) (holds_self _)
+
+/-- The initcode copies the runtime code to memory and returns it (the generated summary
+    `cInit_block_0`). -/
+theorem cInitcodeRun (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+    {substate : Substate} {g : Nat} (hcode : msg.code = cInitcode) (hg : g ≤ msg.gas) :
+    RDret fork msg (startFrame msg state substate g) state cBytecode :=
+  InitcodeBlocks.cInit_block_0 hF (by rd_ov)
+    (Reasoning.VyperImmutables.holds_copy (off := 0) (by decide +kernel) (by decide)
+      cInitcode_holds12 (by decide +kernel))
+    (by decide +kernel) (RD.initState (state := state) (substate := substate) hcode hg)
+
+/-- The initcode refines the (empty) constructor. -/
 theorem cConstructorCorrect :
-    typedConstructorRefinement cConfig cInitcode Reuse.cContract (fun _ => cBytecode) :=
-  emptyConstructorCorrect_of_RDret rfl rfl rfl (fun hcode => cInitcodeRun hcode)
+    typedConstructorRefinementNat cConfig cInitcode Reuse.cContract (fun _ => cBytecode) :=
+  emptyConstructorCorrect_of_RDret rfl rfl rfl
+    fun _ _ _ _ hfork hcode hg => cInitcodeRun hfork hcode hg
 
-/-- The full contract equivalence combines constructor/initcode and runtime equivalence. -/
-theorem cContractCorrect :
-    contractRefinement cConfig cInitcode Reuse.cContract :=
-  emptyContractCorrect_of_RDret rfl rfl rfl (fun hcode => cInitcodeRun hcode) cCorrect
+/-- **Whole-contract refinement** at the meter `Nat`: the constructor, and the runtime code it
+    deploys. -/
+theorem cContractCorrect : contractRefinementNat cConfig cInitcode Reuse.cContract :=
+  emptyContractCorrect_of_RDret rfl rfl rfl
+    (fun _ _ _ _ hfork hcode hg => cInitcodeRun hfork hcode hg) cCorrect
+
+end Examples.Reuse

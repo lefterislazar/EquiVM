@@ -19,7 +19,7 @@ do not suffice here):
 * `callerStorageLayout` — `stored` lives whole-slot at slot 0 (`offset 0`, `size 32`).
 -/
 
-open Stele ABI Ethereum
+open Stele ABI EthLib.Base EthLib.Execution.Evm
 
 namespace Caller
 
@@ -38,7 +38,7 @@ def callerExternalABI : ExternalCallABI where
   encode? := fun name args =>
     if name = "pow2" then
       match args with
-      | [.int n] => some (pow2Selector ++ Ethereum.UInt256.toByteArray (EVM.wordOfInt n))
+      | [.int n] => some (pow2Selector ++ wordBytes (U256.fromSigned n))
       | _ => none
     else none
   decode? := defaultDecodeReturn?

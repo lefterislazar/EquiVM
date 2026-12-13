@@ -1,11 +1,8 @@
-import Examples.Pow.Spec
-import Stele.Semantics
-import Ethereum.Semantics
 import Examples.Pow.Bytecode
 
-/-! The hand-assembled initcode and its facts. -/
-
-open Stele Ethereum Ethereum.EVM
+/-! The hand-assembled initcode of `Pow`: a 12-byte prefix that copies the runtime code to memory and
+returns it, followed by the runtime code.  Its decode facts are evaluated where they are used
+(`op_at`), so this file holds only the bytes. -/
 
 /-- Minimal empty-constructor initcode that copies and returns `powBytecode`. -/
 def powInitcode : ByteArray :=
