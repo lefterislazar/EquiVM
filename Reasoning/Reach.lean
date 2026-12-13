@@ -2427,3 +2427,229 @@ theorem RD.selfbalance (hfork : .istanbul ≤ fork)
 end AccountReads
 
 end Reasoning.Reach
+
+/-! ## Selector dispatch
+
+A solc dispatcher is a chain of arms `DUP1; PUSHw sel; EQ; PUSHk tgt; JUMPI`, and a split is the
+same shape with `GT`.  The pcs of an arm are written as the chain of steppers produces them, so
+a fold over arms needs no normalization.  The widths, selector and target are read from the code. -/
+
+namespace Reasoning.Reach
+
+open EthLib.Base EthLib.Execution.Evm GasCosts
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork}
+
+/-- The width of the `PUSH` at `pc`, or 0 when there is none. -/
+def pushWidthAt (fork : Fork) (code : ByteArray) (pc : Nat) : Fin 33 :=
+  match opAt fork code pc with
+  | some (.push n) => n
+  | _ => 0
+
+@[reducible] def armSelPc (armPc : Nat) : Nat := armPc + 1
+@[reducible] def armCmpPc (armPc : Nat) (sw : Nat) : Nat := armPc + 1 + (1 + sw)
+@[reducible] def armTgtPc (armPc : Nat) (sw : Nat) : Nat := armPc + 1 + (1 + sw) + 1
+@[reducible] def armJumpiPc (armPc : Nat) (sw tw : Nat) : Nat :=
+  armPc + 1 + (1 + sw) + 1 + (1 + tw)
+@[reducible] def armNextPc (armPc : Nat) (sw tw : Nat) : Nat := armJumpiPc armPc sw tw + 1
+
+/-- The width of the selector push of the arm at `armPc`. -/
+@[reducible] def armSelWidth (fork : Fork) (code : ByteArray) (armPc : Nat) : Fin 33 :=
+  pushWidthAt fork code (armSelPc armPc)
+/-- The width of the target push of the arm at `armPc`. -/
+@[reducible] def armTgtWidth (fork : Fork) (code : ByteArray) (armPc : Nat) : Fin 33 :=
+  pushWidthAt fork code (armTgtPc armPc (armSelWidth fork code armPc))
+/-- The selector (or pivot) the arm at `armPc` compares with. -/
+@[reducible] def armSel (fork : Fork) (code : ByteArray) (armPc : Nat) : U256 :=
+  pushData code (armSelPc armPc) (armSelWidth fork code armPc)
+/-- The target the arm at `armPc` jumps to. -/
+@[reducible] def armTgt (fork : Fork) (code : ByteArray) (armPc : Nat) : U256 :=
+  pushData code (armTgtPc armPc (armSelWidth fork code armPc)) (armTgtWidth fork code armPc)
+/-- The pc after the arm at `armPc`, where the next arm starts. -/
+@[reducible] def armNext (fork : Fork) (code : ByteArray) (armPc : Nat) : Nat :=
+  armNextPc armPc (armSelWidth fork code armPc) (armTgtWidth fork code armPc)
+
+/-- The code at `armPc` is an arm comparing with `cmp`, its widths and pushes read from the code.
+    Decidable on concrete code. -/
+@[reducible] def armShape (fork : Fork) (code : ByteArray) (armPc : Nat) (cmp : Op) : Prop :=
+  opAt fork code armPc = some (.dup 0)
+  ∧ opAt fork code (armSelPc armPc) = some (.push (armSelWidth fork code armPc))
+  ∧ (armSelWidth fork code armPc).val ≠ 0
+  ∧ opAt fork code (armCmpPc armPc (armSelWidth fork code armPc)) = some cmp
+  ∧ opAt fork code (armTgtPc armPc (armSelWidth fork code armPc)) =
+      some (.push (armTgtWidth fork code armPc))
+  ∧ (armTgtWidth fork code armPc).val ≠ 0
+  ∧ opAt fork code (armJumpiPc armPc (armSelWidth fork code armPc) (armTgtWidth fork code armPc))
+      = some .jumpi
+
+/-- An `EQ` arm. -/
+@[reducible] def armWellFormed (fork : Fork) (code : ByteArray) (armPc : Nat) : Prop :=
+  armShape fork code armPc .eq
+
+/-- A `GT` split. -/
+@[reducible] def selectorSplitWellFormed (fork : Fork) (code : ByteArray) (splitPc : Nat) : Prop :=
+  armShape fork code splitPc .gt
+
+section Arms
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- The arm up to its `JUMPI`, with the comparison's stepper as a hypothesis. -/
+theorem RD.armToJumpi {cmp : Op} {f : U256 → U256 → U256} {armPc : Nat} {sw tw : Fin 33}
+    {sel tgt selWord : U256} {rest : List U256}
+    (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
+    (hdup : opAt fork code armPc = some (.dup 0))
+    (hpushS : opAt fork code (armSelPc armPc) = some (.push sw)) (hsw : sw.val ≠ 0)
+    (hsel : pushData code (armSelPc armPc) sw = sel)
+    (hcmp : opAt fork code (armCmpPc armPc sw) = some cmp)
+    (hpushT : opAt fork code (armTgtPc armPc sw) = some (.push tw)) (htw : tw.val ≠ 0)
+    (htgt : pushData code (armTgtPc armPc sw) tw = tgt)
+    (hstep : ∀ {C'}, RD fork code msg g e0 (armCmpPc armPc sw) (sel :: selWord :: selWord :: rest)
+        mem rdata st C' → opAt fork code (armCmpPc armPc sw) = some cmp →
+      RD fork code msg g e0 (armCmpPc armPc sw + 1) (f sel selWord :: selWord :: rest)
+        mem rdata st (C' + 3))
+    (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armJumpiPc armPc sw tw) (tgt :: f sel selWord :: selWord :: rest)
+      mem rdata st (C + 3 + 3 + 3 + 3) :=
+  have h1 := RD.dup 0 h hdup rfl (by simp only [List.length_cons]; omega)
+  have h2 := RD.pushConst sel h1 hpushS hsw hsel (by simp only [List.length_cons]; omega)
+  have h3 := hstep h2 hcmp
+  RD.pushConst tgt h3 hpushT htw htgt (by simp only [List.length_cons]; omega)
+
+theorem RD.selectorArmTaken {armPc : Nat} {sw tw : Fin 33} {sel tgt selWord : U256}
+    {rest : List U256}
+    (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
+    (hdup : opAt fork code armPc = some (.dup 0))
+    (hpushS : opAt fork code (armSelPc armPc) = some (.push sw)) (hsw : sw.val ≠ 0)
+    (hsel : pushData code (armSelPc armPc) sw = sel)
+    (heq : opAt fork code (armCmpPc armPc sw) = some .eq)
+    (hpushT : opAt fork code (armTgtPc armPc sw) = some (.push tw)) (htw : tw.val ≠ 0)
+    (htgt : pushData code (armTgtPc armPc sw) tw = tgt)
+    (hjumpi : opAt fork code (armJumpiPc armPc sw tw) = some .jumpi)
+    (hb : equal sel selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) tgt.toNat = true)
+    (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 tgt.toNat (selWord :: rest) mem rdata st (C + 22) :=
+  RD.jumpiT (RD.armToJumpi h hdup hpushS hsw hsel heq hpushT htw htgt (fun h' hd => RD.eq h' hd)
+    hov) hjumpi hb hjd
+
+theorem RD.selectorArmNotTaken {armPc : Nat} {sw tw : Fin 33} {sel tgt selWord : U256}
+    {rest : List U256}
+    (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
+    (hdup : opAt fork code armPc = some (.dup 0))
+    (hpushS : opAt fork code (armSelPc armPc) = some (.push sw)) (hsw : sw.val ≠ 0)
+    (hsel : pushData code (armSelPc armPc) sw = sel)
+    (heq : opAt fork code (armCmpPc armPc sw) = some .eq)
+    (hpushT : opAt fork code (armTgtPc armPc sw) = some (.push tw)) (htw : tw.val ≠ 0)
+    (htgt : pushData code (armTgtPc armPc sw) tw = tgt)
+    (hjumpi : opAt fork code (armJumpiPc armPc sw tw) = some .jumpi)
+    (hb : equal sel selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNextPc armPc sw tw) (selWord :: rest) mem rdata st (C + 22) :=
+  RD.jumpiNT (RD.armToJumpi h hdup hpushS hsw hsel heq hpushT htw htgt (fun h' hd => RD.eq h' hd)
+    hov) hjumpi hb
+
+theorem RD.selectorSplitTaken {splitPc : Nat} {sw tw : Fin 33} {pivot tgt selWord : U256}
+    {rest : List U256}
+    (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
+    (hdup : opAt fork code splitPc = some (.dup 0))
+    (hpushS : opAt fork code (armSelPc splitPc) = some (.push sw)) (hsw : sw.val ≠ 0)
+    (hsel : pushData code (armSelPc splitPc) sw = pivot)
+    (hgt : opAt fork code (armCmpPc splitPc sw) = some .gt)
+    (hpushT : opAt fork code (armTgtPc splitPc sw) = some (.push tw)) (htw : tw.val ≠ 0)
+    (htgt : pushData code (armTgtPc splitPc sw) tw = tgt)
+    (hjumpi : opAt fork code (armJumpiPc splitPc sw tw) = some .jumpi)
+    (hb : greaterThan pivot selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) tgt.toNat = true)
+    (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 tgt.toNat (selWord :: rest) mem rdata st (C + 22) :=
+  RD.jumpiT (RD.armToJumpi h hdup hpushS hsw hsel hgt hpushT htw htgt (fun h' hd => RD.gt h' hd)
+    hov) hjumpi hb hjd
+
+theorem RD.selectorSplitNotTaken {splitPc : Nat} {sw tw : Fin 33} {pivot tgt selWord : U256}
+    {rest : List U256}
+    (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
+    (hdup : opAt fork code splitPc = some (.dup 0))
+    (hpushS : opAt fork code (armSelPc splitPc) = some (.push sw)) (hsw : sw.val ≠ 0)
+    (hsel : pushData code (armSelPc splitPc) sw = pivot)
+    (hgt : opAt fork code (armCmpPc splitPc sw) = some .gt)
+    (hpushT : opAt fork code (armTgtPc splitPc sw) = some (.push tw)) (htw : tw.val ≠ 0)
+    (htgt : pushData code (armTgtPc splitPc sw) tw = tgt)
+    (hjumpi : opAt fork code (armJumpiPc splitPc sw tw) = some .jumpi)
+    (hb : greaterThan pivot selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNextPc splitPc sw tw) (selWord :: rest) mem rdata st (C + 22) :=
+  RD.jumpiNT (RD.armToJumpi h hdup hpushS hsw hsel hgt hpushT htw htgt (fun h' hd => RD.gt h' hd)
+    hov) hjumpi hb
+
+/-! ### Arms read from the code -/
+
+theorem RD.selectorArmTakenAuto {armPc : Nat} {selWord : U256} {rest : List U256}
+    (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
+    (hwf : armWellFormed fork code armPc)
+    (hb : equal (armSel fork code armPc) selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt fork code armPc).toNat = true)
+    (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armTgt fork code armPc).toNat (selWord :: rest) mem rdata st
+      (C + 22) :=
+  let ⟨hdup, hS, hsw, heq, hT, htw, hj⟩ := hwf
+  RD.selectorArmTaken h hdup hS hsw rfl heq hT htw rfl hj hb hjd hov
+
+theorem RD.selectorArmNotTakenAuto {armPc : Nat} {selWord : U256} {rest : List U256}
+    (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
+    (hwf : armWellFormed fork code armPc)
+    (hb : equal (armSel fork code armPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNext fork code armPc) (selWord :: rest) mem rdata st (C + 22) :=
+  let ⟨hdup, hS, hsw, heq, hT, htw, hj⟩ := hwf
+  RD.selectorArmNotTaken h hdup hS hsw rfl heq hT htw rfl hj hb hov
+
+theorem RD.selectorSplitTakenAuto {splitPc : Nat} {selWord : U256} {rest : List U256}
+    (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
+    (hwf : selectorSplitWellFormed fork code splitPc)
+    (hb : greaterThan (armSel fork code splitPc) selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt fork code splitPc).toNat = true)
+    (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armTgt fork code splitPc).toNat (selWord :: rest) mem rdata st
+      (C + 22) :=
+  let ⟨hdup, hS, hsw, hgt, hT, htw, hj⟩ := hwf
+  RD.selectorSplitTaken h hdup hS hsw rfl hgt hT htw rfl hj hb hjd hov
+
+theorem RD.selectorSplitNotTakenAuto {splitPc : Nat} {selWord : U256} {rest : List U256}
+    (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
+    (hwf : selectorSplitWellFormed fork code splitPc)
+    (hb : greaterThan (armSel fork code splitPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNext fork code splitPc) (selWord :: rest) mem rdata st (C + 22) :=
+  let ⟨hdup, hS, hsw, hgt, hT, htw, hj⟩ := hwf
+  RD.selectorSplitNotTaken h hdup hS hsw rfl hgt hT htw rfl hj hb hov
+
+/-- The pc of the `n`-th arm from `start`. -/
+def nthArmPc (fork : Fork) (code : ByteArray) (start : Nat) : Nat → Nat
+  | 0 => start
+  | n + 1 => nthArmPc fork code (armNext fork code start) n
+
+/-- The dispatcher fold: skip arms `0 … i-1`, none of which matches, and take arm `i`. -/
+theorem RD.dispatchTo {selWord : U256} {rest : List U256} (bodyPC : Nat) :
+    ∀ (i : Nat) {start C : Nat},
+      RD fork code msg g e0 start (selWord :: rest) mem rdata st C →
+      (∀ j, j ≤ i → armWellFormed fork code (nthArmPc fork code start j)) →
+      (∀ j, j < i → equal (armSel fork code (nthArmPc fork code start j)) selWord = 0) →
+      equal (armSel fork code (nthArmPc fork code start i)) selWord ≠ 0 →
+      isValidJumpDest (validJumpDestinations code)
+        (armTgt fork code (nthArmPc fork code start i)).toNat = true →
+      (armTgt fork code (nthArmPc fork code start i)).toNat = bodyPC →
+      rest.length + 3 ≤ 1024 →
+      ∃ C', RD fork code msg g e0 bodyPC (selWord :: rest) mem rdata st C' := by
+  intro i
+  induction i with
+  | zero =>
+    intro start C h hwf _ htake hjd hbody hov
+    exact ⟨_, hbody ▸ h.selectorArmTakenAuto (hwf 0 (Nat.le_refl 0)) htake hjd hov⟩
+  | succ n ih =>
+    intro start C h hwf heq0 htake hjd hbody hov
+    exact ih (h.selectorArmNotTakenAuto (hwf 0 (Nat.zero_le _)) (heq0 0 (Nat.succ_pos n)) hov)
+      (fun j hj => hwf (j + 1) (by omega)) (fun j hj => heq0 (j + 1) (by omega))
+      htake hjd hbody hov
+
+end Arms
+
+end Reasoning.Reach
