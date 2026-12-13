@@ -166,3 +166,24 @@ forks EquiVM's contracts are compiled for.
 * `Stepping.lean` (`Xstep`, `st<Op>`, `X_peel`, the `Xi_*_of_X` bridges) is replaced by EthLib's
   interpreter lemmas (`runFrame_of_step_eq_next`, `step_of_instruction`, the `*Step_cons`
   equations).
+* The state is pinned **up to EIP-7928 reads** (`dropReads`): every SLOAD, BALANCE, … records
+  a read in the `TransactionState` at every fork, so pinning the state exactly would force each
+  spec to track the read sets.  Storage, accounts and code are read through `dropReads`-invariant
+  getters, so nothing a spec can observe is lost.  **To discuss**: Refine's `success` compares
+  final states; a spec whose post-state is built from the pre-state matches the EVM's only up to
+  reads, so Refine's equality of states should also be up to reads (or the reads dropped from
+  the state on both sides).
+* Instructions whose price depends on the unpinned substate (SLOAD, SSTORE, BALANCE,
+  EXTCODEHASH: warm/cold accesses, and SSTORE's refund-sensitive pricing) advance with an
+  existential counter `∃ C', C ≤ C' ∧ RD …` (`RD.exists_next`); old `RD.sloadMono` is this.
+* Instructions that read a number into a word (NUMBER, GASLIMIT, BASEFEE, …) abort on overflow
+  in EthLib (`readNumber`), which `unconstrained` absorbs; the steppers push `BitVec.ofNat`.
+* `INVALID` is a byte, not an opcode, in EthLib (`Op.ofByte 0xFE = none`): `RD.invalid` /
+  `RD.invalidHalt` take `code[pc] = 0xFE` in place of a decode fact.
+* SSTORE in a static frame may halt with out-of-gas (the stipend check comes first) or with
+  `writeInStaticContext`; `RD.sstoreStatic` concludes `RDstatic`, the out-of-gas case going to
+  `unconstrained`.
+* Dropped at the user's request: the `evm_run` chain macro.  Steppers keep `hdec` / `hov` as
+  named hypotheses, so a later macro can supply them by name.
+* `RD.call` targets Stele's `messageCall` at the pinned frame (both sides make the same
+  accesses and use `callRuns`), the outcome existential: status, output, state up to reads.
