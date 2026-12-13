@@ -3072,3 +3072,187 @@ theorem RD.callDepthLimit {ga a i isz o osz : U256} {t : List U256} {calleeCode 
 end Calls
 
 end Reasoning.Reach
+
+/-! ## Loops and running out of gas -/
+
+namespace Reasoning.Reach
+
+open EthLib.Base EthLib.Execution.Evm GasCosts
+open EthLib.Execution.State (TransactionState)
+open Stele (unconstrained)
+
+variable {fork : Fork}
+
+section Loops
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+
+/-- A loop at `header` with a variant `v` and a carried value `a`, whose cursor depends on `a`:
+    each turn lowers the variant, and at 0 the loop leaves to `exit`. -/
+theorem RD.whileLoopGen {α : Type} (header exit : Nat) (Inv : Nat → α → Prop)
+    (stk : α → List U256) (mem rdata : α → ByteArray) (st : α → TransactionState)
+    (exitStk : α → List U256) (exitMem exitRdata : α → ByteArray)
+    (exitSt : α → TransactionState)
+    (hexit : ∀ a, Inv 0 a → ∀ C,
+      RD fork code msg g e0 header (stk a) (mem a) (rdata a) (st a) C →
+      ∃ C', RD fork code msg g e0 exit (exitStk a) (exitMem a) (exitRdata a) (exitSt a) C')
+    (hbody : ∀ v a, Inv (v + 1) a → ∀ C,
+      RD fork code msg g e0 header (stk a) (mem a) (rdata a) (st a) C →
+      ∃ a' C', Inv v a' ∧ RD fork code msg g e0 header (stk a') (mem a') (rdata a') (st a') C') :
+    ∀ v a, Inv v a → ∀ C,
+      RD fork code msg g e0 header (stk a) (mem a) (rdata a) (st a) C →
+      ∃ a' C', Inv 0 a' ∧
+        RD fork code msg g e0 exit (exitStk a') (exitMem a') (exitRdata a') (exitSt a') C' := by
+  intro v
+  induction v with
+  | zero =>
+    intro a hinv C h
+    obtain ⟨C', h'⟩ := hexit a hinv C h
+    exact ⟨a, C', hinv, h'⟩
+  | succ n ih =>
+    intro a hinv C h
+    obtain ⟨a', C', hinv', h'⟩ := hbody n a hinv C h
+    exact ih a' hinv' C' h'
+
+/-- A loop that carries stack, memory and state, and leaves with the memory and state it has. -/
+theorem RD.whileLoopCarryFull {α : Type} {rdata : ByteArray} (header exit : Nat)
+    (Inv : Nat → α → Prop) (stk : α → List U256) (mem : α → ByteArray)
+    (st : α → TransactionState) (exitStk : α → List U256)
+    (hexit : ∀ a, Inv 0 a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata (st a) C →
+      ∃ C', RD fork code msg g e0 exit (exitStk a) (mem a) rdata (st a) C')
+    (hbody : ∀ v a, Inv (v + 1) a → ∀ C,
+      RD fork code msg g e0 header (stk a) (mem a) rdata (st a) C →
+      ∃ a' C', Inv v a' ∧ RD fork code msg g e0 header (stk a') (mem a') rdata (st a') C') :
+    ∀ v a, Inv v a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata (st a) C →
+      ∃ a' C', Inv 0 a' ∧ RD fork code msg g e0 exit (exitStk a') (mem a') rdata (st a') C' :=
+  RD.whileLoopGen header exit Inv stk mem (fun _ => rdata) st exitStk mem (fun _ => rdata) st
+    hexit hbody
+
+/-- A loop that carries stack and memory, and leaves with a memory of its own. -/
+theorem RD.whileLoopCarryExit {α : Type} {rdata : ByteArray} {st : TransactionState}
+    (header exit : Nat) (Inv : Nat → α → Prop) (stk : α → List U256) (mem : α → ByteArray)
+    (exitStk : α → List U256) (exitMem : α → ByteArray)
+    (hexit : ∀ a, Inv 0 a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ C', RD fork code msg g e0 exit (exitStk a) (exitMem a) rdata st C')
+    (hbody : ∀ v a, Inv (v + 1) a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ a' C', Inv v a' ∧ RD fork code msg g e0 header (stk a') (mem a') rdata st C') :
+    ∀ v a, Inv v a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ a' C', Inv 0 a' ∧ RD fork code msg g e0 exit (exitStk a') (exitMem a') rdata st C' :=
+  RD.whileLoopGen header exit Inv stk mem (fun _ => rdata) (fun _ => st) exitStk exitMem
+    (fun _ => rdata) (fun _ => st) hexit hbody
+
+/-- A loop that carries stack and memory. -/
+theorem RD.whileLoopCarry {α : Type} {rdata : ByteArray} {st : TransactionState}
+    (header exit : Nat) (Inv : Nat → α → Prop) (stk : α → List U256) (mem : α → ByteArray)
+    (exitStk : α → List U256)
+    (hexit : ∀ a, Inv 0 a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ C', RD fork code msg g e0 exit (exitStk a) (mem a) rdata st C')
+    (hbody : ∀ v a, Inv (v + 1) a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ a' C', Inv v a' ∧ RD fork code msg g e0 header (stk a') (mem a') rdata st C') :
+    ∀ v a, Inv v a → ∀ C, RD fork code msg g e0 header (stk a) (mem a) rdata st C →
+      ∃ a' C', Inv 0 a' ∧ RD fork code msg g e0 exit (exitStk a') (mem a') rdata st C' :=
+  RD.whileLoopCarryExit header exit Inv stk mem exitStk mem hexit hbody
+
+/-- A loop whose memory and state stay put, leaving with a fixed stack. -/
+theorem RD.whileLoop {α : Type} {mem rdata : ByteArray} {st : TransactionState}
+    (header exit : Nat) (Inv : Nat → α → Prop) (stk : α → List U256) (exitStk : List U256)
+    (hexit : ∀ a, Inv 0 a → ∀ C, RD fork code msg g e0 header (stk a) mem rdata st C →
+      ∃ C', RD fork code msg g e0 exit exitStk mem rdata st C')
+    (hbody : ∀ v a, Inv (v + 1) a → ∀ C, RD fork code msg g e0 header (stk a) mem rdata st C →
+      ∃ a' C', Inv v a' ∧ RD fork code msg g e0 header (stk a') mem rdata st C') :
+    ∀ v a, Inv v a → ∀ C, RD fork code msg g e0 header (stk a) mem rdata st C →
+      ∃ C', RD fork code msg g e0 exit exitStk mem rdata st C' := by
+  intro v a hinv C h
+  obtain ⟨_, C', _, h'⟩ := RD.whileLoopGen header exit Inv stk (fun _ => mem) (fun _ => rdata)
+    (fun _ => st) (fun _ => exitStk) (fun _ => mem) (fun _ => rdata) (fun _ => st) hexit hbody
+    v a hinv C h
+  exact ⟨C', h'⟩
+
+end Loops
+
+section OutOfGas
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {stk : List U256} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- A cursor whose counter passes the gas: the run is unconstrained. -/
+theorem RD.oog_of_cost_gt (h : RD fork code msg g e0 pc stk mem rdata st C) (hgt : g < C) :
+    unconstrained (run fork msg.gas e0) := by
+  rcases h with hu | ⟨_, _, _, _, hC, _⟩
+  · exact hu
+  · omega
+
+/-- An instruction that charges `cost`, which the gas left does not cover: the run is
+    unconstrained, so any terminal holds. -/
+theorem RD.chargedOOG {op : Op} {run : Evm fork Nat → Except EvmError (Evm fork Nat)}
+    {cost : Nat} {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some op) (hrun : instruction fork op = some run)
+    (heq : ∀ e, Pinned code msg pc stk mem rdata st e →
+      ∃ f : Nat → Evm fork Nat, run e = (GasMeter.charge e.gas cost).map f)
+    (hlt : g - C < cost) :
+    RDend fork msg e0 P := by
+  refine RD.finish h fun e hp hgas hb => Or.inl ?_
+  have hs := step_of_pinned hp hdec hrun
+  obtain ⟨f, hf⟩ := heq e hp
+  rw [hf] at hs
+  have hlt' : e.gas < cost := by omega
+  simp only [GasMeter.charge, hlt', ite_true, Functor.map, Except.map] at hs
+  exact unconstrained_of_step hb hp.hRunning (Or.inl ⟨_, hs, Or.inl rfl⟩)
+
+/-- RETURNDATACOPY of a range in the return data, which the gas left does not cover. -/
+theorem RD.returndatacopyOOG {a b c : U256} {t : List U256} {P : Evm fork Nat → Prop}
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .returndatacopy)
+    (hfit : b.toNat + c.toNat ≤ rdata.size)
+    (hlt : g - C < 3 + 3 * wordCount c.toNat + growCost mem [(a, c)]) :
+    RDend fork msg e0 P :=
+  RD.chargedOOG h hdec (by instr_table) (fun e hp => by
+    have hq := returndatacopyStep_cons hp.hStack (by rw [hp.hReturnData]; exact hfit)
+    rw [hp.hMemory] at hq
+    exact ⟨_, hq⟩) hlt
+
+end OutOfGas
+
+section MoreReads
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+theorem RD.blockhash {n : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (n :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .blockhash) :
+    RD fork code msg g e0 (pc + 1)
+      (blockHash msg.blockEnv.blockHashes msg.blockEnv.number n.toNat :: t) mem rdata st
+      (C + 20) :=
+  RD.charged h hdec (by instr_table) fun e hp _ => by
+    exact ⟨_, blockhashStep_cons hp.hStack, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage,
+      by simp [hp.hPc], by simp [hp.hMessage],
+      hp.hMemory, hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+/-- EXTCODESIZE of an account whose code the state holds; its price depends on the accessed
+    addresses, so the counter is existential.  A code the state lacks aborts the run. -/
+theorem RD.extcodesize {a : U256} {t : List U256} {c : ByteArray}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .extcodesize)
+    (hcode : st.getCode (st.getAccount (toAddressMasked a)).codeHash = .ok c) :
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 c.size :: t) mem rdata st C' :=
+  RD.exists_next h fun e hp _ hb => by
+    have hs := step_of_pinned (run := extcodesizeStep) hp hdec (by instr_table)
+    have hfound : accountCode e (toAddressMasked a) = .ok c := by
+      simp only [accountCode]
+      rw [← getCode_dropReads e.state, ← getAccount_dropReads e.state, hp.hState,
+        getCode_dropReads, getAccount_dropReads, hcode]
+      rfl
+    rw [extcodesizeStep_of_accountCode hp.hStack hfound] at hs
+    obtain ⟨acc, hacc⟩ := accessAddress_snd
+      { e with stack := ⟨t, by have := e.stack.property; rw [hp.hStack] at this; simp at this; omega⟩ }
+      (toAddressMasked a)
+    simp only [hacc] at hs
+    refine next_of_charged hb hp.hRunning hs fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage,
+      by simp [hp.hPc], rfl, hp.hMemory, hp.hReturnData, by simp [hp.hState], hp.hRunning,
+      hp.hError, hp.hOutput⟩, rfl⟩
+
+end MoreReads
+
+end Reasoning.Reach
