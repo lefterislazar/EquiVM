@@ -558,3 +558,18 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     `SupplyClean`) rather than Keccak non-collision.
   - Lemmas to promote: `Examples/ERC20/Lemmas.lean`, of which several are duplicated in other
     examples.
+- **StringStoreLite** is rebuilt on generated summaries (5 shards). Its four loops use
+  `RD.whileLoopGen`, and the four static-mode SSTORE halts are hand-stepped. Only the standard
+  axioms are used.
+  - The old per-branch theorems are replaced by per-arm refinements (`setRefines`, …). The
+    top theorem `stringStoreLiteCorrect` is kept, at the Nat meter.
+  - `Initcode.lean` holds only the bytes now, because the diff tests use it. There is still no
+    constructor theorem, as before.
+  - *(to discuss)* For calldata of size in `[2^255, 2^255+4)` the outcomes match, but Stele
+    rejects it as `totalHigh` while the bytecode reverts on its length-word check.
+  - *(to discuss)* The clear counts of `set` agree only through `cleanCount`: Stele clears
+    `oldWords − newWords` whenever the old value is unpacked, and the bytecode clears only when
+    old is long and longer.
+  - The generic `RDrev.reEquivOfDispatch` lives in `VyperDispatch.lean` and should move to
+    `Dispatch.lean`. Lemmas to promote: `loadWord_padded`, `dataWords_succ`, the
+    `currentWrite_*` backend lemmas.

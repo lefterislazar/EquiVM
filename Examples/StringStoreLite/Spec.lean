@@ -14,7 +14,7 @@ such as `string[]` and keeps the default proof target on one Solidity single-slo
 The heavier `Examples.StringStore` directory remains the stress test for dynamic arrays of strings.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI
 
 namespace StringStoreLite
 
@@ -79,11 +79,12 @@ def stringStoreLiteContract : ContractDecl :=
 
 /-! ## Solidity string/bytes storage layout -/
 
-def uint8Loc (slot : Ethereum.UInt256) (offset : Fin 32) : StorageLoc :=
+def uint8Loc (slot : EthLib.Base.U256) (offset : Fin 32) : StorageLoc :=
   { slot := slot, offset := offset, size := 1, hbound := by omega, type := .int uint8Int }
 
-def bytesLikeDataBase (baseSlot : Ethereum.UInt256) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (KEC baseSlot.toByteArray)
+/-- The first data slot of a long string anchored at `baseSlot`: `keccak256(baseSlot)`. -/
+def bytesLikeDataBase (baseSlot : EthLib.Base.U256) : EthLib.Base.U256 :=
+  solidityBytesDataBaseSlot baseSlot
 
 /-- The Solidity schema determines the actual storage locations. The `.length` path is retained
     as a locator-only spelling for proofs about the length header. -/
@@ -96,22 +97,22 @@ def stringStoreLiteLayout : StorageLayout
   | ref => stringStoreLiteGeneratedLayout ref
 
 /-- Convenient names for the backend operations used throughout the string proofs. -/
-@[simp] def stringLength? (cfg : Config) (evm : EVM.State) (ref : EvaledStorageRef) :
+@[simp] def stringLength? (cfg : Config) (s : SlotMap) (ref : EvaledStorageRef) :
     EvalResult Nat :=
-  cfg.storageBackend.length ref .string evm
+  cfg.storageBackend.length ref .string s
 
-@[simp] def stringWrite? (cfg : Config) (evm : EVM.State) (ref : EvaledStorageRef)
-    (ty : StorageType) (value : Value) : EvalResult EVM.State :=
-  cfg.storageBackend.write ref ty value evm
+@[simp] def stringWrite? (cfg : Config) (s : SlotMap) (ref : EvaledStorageRef)
+    (ty : StorageType) (value : Value) : EvalResult SlotMap :=
+  cfg.storageBackend.write ref ty value s
 
 @[simp] theorem stringStoreLiteLayout_current :
     stringStoreLiteLayout { base := "current" } =
-      some (.anchor ⟨0⟩) := by
+      some (.anchor 0) := by
   rfl
 
 @[simp] theorem stringStoreLiteLayout_current_length :
     stringStoreLiteLayout { base := "current", steps := [.length] } =
-      some (.anchor ⟨0⟩) := by
+      some (.anchor 0) := by
   rfl
 
 end StringStoreLite
@@ -124,5 +125,5 @@ def stringStoreLiteConfig : Config :=
 
 @[simp] theorem stringStoreLiteConfig_storage_current_length :
     stringStoreLiteConfig.storageBackend.locate? { base := "current", steps := [.length] } =
-      some (.anchor ⟨0⟩) := by
+      some (.anchor 0) := by
   rfl
