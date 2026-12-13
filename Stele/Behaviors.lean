@@ -1,6 +1,6 @@
 import Stele.Refine
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork}
 
 /-!
 # Behavioral inclusion
@@ -23,13 +23,13 @@ open ABI
 abbrev EVMResult :=
   Except Ethereum.EVM.ExecutionException
     (Ethereum.ExecutionResult
-      (Ethereum.AccountMap × Ethereum.UInt256 × Ethereum.Substate))
+      (Ethereum.AccountMap × U256 × Ethereum.Substate))
 
 /-- A bytecode result `r` is captured by the specification, run from the Stele-side inputs:
     some run of `steleExec` produces a result `execResultsEquiv`-related to `r`. This includes
     dispatch and calldata-decoding failures as explicit Stele execution outcomes. -/
-def capturedBySpec (fork : Ethereum.Fork) (cfg : Config) (contract : ContractDecl)
-    (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256) (A : Ethereum.Substate)
+def capturedBySpec (fork : Fork) (cfg : Config) (contract : ContractDecl)
+    (σ σ₀ : Ethereum.AccountMap) (g : U256) (A : Ethereum.Substate)
     (I : Ethereum.ExecutionEnv) (r : EVMResult) (immutables : Store := ∅) : Prop :=
   ∃ steleRes returnConvention,
     steleExec fork cfg contract immutables σ σ₀ g A I steleRes returnConvention ∧
@@ -38,7 +38,7 @@ def capturedBySpec (fork : Ethereum.Fork) (cfg : Config) (contract : ContractDec
 /-- Behavioral inclusion at fixed inputs: a `runtimeRefinementFor` derivation says that the
     bytecode's result is out of gas or captured by the specification. -/
 theorem runtimeRefinementFor_captured {cfg : Config} {contract : ContractDecl}
-    {σ σ₀ : Ethereum.AccountMap} {g : Ethereum.UInt256} {A : Ethereum.Substate}
+    {σ σ₀ : Ethereum.AccountMap} {g : U256} {A : Ethereum.Substate}
     {I : Ethereum.ExecutionEnv} {immutables : Store}
     (h : runtimeRefinementFor fork cfg contract σ σ₀ g A I immutables) :
     Ethereum.EVM.Ξ fork σ σ₀ g A I = .error .OutOfGass ∨
@@ -59,9 +59,9 @@ theorem runtimeRefinementFor_captured {cfg : Config} {contract : ContractDecl}
 theorem runtimeRefinement_behaviors_included {forks : ForkSet} {cfg : Config}
     {bytecode : ByteArray} {contract : ContractDecl} {immutables : Store}
     (h : runtimeRefinementOn forks cfg bytecode contract immutables)
-    (fork : Ethereum.Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256)
+    (fork : Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : U256)
     (A : Ethereum.Substate) (I : Ethereum.ExecutionEnv)
-    (hcode : I.code = bytecode) (hsize : I.calldata.size < Ethereum.UInt256.size) :
+    (hcode : I.code = bytecode) (hsize : I.calldata.size < U256.size) :
     Ethereum.EVM.Ξ fork σ σ₀ g A I = .error .OutOfGass ∨
     capturedBySpec fork cfg contract σ σ₀ g A I
       (Ethereum.EVM.Ξ fork σ σ₀ g A I) immutables := by
@@ -75,9 +75,9 @@ theorem runtimeRefinementWithWF_behaviors_included {forks : ForkSet} {wf : Stora
     {gasBound : GasBound} {cfg : Config} {bytecode : ByteArray} {contract : ContractDecl}
     {immutables : Store}
     (h : runtimeRefinementWithWFOn forks wf gasBound cfg bytecode contract immutables)
-    (fork : Ethereum.Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256)
+    (fork : Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : U256)
     (A : Ethereum.Substate) (I : Ethereum.ExecutionEnv)
-    (hcode : I.code = bytecode) (hsize : I.calldata.size < Ethereum.UInt256.size)
+    (hcode : I.code = bytecode) (hsize : I.calldata.size < U256.size)
     (hwf : wf σ I) (hgas : gasBound g) :
     Ethereum.EVM.Ξ fork σ σ₀ g A I = .error .OutOfGass ∨
     capturedBySpec fork cfg contract σ σ₀ g A I
@@ -89,7 +89,7 @@ theorem runtimeRefinementWithWF_behaviors_included {forks : ForkSet} {wf : Stora
 /-- A captured exceptional halt is `INVALID`, or a static-mode violation matched by a Stele
     `.staticViolation`. -/
 theorem capturedBySpec_error {cfg : Config} {contract : ContractDecl}
-    {σ_stele σ₀ : Ethereum.AccountMap} {g : Ethereum.UInt256} {A : Ethereum.Substate}
+    {σ_stele σ₀ : Ethereum.AccountMap} {g : U256} {A : Ethereum.Substate}
     {I : Ethereum.ExecutionEnv} {e : Ethereum.EVM.ExecutionException} {immutables : Store}
     (h : capturedBySpec fork cfg contract σ_stele σ₀ g A I
       (.error e) immutables) :
@@ -105,7 +105,7 @@ theorem capturedBySpec_error {cfg : Config} {contract : ContractDecl}
 
 /-- A static-mode violation is captured only through a Stele run ending in `.staticViolation`. -/
 theorem capturedBySpec_static {cfg : Config} {contract : ContractDecl}
-    {σ_stele σ₀ : Ethereum.AccountMap} {g : Ethereum.UInt256} {A : Ethereum.Substate}
+    {σ_stele σ₀ : Ethereum.AccountMap} {g : U256} {A : Ethereum.Substate}
     {I : Ethereum.ExecutionEnv} {immutables : Store}
     (h : capturedBySpec fork cfg contract σ_stele σ₀ g A I (.error .StaticModeViolation) immutables) :
     ∃ returnConvention,
@@ -127,9 +127,9 @@ theorem capturedBySpec_static {cfg : Config} {contract : ContractDecl}
 theorem runtimeRefinement_no_crash {forks : ForkSet} {cfg : Config} {bytecode : ByteArray}
     {contract : ContractDecl} {immutables : Store}
     (h : runtimeRefinementOn forks cfg bytecode contract immutables)
-    (fork : Ethereum.Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256)
+    (fork : Fork) (hfork : forks fork) (σ σ₀ : Ethereum.AccountMap) (g : U256)
     (A : Ethereum.Substate) (I : Ethereum.ExecutionEnv)
-    (hcode : I.code = bytecode) (hsize : I.calldata.size < Ethereum.UInt256.size)
+    (hcode : I.code = bytecode) (hsize : I.calldata.size < U256.size)
     {e : Ethereum.EVM.ExecutionException}
     (herr : Ethereum.EVM.Ξ fork σ σ₀ g A I = .error e) :
     e = .OutOfGass ∨ e = .InvalidInstruction ∨ e = .StaticModeViolation := by

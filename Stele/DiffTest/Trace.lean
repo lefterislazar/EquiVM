@@ -36,7 +36,7 @@ def isCallOpcode : Operation → Bool
 
 /-- Execute `initial` to completion (the loop of `X`, with its depth bookkeeping), recording
     call boundaries and `GAS` results.  `fuel` bounds the number of steps; `Ξ` uses `g + 1`. -/
-def runTrace (fork : Ethereum.Fork) (initial : EVM.State) (fuel : Nat) : Trace := Id.run do
+def runTrace (fork : Fork) (initial : EVM.State) (fuel : Nat) : Trace := Id.run do
   let jumps := D_J initial.executionEnv.code 0
   let mut state := initial
   let mut boundaries : Array CallBoundary := #[]
@@ -84,12 +84,12 @@ def Replay.ofTrace (t : Trace) : Replay := { boundaries := t.boundaries, gasWord
 
 def word (n : Nat) : UInt256 := .ofNat n
 
-def addressOfWord (w : UInt256) : EVM.Address := AccountAddress.ofUInt256 w
+def addressOfWord (w : UInt256) : Address := AccountAddress.ofUInt256 w
 
 /-- The arguments of the recorded call-family instruction, read off its stack and memory. -/
 structure BoundaryArgs where
   kind : Option CallKind     -- `none` for CREATE/CREATE2
-  target : EVM.Address
+  target : Address
   value : Nat
   input : ByteArray
   salt : Option ByteArray

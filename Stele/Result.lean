@@ -5,6 +5,9 @@ inductive EvalError where
   | unboundVariable
   | typeError
   | storageError
+  /-- The program reads a value that the fork does not have, such as `block.basefee` before
+      London. -/
+  | notAtFork
   deriving DecidableEq, Repr, Inhabited
 
 /-- A computation either returns a value, reverts like the modeled language, or gets stuck on an

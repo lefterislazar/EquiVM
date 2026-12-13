@@ -5,6 +5,8 @@ import Stele.Value
 import Stele.Storage
 
 namespace Stele
+
+open EthLib.Base
 open ABI
 
 /-! Shared Solidity storage-layout primitives. Compile-time layout generation lives in `Stele.MetaSolidityLayout`. -/
@@ -18,18 +20,18 @@ def elemTypeSoliditySize (t : ElemType) : Fin 33 :=
   | .bytes n => ⟨n+1, by omega⟩
   | .function => 24
 
-def checkBytesPacked (slot : EVM.Word) (state : EVM.State) : Bool :=
-  let slot := EVM.storageLoad state state.executionEnv.codeOwner slot
-  (slot.val % 2) == 0
+def checkBytesPacked (slot : U256) (state : SlotMap) : Bool :=
+  let slot := state.load slot
+  (slot.toNat % 2) == 0
 
-def solidityBytesDataBaseSlot (baseSlot : EVM.Word) : EVM.Word :=
-  Ethereum.uInt256OfByteArray (Ethereum.KEC baseSlot.toByteArray)
+def solidityBytesDataBaseSlot (baseSlot : U256) : U256 :=
+  EthLib.Execution.Evm.keccak (wordBytes baseSlot)
 
-def solidityBytesDataSlot (baseSlot : EVM.Word) (wordIndex : Nat) : EVM.Word :=
-  solidityBytesDataBaseSlot baseSlot + Ethereum.UInt256.ofNat wordIndex
+def solidityBytesDataSlot (baseSlot : U256) (wordIndex : Nat) : U256 :=
+  solidityBytesDataBaseSlot baseSlot + BitVec.ofNat 256 wordIndex
 
 /-- ABI-encode constructor arguments and append them to the pure initialization bytecode. -/
-def genSolidityConstructorDeployment (params : List Param) (pureInit : EVM.Bytes) (values : List Value) : Option EVM.Bytes := do
+def genSolidityConstructorDeployment (params : List Param) (pureInit : ByteArray) (values : List Value) : Option ByteArray := do
   let args ← ABI.encodeABIValues? (params.map Param.ty) values
   pureInit ++ args.toByteArray
 

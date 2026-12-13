@@ -7,13 +7,13 @@ namespace Stele
     The deployment encoder and the execution/result relation are unchanged. -/
 def typedConstructorRefinementWithCodeBoundOn (forks : ForkSet) (cfg : Config)
     (initcode : ByteArray) (contract : ContractDecl) (runtimeCodeOf : Store → ByteArray) : Prop :=
-  ∀ (fork : Ethereum.Fork), forks fork → ∀ (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256)
+  ∀ (fork : Fork), forks fork → ∀ (σ σ₀ : Ethereum.AccountMap) (g : U256)
     (A : Ethereum.Substate) (I : Ethereum.ExecutionEnv) (args : List Value) (deployedInitcode : ByteArray),
     cfg.selfDeployment initcode args = .some deployedInitcode →
     I.code = deployedInitcode →
     I.calldata = .empty →
     I.perm = true →
-    I.code.size < Ethereum.UInt256.size →
+    I.code.size < U256.size →
     typedConstructorRefinementFor fork cfg contract args σ σ₀ g A I runtimeCodeOf
 
 /-- `typedConstructorRefinementWithCodeBoundOn` at every supported fork. -/
@@ -28,13 +28,13 @@ inductive contractRefinementWFWithCodeBoundOn (forks : ForkSet) (wf : StorageWF)
     (gasBound : GasBound) (cfg : Config) (initcode : ByteArray) (contract : ContractDecl) :
     Prop where
   | intro (runtimeCodeOf : Store → ByteArray) :
-    (∀ (fork : Ethereum.Fork), forks fork → ∀ (σ σ₀ : Ethereum.AccountMap) (g : Ethereum.UInt256)
+    (∀ (fork : Fork), forks fork → ∀ (σ σ₀ : Ethereum.AccountMap) (g : U256)
       (A : Ethereum.Substate) (I : Ethereum.ExecutionEnv) (args : List Value) (deployedInitcode : ByteArray),
       cfg.selfDeployment initcode args = .some deployedInitcode →
       I.code = deployedInitcode →
       I.calldata = .empty →
       I.perm = true →
-      I.code.size < Ethereum.UInt256.size →
+      I.code.size < U256.size →
       deploymentRefinement forks fork wf gasBound cfg contract args σ σ₀ g A I runtimeCodeOf) →
     contractRefinementWFWithCodeBoundOn forks wf gasBound cfg initcode contract
 

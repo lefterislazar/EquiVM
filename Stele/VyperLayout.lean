@@ -2,6 +2,8 @@ import Stele.Storage
 
 namespace Stele
 
+open EthLib.Base
+
 open ABI
 
 /-!
@@ -10,10 +12,10 @@ open ABI
 This file packages Vyper's word locations, mapping hash, and array-bound interface.
 -/
 
-def vyperWordLoc (slot : EVM.Word) (ty : ElemType) : StorageLoc :=
+def vyperWordLoc (slot : U256) (ty : ElemType) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, hbound := by decide, type := ty }
 
-def vyperUint256Loc (slot : EVM.Word) : StorageLoc :=
+def vyperUint256Loc (slot : U256) : StorageLoc :=
   vyperWordLoc slot (.int (.uint ⟨256, by decide⟩))
 
 /-- Vyper stores `HashMap[K, V]` entries at `keccak256(baseSlot ++ key)`.
@@ -21,8 +23,8 @@ def vyperUint256Loc (slot : EVM.Word) : StorageLoc :=
 This differs from Solidity's `keccak256(key ++ baseSlot)` convention.  Nested maps compose this
 function: first derive the outer map slot, then use that as the base slot for the inner map.
 -/
-def vyperMappingSlot (baseSlot : EVM.Word) (key : KeyValue) : EVM.Word :=
-  Ethereum.uInt256OfByteArray (Ethereum.KEC (baseSlot.toByteArray ++ (keyValueToWord key).toByteArray))
+def vyperMappingSlot (baseSlot : U256) (key : KeyValue) : U256 :=
+  EthLib.Execution.Evm.keccak (wordBytes baseSlot ++ (wordBytes (keyValueToWord key)))
 
 /-- The kind and declared capacity of an indexed Vyper storage value. -/
 inductive VyperIndexKind where
@@ -34,7 +36,7 @@ inductive VyperIndexKind where
 /-- Bounds for array/bytes headers, generated from the same schema as the layout. -/
 abbrev VyperBounds := EvaledStorageRef → Option VyperIndexKind
 
-@[simp] theorem vyperUint256Loc_def (slot : EVM.Word) :
+@[simp] theorem vyperUint256Loc_def (slot : U256) :
     vyperUint256Loc slot = vyperWordLoc slot (.int (.uint ⟨256, by decide⟩)) :=
   rfl
 

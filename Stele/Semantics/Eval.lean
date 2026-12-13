@@ -1,11 +1,16 @@
 import ABI.Decode
 import Stele.Semantics.StorageOps
+import EthLib.Execution.Evm.Instructions.EnvironmentData
+import EthLib.Execution.Evm.Instructions.AccountData
 
 /-! The expression evaluator: termination measures and the `evalExpr?` mutual block. -/
 
 namespace Stele
 
-open ABI
+open ABI EthLib.Base
+open EthLib.Execution.Evm (Evm blockHash codeHashWord)
+
+variable {fork : Fork} {Meter : Type}
 
 mutual
   /-- Termination measure for the expression-evaluating mutual block below
@@ -157,7 +162,7 @@ def evalConstExprWith (resolve : Ident -> EvalResult Value) : Expr -> EvalResult
       | _, _ => .error .typeError
   | .keccak256 e => do
       match <- evalConstExprWith resolve e with
-      | .bytes ba => pure (.fixedBytes ⟨31, by decide⟩ (Ethereum.KEC ba).toList)
+      | .bytes ba => pure (.fixedBytes ⟨31, by decide⟩ (EthLib.Cryptography.Hash.Exports.keccak256 ba).toList)
       | _ => .error .typeError
   | _ => .error .typeError
 
@@ -177,7 +182,7 @@ def constantValue? (contract : ContractDecl) (name : Ident) : EvalResult Value :
 
 mutual
 
-def evalStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalStorageRefStep (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (base : Ident) (pre : List EvaledStorageRefStep) (step : StorageRefStep) : EvalResult EvaledStorageRefStep :=
   match step with
   | .field name => pure (.field name)
@@ -190,7 +195,7 @@ def evalStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
     let indexKey <- EvalResult.ofOption .typeError (valueToKey? index)
     -- check this index in bounds against the array reached by `pre`, *before* descending —
     -- interleaved with index evaluation exactly as solc emits it
-    let _ <- arrayIndexInBounds? cfg evm stele.contract.storage base pre indexKey
+    let _ <- arrayIndexInBounds? cfg (ownStorage evm) stele.contract.storage base pre indexKey
     pure (.aindex indexKey)
   termination_by (slotStepEvalSize step, 0)
   decreasing_by
@@ -199,7 +204,7 @@ def evalStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
 
 /-- Evaluate a list of storage-ref steps left to right, threading the evaled prefix so each
     `.aindex` can be bounds-checked against the array reached so far (see `evalStorageRefStep`). -/
-@[simp] def evalStorageRefSteps (cfg : Config) (stele : Frame) (evm : EVM.State)
+@[simp] def evalStorageRefSteps (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (base : Ident) (pre : List EvaledStorageRefStep) :
     List StorageRefStep -> EvalResult (List EvaledStorageRefStep)
   | [] => pure []
@@ -212,7 +217,7 @@ def evalStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
     all_goals simp [slotStepsEvalSize]
     all_goals omega
 
-def evalStorageRef (cfg : Config) (stele : Frame) (evm : EVM.State) (slot : StorageRef) : EvalResult EvaledStorageRef := do
+def evalStorageRef (cfg : Config) (stele : Frame) (evm : Evm fork Meter) (slot : StorageRef) : EvalResult EvaledStorageRef := do
   let steps <- evalStorageRefSteps cfg stele evm slot.base [] slot.steps
   pure { base := slot.base, steps := steps }
   termination_by (slotEvalSize slot, 0)
@@ -224,7 +229,7 @@ def evalStorageRef (cfg : Config) (stele : Frame) (evm : EVM.State) (slot : Stor
 /-- Follow unevaluated storage-ref steps from an already-evaluated storage root, threading both the
     concrete evaluated path and its declared storage type. This is the workhorse for local
     `storage` aliases. -/
-def evalStorageRefFrom? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalStorageRefFrom? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (er : EvaledStorageRef) (ty : StorageType) :
     List StorageRefStep -> EvalResult (EvaledStorageRef × StorageType)
   | [] => pure (er, ty)
@@ -240,7 +245,7 @@ def evalStorageRefFrom? (cfg : Config) (stele : Frame) (evm : EVM.State)
 /-- Resolve a storage lvalue. The base may be a contract storage declaration or a local
     `Value.storageRef` alias; in the latter case we append the unevaluated suffix to the stored,
     already-evaluated reference. -/
-def resolveStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def resolveStorageRef? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (slot : StorageRef) : EvalResult (EvaledStorageRef × StorageType) :=
   match stele.locals.get? slot.base with
   | some (.storageRef er ty) => evalStorageRefFrom? cfg stele evm er ty slot.steps
@@ -256,7 +261,7 @@ def resolveStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
     all_goals simp [slotEvalSize]
     all_goals omega
 
-def evalTransientStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalTransientStorageRefStep (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (base : Ident) (pre : List EvaledStorageRefStep) (step : StorageRefStep) :
     EvalResult EvaledStorageRefStep :=
   match step with
@@ -269,14 +274,14 @@ def evalTransientStorageRefStep (cfg : Config) (stele : Frame) (evm : EVM.State)
       let index ← evalExpr? cfg stele evm expr
       let indexKey ← EvalResult.ofOption .typeError (valueToKey? index)
       let _ ← arrayIndexInBounds? { cfg with storageBackend := cfg.transientBackend }
-        evm stele.contract.transient base pre indexKey
+        (ownTransient evm) stele.contract.transient base pre indexKey
       pure (.aindex indexKey)
   termination_by (slotStepEvalSize step, 0)
   decreasing_by
     all_goals simp [slotStepEvalSize]
     all_goals omega
 
-def evalTransientStorageRefSteps (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalTransientStorageRefSteps (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (base : Ident) (pre : List EvaledStorageRefStep) :
     List StorageRefStep → EvalResult (List EvaledStorageRefStep)
   | [] => pure []
@@ -289,7 +294,7 @@ def evalTransientStorageRefSteps (cfg : Config) (stele : Frame) (evm : EVM.State
     all_goals simp [slotStepsEvalSize]
     all_goals omega
 
-def evalTransientStorageRef (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalTransientStorageRef (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (slot : StorageRef) : EvalResult EvaledStorageRef := do
   let steps ← evalTransientStorageRefSteps cfg stele evm slot.base [] slot.steps
   pure { base := slot.base, steps := steps }
@@ -300,7 +305,7 @@ def evalTransientStorageRef (cfg : Config) (stele : Frame) (evm : EVM.State)
     omega
 
 /-- Resolve an explicitly transient reference independently of persistent-storage aliases. -/
-def resolveTransientStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def resolveTransientStorageRef? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (slot : StorageRef) : EvalResult (EvaledStorageRef × StorageType) := do
   let er ← evalTransientStorageRef cfg stele evm slot
   let ty ← EvalResult.ofOption .storageError (storageTypeAt? stele.contract.transient er)
@@ -310,14 +315,14 @@ def resolveTransientStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
     all_goals simp [slotEvalSize]
     all_goals omega
 
-def resolveDynamicArrayRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def resolveDynamicArrayRef? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (ref : StorageRef) : EvalResult (EvaledStorageRef × StorageType) := do
   let (er, ty) <- resolveStorageRef? cfg stele evm ref
   match ty with
   | .dynamicArray elemTy => pure (er, elemTy)
   | _ => .error .storageError
 
-def readLocalPath? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def readLocalPath? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (root : Value) : List StorageRefStep -> EvalResult Value
   | [] => pure root
   | .field name :: rest => do
@@ -354,7 +359,7 @@ def readLocalPath? (cfg : Config) (stele : Frame) (evm : EVM.State)
     all_goals simp [slotStepsEvalSize, slotStepEvalSize]
     all_goals omega
 
-def updateLocalPath? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def updateLocalPath? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (root : Value) (steps : List StorageRefStep) (value : Value) : EvalResult Value :=
   match steps with
   | [] => pure value
@@ -386,8 +391,8 @@ def updateLocalPath? (cfg : Config) (stele : Frame) (evm : EVM.State)
     all_goals simp [slotStepsEvalSize, slotStepEvalSize]
     all_goals omega
 
-def assignStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
-    (origin : VarOrigin) (slot : StorageRef) (value : Value) : EvalResult (Frame × EVM.State) :=
+def assignStorageRef? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
+    (origin : VarOrigin) (slot : StorageRef) (value : Value) : EvalResult (Frame × Evm fork Meter) :=
   match origin with
   | .localVar =>
     -- in-memory local: functionally update the bound `Value` along the path
@@ -398,14 +403,14 @@ def assignStorageRef? (cfg : Config) (stele : Frame) (evm : EVM.State)
     | none => .error .unboundVariable
   | .storage => do
     let (evaledStorageRef, ty) <- resolveStorageRef? cfg stele evm slot
-    let evm' <- cfg.storageBackend.write evaledStorageRef ty value evm
-    pure (stele, evm')
+    let storage <- cfg.storageBackend.write evaledStorageRef ty value (ownStorage evm)
+    pure (stele, setOwnStorage evm storage)
   | .transient => do
     let (er, ty) ← resolveTransientStorageRef? cfg stele evm slot
-    let evm' ← cfg.transientBackend.write er ty value evm
-    pure (stele, evm')
+    let storage ← cfg.transientBackend.write er ty value (ownTransient evm)
+    pure (stele, setOwnTransient evm storage)
 
-def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
+def evalExpr? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
     Expr -> EvalResult Value
   | .intLit n => pure (.int n)
   | .boolLit b => pure (.bool b)
@@ -442,21 +447,21 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
       | .bytes ba, .int s, .int e => sliceBytes? ba s e
       | _, _, _ => .error .typeError
   | .var name => EvalResult.ofOption .unboundVariable (stele.locals.get? name)
-  | .env var => pure (envValue evm var)
+  | .env var => EvalResult.ofOption .notAtFork (envValue evm var)
   | .storage slot => do
       let (evaledStorageRef, ty) <- resolveStorageRef? cfg stele evm slot
-      cfg.storageBackend.read evaledStorageRef ty evm
+      cfg.storageBackend.read evaledStorageRef ty (ownStorage evm)
   | .transient slot => do
       let (er, ty) ← resolveTransientStorageRef? cfg stele evm slot
-      cfg.transientBackend.read er ty evm
+      cfg.transientBackend.read er ty (ownTransient evm)
   | .arrayLength origin slot => do
       match origin with
       | .storage => do
           let (er, ty) <- resolveStorageRef? cfg stele evm slot
-          pure (.int (← cfg.storageBackend.length er ty evm))
+          pure (.int (← cfg.storageBackend.length er ty (ownStorage evm)))
       | .transient => do
           let (er, ty) ← resolveTransientStorageRef? cfg stele evm slot
-          pure (.int (← cfg.transientBackend.length er ty evm))
+          pure (.int (← cfg.transientBackend.length er ty (ownTransient evm)))
       | .localVar =>
           match stele.locals.get? slot.base with
           | some root => do
@@ -473,7 +478,7 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
       | .storageRef er ty => do
           let step := EvaledStorageRefStep.field name
           let ty' <- EvalResult.ofOption .typeError (storageTypeStep? ty step)
-          cfg.storageBackend.read { er with steps := er.steps ++ [step] } ty' evm
+          cfg.storageBackend.read { er with steps := er.steps ++ [step] } ty' (ownStorage evm)
       | _ => EvalResult.ofOption .typeError (lookupField? baseValue name)
   | .cast expr ty => do /- TODO do we really need to have casting? -/
       let value <- evalExpr? cfg stele evm expr
@@ -528,8 +533,8 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
   | .keccak256 e => do
       let value <- evalExpr? cfg stele evm e
       match value with
-      -- Keccak-256 of the dynamic bytes, as a `bytes32` value; same `Ethereum.KEC` as the EVM opcode.
-      | .bytes ba => pure (.fixedBytes ⟨31, by decide⟩ (Ethereum.KEC ba).toList)
+      -- Keccak-256 of the dynamic bytes, as a `bytes32` value; same `EthLib.Cryptography.Hash.Exports.keccak256` as the EVM opcode.
+      | .bytes ba => pure (.fixedBytes ⟨31, by decide⟩ (EthLib.Cryptography.Hash.Exports.keccak256 ba).toList)
       | _ => .error .typeError
   | .abiEncodePacked args => do
       let bytes <- evalPackedArgs? cfg stele evm args
@@ -549,11 +554,8 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
   | .extCodeSize e => do
       let value <- evalExpr? cfg stele evm e
       match value with
-      -- EXTCODESIZE: the deployed code size at `a`; 0 for a non-existent account or an EOA.
-      -- Mirrors `Ethereum.State.extCodeSize` (which the EVM's EXTCODESIZE opcode dispatches to).
-      | .address a =>
-          pure (.int (Int.ofNat
-            (EVM.Word.ofNat ((evm.lookupAccount a).option 0 (fun acc => acc.code.size))).toNat))
+      -- EXTCODESIZE: the size of the code at `a`; 0 for an address with no account or no code.
+      | .address a => pure (.int (Int.ofNat (codeAt evm a).size))
       | _ => .error .typeError
   | .extCodePrefix addrE lenE => do
       let addrV <- evalExpr? cfg stele evm addrE
@@ -562,7 +564,7 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
       | .address a, .int n =>
           if n < 0 then .error .typeError
           else
-            let code := (evm.lookupAccount a).option .empty (fun acc => acc.code)
+            let code := codeAt evm a
             let codePrefix := code.extract 0 n.toNat
             pure (.bytes (codePrefix ++
               ByteArray.mk (Array.replicate (n.toNat - codePrefix.size) (0 : UInt8))))
@@ -570,30 +572,29 @@ def evalExpr? (cfg : Config) (stele : Frame) (evm : EVM.State) :
   | .tupleGet e i => do
       let v <- evalExpr? cfg stele evm e
       tupleGetValue? v i
-  -- BLOCKHASH: mirrors `Ethereum.State.blockHash` (256-block window; current/future → 0), as bytes32.
+  -- BLOCKHASH: EthLib's `blockHash` (the 256 blocks before this one; others give 0), as bytes32.
   | .blockhash e => do
       let v <- evalExpr? cfg stele evm e
       match v with
       | .int n => if n < 0 then .error .typeError
                   else pure (.fixedBytes ⟨31, by decide⟩
-                    (EVM.Word.toBytesBE (evm.blockHash (EVM.Word.ofNat n.toNat))))
+                    (U256.toBeBytes (blockHash evm.message.blockEnv.blockHashes evm.message.blockEnv.number
+                      (BitVec.ofNat 256 n.toNat).toNat)).toList)
       | _ => .error .typeError
-  -- BALANCE: mirrors `Ethereum.State.balance` (absent account → 0).
+  -- BALANCE: the balance of the account at `a`; 0 for an address with no account.
   | .balanceOf e => do
       let v <- evalExpr? cfg stele evm e
       match v with
       | .address a =>
-          pure (.int (Int.ofNat ((evm.lookupAccount a).option (EVM.Word.ofNat 0) (·.balance)).toNat))
+          pure (.int (Int.ofNat (evm.state.getAccount a).balance.toNat))
       | _ => .error .typeError
-  -- EXTCODEHASH: mirrors `Ethereum.State.extCodeHash` (dead account → 0), as bytes32.
+  -- EXTCODEHASH: EthLib's `codeHashWord` (no account or the empty account → 0), as bytes32.
   | .extCodeHash e => do
       let v <- evalExpr? cfg stele evm e
       match v with
       | .address a =>
-          let h : EVM.Word :=
-            if Ethereum.State.dead evm.accountMap a then ⟨0⟩
-            else (evm.lookupAccount a).option ⟨0⟩ Ethereum.Account.codeHash
-          pure (.fixedBytes ⟨31, by decide⟩ (EVM.Word.toBytesBE h))
+          pure (.fixedBytes ⟨31, by decide⟩
+            (U256.toBeBytes (codeHashWord (evm.state.getAccount a))).toList)
       | _ => .error .typeError
   | .fixedBytesLit n bs => pure (.fixedBytes n bs)
   | .immutable name => EvalResult.ofOption .unboundVariable (stele.immutables.get? name)
@@ -605,7 +606,7 @@ decreasing_by
 
 /-- Evaluate a list of expressions left to right (for `arrayLit` / tuple returns), short-circuiting
     on the first `revert`/`error`. -/
-def evalExprList? (cfg : Config) (stele : Frame) (evm : EVM.State) :
+def evalExprList? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
     List Expr -> EvalResult (List Value)
   | [] => pure []
   | e :: rest => do
@@ -619,7 +620,7 @@ decreasing_by
 
 /-- Evaluate a struct literal's named field expressions left to right (for `structLit`),
     short-circuiting on the first `revert`/`error`. -/
-def evalStructFields? (cfg : Config) (stele : Frame) (evm : EVM.State) :
+def evalStructFields? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
     List (Ident × Expr) -> EvalResult (List (Ident × Value))
   | [] => pure []
   | (name, e) :: rest => do
@@ -633,7 +634,7 @@ decreasing_by
 
 /-- Evaluate each `abi.encodePacked` operand left to right and concatenate its packed encoding,
     short-circuiting on the first `revert`/`error` (or a `.typeError` if a value cannot be packed). -/
-def evalPackedArgs? (cfg : Config) (stele : Frame) (evm : EVM.State) :
+def evalPackedArgs? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
     List (ABIType × Expr) -> EvalResult (List UInt8)
   | [] => pure []
   | (ty, e) :: rest => do
@@ -648,14 +649,14 @@ decreasing_by
 
 end
 
-theorem evalExpr_cast_int {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem evalExpr_cast_int {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {expr : Expr} {intType : IntType} {i : Int}
     (h : evalExpr? cfg stele evm expr = .ok (.int i)) :
     evalExpr? cfg stele evm (.cast expr (.elem (.int intType))) =
       .ok (.int (normalizeInt intType i)) := by
   simp only [evalExpr?, h, EvalResult.bind, bind, castValue_int, EvalResult.ofOption]
 
-theorem evalExpr_cast_neg_int {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem evalExpr_cast_neg_int {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {expr : Expr} {intType : IntType} {i : Int}
     (h : evalExpr? cfg stele evm expr = .ok (.int i)) :
     evalExpr? cfg stele evm (.cast (.unary .neg expr) (.elem (.int intType))) =
@@ -663,7 +664,7 @@ theorem evalExpr_cast_neg_int {cfg : Config} {stele : Frame} {evm : EVM.State}
   simp only [evalExpr?, h, EvalResult.bind, bind, evalUnaryOp?,
     castValue_int, EvalResult.ofOption]
 
-def evalExprs? (cfg : Config) (stele : Frame) (evm : EVM.State)
+def evalExprs? (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
     (exprs : List Expr) : EvalResult (List Value) :=
   match exprs with
   | [] => pure []

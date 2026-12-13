@@ -17,6 +17,8 @@ from the symbolic `StorageAddr.byte` the locator returns.
 -/
 
 namespace Stele
+
+open EthLib.Base
 open ABI
 
 inductive StorageReadResult (α : Type) where
@@ -25,31 +27,31 @@ inductive StorageReadResult (α : Type) where
   | error : StorageReadResult α
   deriving Repr
 
-def clearSolidityBytesDataWords (evm : EVM.State) (baseSlot : EVM.Word) :
-    Nat -> EVM.State
+def clearSolidityBytesDataWords (evm : SlotMap) (baseSlot : U256) :
+    Nat -> SlotMap
   | 0 => evm
   | n+1 =>
-      let evm1 := EVM.storageStore evm evm.executionEnv.codeOwner
-        (solidityBytesDataSlot baseSlot n) ⟨0⟩
+      let evm1 := evm.store
+        (solidityBytesDataSlot baseSlot n) 0
       clearSolidityBytesDataWords evm1 baseSlot n
 
-def clearSolidityBytesDataWordsFrom (evm : EVM.State) (baseSlot : EVM.Word)
-    (idx : Nat) : Nat -> EVM.State
+def clearSolidityBytesDataWordsFrom (evm : SlotMap) (baseSlot : U256)
+    (idx : Nat) : Nat -> SlotMap
   | 0 => evm
   | n+1 =>
-      let evm1 := EVM.storageStore evm evm.executionEnv.codeOwner
-        (solidityBytesDataSlot baseSlot idx) ⟨0⟩
+      let evm1 := evm.store
+        (solidityBytesDataSlot baseSlot idx) 0
       clearSolidityBytesDataWordsFrom evm1 baseSlot (idx + 1) n
 
 /-- The whole-word location of a header slot, read as the length of a dynamic array. -/
-def solidityAnchorWordLoc (slot : EVM.Word) : StorageLoc :=
+def solidityAnchorWordLoc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, bitOffset := none,
     type := .int (.uint ⟨256, by decide⟩), hbound := by decide }
 
 /-- The location of the `index`-th byte of the bytes/string whose header is at `header`.
     Short values are stored left-aligned in the header slot; long values left-aligned in the data
     words starting at `keccak256(header)`. A short value has at most 31 bytes. -/
-def solidityByteLoc? (evm : EVM.State) (header : EVM.Word) (index : Nat) : Option StorageLoc :=
+def solidityByteLoc? (evm : SlotMap) (header : U256) (index : Nat) : Option StorageLoc :=
   if checkBytesPacked header evm then
     if index < 31 then
       some { slot := header, offset := Fin.ofNat 32 (31 - index), size := 1, bitOffset := none,
@@ -61,7 +63,7 @@ def solidityByteLoc? (evm : EVM.State) (header : EVM.Word) (index : Nat) : Optio
            hbound := by simp only [Fin.val_ofNat]; omega }
 
 /-- Resolve the physical location of a primitive value. -/
-def solidityLeafLoc? (layout : StorageLayout) (er : EvaledStorageRef) (evm : EVM.State) :
+def solidityLeafLoc? (layout : StorageLayout) (er : EvaledStorageRef) (evm : SlotMap) :
     Option StorageLoc :=
   match layout er with
   | some (.leaf loc) => some loc
@@ -69,7 +71,7 @@ def solidityLeafLoc? (layout : StorageLayout) (er : EvaledStorageRef) (evm : EVM
   | _ => none
 
 /-- The header slot of a dynamically-sized value. -/
-def solidityAnchor? (layout : StorageLayout) (er : EvaledStorageRef) : Option EVM.Word :=
+def solidityAnchor? (layout : StorageLayout) (er : EvaledStorageRef) : Option U256 :=
   match layout er with
   | some (.anchor slot) => some slot
   | _ => none
@@ -78,21 +80,21 @@ def solidityAnchor? (layout : StorageLayout) (er : EvaledStorageRef) : Option EV
 def solidityLengthLoc? (layout : StorageLayout) (er : EvaledStorageRef) : Option StorageLoc :=
   (solidityAnchor? layout er).map solidityAnchorWordLoc
 
-def solidityDecodeBytesLengthHeader (header : EVM.Word) : StorageReadResult Nat :=
-  let flag := Ethereum.UInt256.land header ⟨1⟩
-  let rawLen := Ethereum.UInt256.div header ⟨2⟩
-  let lenWord := if flag = ⟨0⟩ then Ethereum.UInt256.land rawLen ⟨127⟩ else rawLen
-  if Ethereum.UInt256.sub flag (Ethereum.UInt256.lt lenWord ⟨32⟩) = ⟨0⟩ then
+def solidityDecodeBytesLengthHeader (header : U256) : StorageReadResult Nat :=
+  let flag := header &&& 1
+  let rawLen := header / 2
+  let lenWord := if flag = 0 then rawLen &&& 127 else rawLen
+  if flag - (if lenWord < 32 then 1 else 0) = 0 then
     .revert
   else
     .ok lenWord.toNat
 
 def solidityBytesBaseSlotAndLength?
     (layout : StorageLayout)
-    (er : EvaledStorageRef) (evm : EVM.State) : StorageReadResult (EVM.Word × Nat) :=
+    (er : EvaledStorageRef) (evm : SlotMap) : StorageReadResult (U256 × Nat) :=
   match solidityAnchor? layout er with
   | some baseSlot =>
-      match solidityDecodeBytesLengthHeader (EVM.storageLoad evm evm.executionEnv.codeOwner baseSlot) with
+      match solidityDecodeBytesLengthHeader (evm.load baseSlot) with
       | .ok len => .ok (baseSlot, len)
       | .revert => .revert
       | .error => .error
@@ -100,50 +102,46 @@ def solidityBytesBaseSlotAndLength?
 
 def solidityReadBytesLength?
     (layout : StorageLayout)
-    (er : EvaledStorageRef) (evm : EVM.State) : Option (StorageReadResult Nat) := do
+    (er : EvaledStorageRef) (evm : SlotMap) : Option (StorageReadResult Nat) := do
   let baseSlot <- solidityAnchor? layout er
-  let header := EVM.storageLoad evm evm.executionEnv.codeOwner baseSlot
+  let header := evm.load baseSlot
   some (solidityDecodeBytesLengthHeader header)
 
-def solidityBytesHeaderWord (len : Nat) : EVM.Word :=
+def solidityBytesHeaderWord (len : Nat) : U256 :=
   if len < 32 then
-    Ethereum.UInt256.ofNat (len * 2)
+    BitVec.ofNat 256 (len * 2)
   else
-    Ethereum.UInt256.ofNat (len * 2 + 1)
+    BitVec.ofNat 256 (len * 2 + 1)
 
 def solidityBytesDataWordCount (len : Nat) : Nat :=
   (len + 31) / 32
 
-def solidityShortBytesWord (bytes : ByteArray) : EVM.Word :=
-  Ethereum.UInt256.lor
-    (Ethereum.uInt256OfByteArray (bytes.readWithPadding 0 32))
-    (Ethereum.UInt256.ofNat (bytes.size * 2))
+def solidityShortBytesWord (bytes : ByteArray) : U256 :=
+  wordAt bytes 0 ||| BitVec.ofNat 256 (bytes.size * 2)
 
-def writeSolidityBytesDataWordsFrom (evm : EVM.State) (baseSlot : EVM.Word)
-    (bytes : ByteArray) (idx : Nat) : Nat -> EVM.State
+def writeSolidityBytesDataWordsFrom (evm : SlotMap) (baseSlot : U256)
+    (bytes : ByteArray) (idx : Nat) : Nat -> SlotMap
   | 0 => evm
   | n+1 =>
-      let word := Ethereum.uInt256OfByteArray (bytes.readWithPadding (idx * 32) 32)
-      let evm1 := EVM.storageStore evm evm.executionEnv.codeOwner
+      let word := wordAt bytes (idx * 32)
+      let evm1 := evm.store
         (solidityBytesDataSlot baseSlot idx) word
       writeSolidityBytesDataWordsFrom evm1 baseSlot bytes (idx + 1) n
 
-def readSolidityBytesDataWordsFrom (evm : EVM.State) (baseSlot : EVM.Word)
+def readSolidityBytesDataWordsFrom (evm : SlotMap) (baseSlot : U256)
     (idx : Nat) : Nat -> ByteArray
   | 0 => ByteArray.empty
   | n+1 =>
       let wordBytes :=
-        (EVM.storageLoad evm evm.executionEnv.codeOwner
-          (solidityBytesDataSlot baseSlot idx)).toByteArray
+        wordBytes (evm.load (solidityBytesDataSlot baseSlot idx))
       wordBytes ++ readSolidityBytesDataWordsFrom evm baseSlot (idx + 1) n
 
-@[simp] theorem solidityWord_toByteArray_size (word : EVM.Word) :
-    word.toByteArray.size = 32 := by
-  simpa [Ethereum.UInt256.toByteArray, Ethereum.UInt256.toByteArrayWithSizeProof] using
-    (Ethereum.UInt256.toByteArrayWithSizeProof word).2
+@[simp] theorem wordBytes_size (word : U256) : (wordBytes word).size = 32 := by
+  show (U256.toBeBytes word).toArray.size = 32
+  simp
 
 @[simp] theorem readSolidityBytesDataWordsFrom_size
-    (evm : EVM.State) (baseSlot : EVM.Word) (idx n : Nat) :
+    (evm : SlotMap) (baseSlot : U256) (idx n : Nat) :
     (readSolidityBytesDataWordsFrom evm baseSlot idx n).size = 32 * n := by
   induction n generalizing idx with
   | zero => simp [readSolidityBytesDataWordsFrom]
@@ -153,12 +151,12 @@ def readSolidityBytesDataWordsFrom (evm : EVM.State) (baseSlot : EVM.Word)
 
 def solidityReadBytesValue?
     (layout : StorageLayout)
-    (er : EvaledStorageRef) (evm : EVM.State) : StorageReadResult Value :=
+    (er : EvaledStorageRef) (evm : SlotMap) : StorageReadResult Value :=
   match solidityBytesBaseSlotAndLength? layout er evm with
   | .ok (baseSlot, len) =>
       if len < 32 then
-        let header := EVM.storageLoad evm evm.executionEnv.codeOwner baseSlot
-        .ok (.bytes (header.toByteArray.extract 0 len))
+        let header := evm.load baseSlot
+        .ok (.bytes ((wordBytes header).extract 0 len))
       else
         let bytes := readSolidityBytesDataWordsFrom evm baseSlot 0
           (solidityBytesDataWordCount len)
@@ -168,11 +166,11 @@ def solidityReadBytesValue?
 
 def solidityPrepareBytesWrite?
     (layout : StorageLayout)
-    (er : EvaledStorageRef) (newLen : Nat) (evm : EVM.State) : StorageReadResult EVM.State :=
+    (er : EvaledStorageRef) (newLen : Nat) (evm : SlotMap) : StorageReadResult SlotMap :=
   match solidityBytesBaseSlotAndLength? layout er evm with
   | .ok (baseSlot, oldLen) =>
       let oldPacked := checkBytesPacked baseSlot evm
-      let evmLen := EVM.storageStore evm evm.executionEnv.codeOwner baseSlot
+      let evmLen := evm.store baseSlot
         (solidityBytesHeaderWord newLen)
       .ok <|
         let evmOldClear :=
@@ -189,8 +187,8 @@ def solidityPrepareBytesWrite?
 
 def solidityWriteBytesValue?
     (layout : StorageLayout)
-    (er : EvaledStorageRef) (bytes : ByteArray) (evm : EVM.State) :
-    StorageReadResult EVM.State :=
+    (er : EvaledStorageRef) (bytes : ByteArray) (evm : SlotMap) :
+    StorageReadResult SlotMap :=
   match solidityBytesBaseSlotAndLength? layout er evm with
   | .ok (baseSlot, oldLen) =>
       if bytes.size < 32 then
@@ -202,7 +200,7 @@ def solidityWriteBytesValue?
             clearSolidityBytesDataWordsFrom evm baseSlot 0
               (solidityBytesDataWordCount oldLen)
         .ok <|
-          EVM.storageStore evmClean evmClean.executionEnv.codeOwner baseSlot
+          evmClean.store baseSlot
             (solidityShortBytesWord bytes)
       else
         let oldPacked := checkBytesPacked baseSlot evm
@@ -215,7 +213,7 @@ def solidityWriteBytesValue?
             clearSolidityBytesDataWordsFrom evm baseSlot newWords (oldWords - newWords)
         let evmData := writeSolidityBytesDataWordsFrom evmClean baseSlot bytes 0 newWords
         .ok <|
-          EVM.storageStore evmData evmData.executionEnv.codeOwner baseSlot
+          evmData.store baseSlot
             (solidityBytesHeaderWord bytes.size)
   | .revert => .revert
   | .error => .error
@@ -225,7 +223,7 @@ def solidityNatResultToEval : StorageReadResult Nat -> EvalResult Nat
   | .revert => .revert
   | .error => .error .storageError
 
-def solidityStateResultToEval : StorageReadResult EVM.State -> EvalResult EVM.State
+def solidityStateResultToEval : StorageReadResult SlotMap -> EvalResult SlotMap
   | .ok evm => .ok evm
   | .revert => .revert
   | .error => .error .storageError
@@ -235,7 +233,7 @@ def solidityValueResultToEval : StorageReadResult Value -> EvalResult Value
   | .revert => .revert
   | .error => .error .storageError
 
-def solidityDynamicLength? (layout : StorageLayout) (evm : EVM.State)
+def solidityDynamicLength? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) : EvalResult Nat := do
   let lenLoc <- EvalResult.ofOption .storageError (solidityLengthLoc? layout er)
   match storageLocLoad evm lenLoc with
@@ -247,8 +245,8 @@ mutual
 
 /-- Solidity `delete`: recursively clear all enumerable storage occupied by `ty` at `er`.
 Mappings are deliberately skipped because their keys cannot be enumerated. -/
-def solidityClearStorage? (layout : StorageLayout) (evm : EVM.State)
-    (er : EvaledStorageRef) : StorageType -> EvalResult EVM.State
+def solidityClearStorage? (layout : StorageLayout) (evm : SlotMap)
+    (er : EvaledStorageRef) : StorageType -> EvalResult SlotMap
   | .elem _ | .contract _ => do
       let loc <- EvalResult.ofOption .storageError (solidityLeafLoc? layout er evm)
       EvalResult.ofOption .storageError (storageLocStore evm loc (.int 0))
@@ -265,8 +263,8 @@ def solidityClearStorage? (layout : StorageLayout) (evm : EVM.State)
       solidityStateResultToEval (solidityPrepareBytesWrite? layout er 0 evm)
   termination_by ty => (sizeOf ty, 0)
 
-def solidityClearFields? (layout : StorageLayout) (evm : EVM.State)
-    (er : EvaledStorageRef) : List (Ident × StorageType) -> EvalResult EVM.State
+def solidityClearFields? (layout : StorageLayout) (evm : SlotMap)
+    (er : EvaledStorageRef) : List (Ident × StorageType) -> EvalResult SlotMap
   | [] => .ok evm
   | (name, ty) :: rest => do
       let evm' <- solidityClearStorage? layout evm
@@ -274,8 +272,8 @@ def solidityClearFields? (layout : StorageLayout) (evm : EVM.State)
       solidityClearFields? layout evm' er rest
   termination_by fields => (sizeOf fields, 0)
 
-def solidityClearTuple? (layout : StorageLayout) (evm : EVM.State)
-    (er : EvaledStorageRef) (index : Nat) : List StorageType -> EvalResult EVM.State
+def solidityClearTuple? (layout : StorageLayout) (evm : SlotMap)
+    (er : EvaledStorageRef) (index : Nat) : List StorageType -> EvalResult SlotMap
   | [] => .ok evm
   | ty :: rest => do
       let evm' <- solidityClearStorage? layout evm
@@ -283,8 +281,8 @@ def solidityClearTuple? (layout : StorageLayout) (evm : EVM.State)
       solidityClearTuple? layout evm' er (index + 1) rest
   termination_by types => (sizeOf types, 0)
 
-def solidityClearArray? (layout : StorageLayout) (evm : EVM.State)
-    (er : EvaledStorageRef) (elem : StorageType) : Nat -> EvalResult EVM.State
+def solidityClearArray? (layout : StorageLayout) (evm : SlotMap)
+    (er : EvaledStorageRef) (elem : StorageType) : Nat -> EvalResult SlotMap
   | 0 => .ok evm
   | count + 1 => do
       let evm' <- solidityClearStorage? layout evm
@@ -297,8 +295,8 @@ end
 mutual
 
 /-- Write a typed Solidity storage value, recursively handling aggregate values. -/
-def solidityWriteStorage? (layout : StorageLayout) (evm : EVM.State)
-    (er : EvaledStorageRef) : StorageType -> Value -> EvalResult EVM.State
+def solidityWriteStorage? (layout : StorageLayout) (evm : SlotMap)
+    (er : EvaledStorageRef) : StorageType -> Value -> EvalResult SlotMap
   | .elem _, value
   | .contract _, value => do
       let loc <- EvalResult.ofOption .storageError (solidityLeafLoc? layout er evm)
@@ -322,9 +320,9 @@ def solidityWriteStorage? (layout : StorageLayout) (evm : EVM.State)
   | _, _ => .error .typeError
   termination_by ty => (sizeOf ty, 0)
 
-def solidityWriteFields? (layout : StorageLayout) (evm : EVM.State)
+def solidityWriteFields? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) :
-    List (Ident × StorageType) -> List (Ident × Value) -> EvalResult EVM.State
+    List (Ident × StorageType) -> List (Ident × Value) -> EvalResult SlotMap
   | [], [] => .ok evm
   | (name, ty) :: typeRest, (actual, value) :: valueRest =>
       if name = actual then do
@@ -335,9 +333,9 @@ def solidityWriteFields? (layout : StorageLayout) (evm : EVM.State)
   | _, _ => .error .typeError
   termination_by types => (sizeOf types, 0)
 
-def solidityWriteTuple? (layout : StorageLayout) (evm : EVM.State)
+def solidityWriteTuple? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) (index : Nat) :
-    List StorageType -> List Value -> EvalResult EVM.State
+    List StorageType -> List Value -> EvalResult SlotMap
   | [], [] => .ok evm
   | ty :: typeRest, value :: valueRest => do
       let evm' <- solidityWriteStorage? layout evm
@@ -346,9 +344,9 @@ def solidityWriteTuple? (layout : StorageLayout) (evm : EVM.State)
   | _, _ => .error .typeError
   termination_by types => (sizeOf types, 0)
 
-def solidityWriteArray? (layout : StorageLayout) (evm : EVM.State)
+def solidityWriteArray? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) (elem : StorageType) (index : Nat) :
-    List Value -> EvalResult EVM.State
+    List Value -> EvalResult SlotMap
   | [] => .ok evm
   | value :: rest => do
       let evm' <- solidityWriteStorage? layout evm
@@ -361,7 +359,7 @@ end
 mutual
 
 /-- Read a typed Solidity storage value, recursively reconstructing aggregate values. -/
-def solidityReadStorage? (layout : StorageLayout) (evm : EVM.State)
+def solidityReadStorage? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) : StorageType -> EvalResult Value
   | .elem _ | .contract _ => do
       let loc <- EvalResult.ofOption .storageError (solidityLeafLoc? layout er evm)
@@ -384,7 +382,7 @@ def solidityReadStorage? (layout : StorageLayout) (evm : EVM.State)
       solidityValueResultToEval (solidityReadBytesValue? layout er evm)
   termination_by ty => (sizeOf ty, 0)
 
-def solidityReadFields? (layout : StorageLayout) (evm : EVM.State)
+def solidityReadFields? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) :
     List (Ident × StorageType) -> EvalResult (List (Ident × Value))
   | [] => .ok []
@@ -395,7 +393,7 @@ def solidityReadFields? (layout : StorageLayout) (evm : EVM.State)
       pure ((name, value) :: values)
   termination_by fields => (sizeOf fields, 0)
 
-def solidityReadTuple? (layout : StorageLayout) (evm : EVM.State)
+def solidityReadTuple? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) (index : Nat) :
     List StorageType -> EvalResult (List Value)
   | [] => .ok []
@@ -406,7 +404,7 @@ def solidityReadTuple? (layout : StorageLayout) (evm : EVM.State)
       pure (value :: values)
   termination_by types => (sizeOf types, 0)
 
-def solidityReadArray? (layout : StorageLayout) (evm : EVM.State)
+def solidityReadArray? (layout : StorageLayout) (evm : SlotMap)
     (er : EvaledStorageRef) (elem : StorageType) (index : Nat) :
     Nat -> EvalResult (List Value)
   | 0 => .ok []
@@ -421,7 +419,7 @@ end
 
 /-- Solidity length operation for fixed/dynamic arrays, fixed/dynamic bytes, and strings. -/
 def solidityStorageLength? (layout : StorageLayout) (er : EvaledStorageRef)
-    (ty : StorageType) (evm : EVM.State) : EvalResult Nat :=
+    (ty : StorageType) (evm : SlotMap) : EvalResult Nat :=
   match ty with
   | .array _ count => .ok count
   | .elem (.bytes width) => .ok (fixedBytesSize width)
@@ -434,7 +432,7 @@ def solidityStorageLength? (layout : StorageLayout) (er : EvaledStorageRef)
 
 /-- Solidity `push`, including valueless dynamic-array growth and one-byte bytes/string pushes. -/
 def solidityPushStorage? (layout : StorageLayout) (er : EvaledStorageRef)
-    (ty : StorageType) (value : Option Value) (evm : EVM.State) : EvalResult EVM.State :=
+    (ty : StorageType) (value : Option Value) (evm : SlotMap) : EvalResult SlotMap :=
   match ty with
   | .dynamicArray elem => do
       let length <- solidityDynamicLength? layout evm er
@@ -462,7 +460,7 @@ def solidityPushStorage? (layout : StorageLayout) (er : EvaledStorageRef)
 
 /-- Solidity `pop`: revert on empty values and clear the removed dynamic-array element. -/
 def solidityPopStorage? (layout : StorageLayout) (er : EvaledStorageRef)
-    (ty : StorageType) (evm : EVM.State) : EvalResult EVM.State :=
+    (ty : StorageType) (evm : SlotMap) : EvalResult SlotMap :=
   match ty with
   | .dynamicArray elem => do
       let length <- solidityDynamicLength? layout evm er
@@ -498,24 +496,24 @@ def solidityStorageBackend (layout : StorageLayout) : StorageBackend :=
     (solidityStorageBackend layout).locate? = layout := rfl
 
 @[simp] theorem solidityLeafLoc?_of_leaf {layout : StorageLayout} {er : EvaledStorageRef}
-    {loc : StorageLoc} (hloc : layout er = some (.leaf loc)) (evm : EVM.State) :
+    {loc : StorageLoc} (hloc : layout er = some (.leaf loc)) (evm : SlotMap) :
     solidityLeafLoc? layout er evm = some loc := by
   simp [solidityLeafLoc?, hloc]
 
 @[simp] theorem solidityAnchor?_of_anchor {layout : StorageLayout} {er : EvaledStorageRef}
-    {slot : EVM.Word} (hloc : layout er = some (.anchor slot)) :
+    {slot : U256} (hloc : layout er = some (.anchor slot)) :
     solidityAnchor? layout er = some slot := by
   simp [solidityAnchor?, hloc]
 
 @[simp] theorem solidityStorageBackend_read_elem (layout : StorageLayout)
-    (er : EvaledStorageRef) (ty : ElemType) (evm : EVM.State) (loc : StorageLoc)
+    (er : EvaledStorageRef) (ty : ElemType) (evm : SlotMap) (loc : StorageLoc)
     (hloc : layout er = some (.leaf loc)) :
     (solidityStorageBackend layout).read er (.elem ty) evm = .ok (storageLocLoad evm loc) := by
   simp only [solidityStorageBackend, solidityReadStorage?, solidityLeafLoc?_of_leaf hloc]
   rfl
 
 @[simp] theorem solidityStorageBackend_write_elem (layout : StorageLayout)
-    (er : EvaledStorageRef) (ty : ElemType) (value : Value) (evm evm' : EVM.State)
+    (er : EvaledStorageRef) (ty : ElemType) (value : Value) (evm evm' : SlotMap)
     (loc : StorageLoc) (hloc : layout er = some (.leaf loc))
     (hstore : storageLocStore evm loc value = some evm') :
     (solidityStorageBackend layout).write er (.elem ty) value evm = .ok evm' := by

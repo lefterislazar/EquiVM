@@ -2,7 +2,7 @@ import Stele.Semantics
 
 /- The fork is fixed for an execution. Every function that runs calls takes it as its
    first argument. -/
-variable (fork : Ethereum.Fork)
+variable (fork : Fork)
 
 /-!
 # Executable Stele semantics
@@ -44,7 +44,7 @@ inductive CallKind where
 /-- The arguments a message call is made with, in `callViaEVM` / `delegateCallViaEVM` terms. -/
 structure CallRequest where
   kind : CallKind
-  target : EVM.Address
+  target : Address
   /-- transferred value (`0` for delegatecall) -/
   value : Int
   calldata : ByteArray
@@ -65,7 +65,7 @@ structure CreateRequest where
   salt : Option ByteArray
 
 structure CreateResult where
-  address : EVM.Address
+  address : Address
   accounts : AccountMap
   substate : Substate
   success : Bool
@@ -81,7 +81,7 @@ structure Oracle (Ω : Type) where
   create : Ω → CreateRequest → EVM.State → Except String (CreateResult × Ω)
   createNotMade : Ω → CreateRequest → Ω := fun ω _ => ω
   /-- the word bound by `letGas` (`ExecStmt.letGas w`) -/
-  gasLeft : Ω → EVM.State → EVM.Word × Ω
+  gasLeft : Ω → EVM.State → U256 × Ω
 
 /-- The `Θ` invocation of `callViaEVM.callMade` / `delegateCallViaEVM.callMade` at a chosen call
     gas and input substate. -/
@@ -95,7 +95,7 @@ def thetaCall (gas : UInt256) (substate : Substate) (req : CallRequest) (evm : E
         req.calldata (env.depth + 1) env.header env.blobVersionedHashes env.blocks env.perm
       ⟨z, σ', A', o⟩
   | _ =>
-      let valueWord := EVM.wordOfInt req.value
+      let valueWord := U256.fromSigned req.value
       let (σ', _, A', z, o) := Θ fork evm.accountMap evm.σ₀ substate env.codeOwner env.sender req.target
         (toExecute fork evm.accountMap req.target) gas (.ofNat env.gasPrice) valueWord valueWord
         req.calldata (env.depth + 1) env.header env.blobVersionedHashes env.blocks req.calleePerm
@@ -109,7 +109,7 @@ def lambdaCreate (gas : UInt256) (substate : Substate) (req : CreateRequest) (ev
   let creator := evm.accountMap.get? env.codeOwner |>.getD default
   let σStar := evm.accountMap.insert env.codeOwner { creator with nonce := creator.nonce + ⟨1⟩ }
   let (addr, σ', _, A', z, _) := Lambda fork σStar evm.σ₀ substate env.codeOwner env.sender gas
-    (.ofNat env.gasPrice) (EVM.wordOfInt req.value) req.initCode (env.depth + 1) req.salt
+    (.ofNat env.gasPrice) (U256.fromSigned req.value) req.initCode (env.depth + 1) req.salt
     env.header env.blobVersionedHashes env.blocks env.perm
   ⟨addr, σ', A', z⟩
 
@@ -157,12 +157,12 @@ def stuckEval (what : String) : EvalError → Outcome
 
 /-- The guard of `callViaEVM.callMade`: the sender can pay and the depth limit is not reached. -/
 def callMadeGuard (evm : EVM.State) (value : Int) : Bool :=
-  decide (EVM.wordOfInt value ≤ (evm.accountMap.get? evm.executionEnv.codeOwner |>.elim ⟨0⟩ (·.balance))
+  decide (U256.fromSigned value ≤ (evm.accountMap.get? evm.executionEnv.codeOwner |>.elim ⟨0⟩ (·.balance))
     ∧ evm.executionEnv.depth ≠ 1024)
 
 /-- `callViaEVM evm target value calldata (z, evm', o) perm`, with the oracle choosing the
     `callMade` witness.  `none`: the oracle has no witness. -/
-def callViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : EVM.Address) (value : Int)
+def callViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : Address) (value : Int)
     (calldata : ByteArray) (perm : Bool) : Except String ((Bool × EVM.State × ByteArray) × Ω) :=
   let req : CallRequest :=
     { kind := if perm then .call else .staticcall, target, value, calldata,
@@ -179,7 +179,7 @@ def callViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : EVM.Addr
       o.callNotMade ω req)
 
 /-- `delegateCallViaEVM evm target calldata (z, evm', o)`. -/
-def delegateCallViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : EVM.Address)
+def delegateCallViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : Address)
     (calldata : ByteArray) : Except String ((Bool × EVM.State × ByteArray) × Ω) :=
   let req : CallRequest :=
     { kind := .delegatecall, target, value := 0, calldata, calleePerm := evm.executionEnv.perm }
@@ -196,7 +196,7 @@ def delegateCallViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : 
 
 /-- `typedCallViaEVM`: ABI-encode, then `callViaEVM`.  `none` when the ABI table has no encoding
     (no rule applies) or the oracle has no witness. -/
-def typedCallViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State) (target : EVM.Address)
+def typedCallViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State) (target : Address)
     (name : Ident) (value : Int) (args : List Value) (perm : Bool) :
     Except String ((Bool × EVM.State × ByteArray) × Ω) :=
   match cfg.externalABI.encode? name args with
@@ -206,12 +206,12 @@ def typedCallViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State
 /-- The guard `newCanCreate`. -/
 def newCanCreateB (evm : EVM.State) (value : Int) (initCode : ByteArray) : Bool :=
   let creator := evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default
-  decide (EVM.wordOfInt value ≤ creator.balance) && decide (evm.executionEnv.depth ≠ 1024)
+  decide (U256.fromSigned value ≤ creator.balance) && decide (evm.executionEnv.depth ≠ 1024)
     && decide (creator.nonce.toNat < 2 ^ 64 - 1) && decide (initCode.size ≤ 49152)
 
 /-- `newViaEVM cfg evm name value args salt (addr, evm', z)`. -/
 def newViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State) (name : Ident) (value : Int)
-    (args : List Value) (salt : Option ByteArray) : Except String ((EVM.Address × EVM.State × Bool) × Ω) :=
+    (args : List Value) (salt : Option ByteArray) : Except String ((Address × EVM.State × Bool) × Ω) :=
   match cfg.creationCode name args with
   | none => .error s!"the configuration has no creation code for {name}"
   | some initCode =>
@@ -421,7 +421,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- externalCallArgsRevert
               | .error e => (stuckEval "external call arguments" e, ω)
               | .ok argVals =>
-                  if EVM.wordOfInt sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- externalCallStatic
+                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- externalCallStatic
                   else
                     match typedCallViaEVMRun fork o ω cfg evm (EVM.address target) name sendVal argVals perm' with
                     | .error e => (.stuck s!"external call {name}: {e}", ω)
@@ -446,7 +446,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- lowLevelCallDataRevert
               | .error e => (stuckEval "call data" e, ω)
               | .ok (.bytes calldata) =>
-                  if EVM.wordOfInt sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- lowLevelCallStatic
+                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- lowLevelCallStatic
                   else
                     match callViaEVMRun fork o ω evm (EVM.address target) sendVal calldata perm' with
                     | .error e => (.stuck s!"call: {e}", ω)
@@ -483,7 +483,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- checkedCallArgsRevert
               | .error e => (stuckEval "try arguments" e, ω)
               | .ok argVals =>
-                  if EVM.wordOfInt sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- checkedCallStatic
+                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- checkedCallStatic
                   else
                     match typedCallViaEVMRun fork o ω cfg evm (EVM.address target) name sendVal argVals perm' with
                     | .error e => (.stuck s!"try {name}: {e}", ω)

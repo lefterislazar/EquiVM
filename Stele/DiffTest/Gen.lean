@@ -64,7 +64,7 @@ def Rng.bigNat (r : Rng) (bits : Nat) : Nat × Rng := Id.run do
     from a target's actors, from the literals the contract mentions, from the arguments of the
     case being generated, and from the storage written for it. -/
 structure Pools where
-  addresses : List EVM.Address := []
+  addresses : List Address := []
   words : List Nat := []
   fixedBytes : List (Fin 32 × List UInt8) := []
   bytes : List ByteArray := []
@@ -186,7 +186,7 @@ def genInt (pools : Pools) (bits : Nat) (r : Rng) : Int × Rng :=
     let (n, r) := genNat pools bits r
     (Int.ofNat n - Int.ofNat half, r)
 
-def genAddress (pools : Pools) (r : Rng) : EVM.Address × Rng :=
+def genAddress (pools : Pools) (r : Rng) : Address × Rng :=
   let (bucket, r) := r.nat 0 9
   if bucket < 7 then r.pick pools.addresses (EVM.address 0)
   else if bucket < 8 then (EVM.address 0, r)
@@ -422,7 +422,7 @@ def genBlock (written pools : Pools) (r : Rng) : Nat × Nat × Rng :=
 def genCalldata (pools : Pools) (t : TransitionDecl) (r : Rng) : Option (List Value × ByteArray) × Rng :=
   let types := (transitionSignature t).paramTypes
   let (values, r) := genValues pools types r
-  let selector := (Ethereum.KEC (String.toByteArray (transitionSigStr t))).extract 0 4
+  let selector := (EthLib.Cryptography.Hash.Exports.keccak256 (String.toByteArray (transitionSigStr t))).extract 0 4
   ((encodeCallWithSelector? selector types values).map (values, ·), r)
 
 def replaceWord (input : ByteArray) (offset : Nat) (value : Nat) : ByteArray :=

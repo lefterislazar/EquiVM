@@ -40,8 +40,8 @@ private def position (layout : StorageLayout) (name : Ident) : Option (Nat × Na
 #guard position cfg.transientBackend.locate? "flag" = some (1, 0, 32)
 #guard position cfg.storageBackend.locate? "persistent" = some (0, 0, 32)
 
-private def owner : EVM.Address := .ofNat 256
-private def other : EVM.Address := .ofNat 512
+private def owner : Address := .ofNat 256
+private def other : Address := .ofNat 512
 private def evm : EVM.State :=
   { (default : EVM.State) with
     executionEnv := { (default : Ethereum.ExecutionEnv) with codeOwner := owner, perm := true }
@@ -122,7 +122,7 @@ private def arrayWrite : EvalResult EVM.State := do
 
 private def longBytes : ByteArray := ⟨Array.replicate 33 0xab⟩
 private def shortBytes : ByteArray := ⟨#[0x12, 0x34]⟩
-private def dataWord : EVM.Word :=
+private def dataWord : U256 :=
   match cfg.transientBackend.locate? { base := "data" } with
   | some (.anchor slot) => solidityBytesDataSlot slot 0
   | _ => ⟨0⟩
@@ -223,7 +223,7 @@ private def staticState : EVM.State := { evm with executionEnv.perm := false }
 
 -- Exercise the EVM message-call bridge shared by Stele calls. Transient state survives successful
 -- calls within a transaction, belongs to the execution context, and rolls back with a failed call.
-private def runMessage (state : EVM.State) (recipient : EVM.Address) (code : ByteArray)
+private def runMessage (state : EVM.State) (recipient : Address) (code : ByteArray)
     (perm : Bool := true) : Bool × EVM.State × ByteArray :=
   -- Cancun, the first fork with transient storage (EIP-1153).
   let (accounts, _, substate, ok, output) := Ethereum.EVM.Θ
@@ -240,7 +240,7 @@ private def firstCall := runMessage evm owner setCode
 #guard firstCall.1
 #guard (EVM.transientLoad firstCall.2.1 owner ⟨0⟩).toNat = 77
 #guard (EVM.storageLoad firstCall.2.1 owner ⟨0⟩).toNat = 777
-#guard (runMessage firstCall.2.1 owner getCode).2.2 = Ethereum.UInt256.toByteArray ⟨77⟩
+#guard (runMessage firstCall.2.1 owner getCode).2.2 = U256.toByteArray ⟨77⟩
 #guard (runMessage firstCall.2.1 owner getCode false).1
 #guard !(runMessage firstCall.2.1 owner setCode false).1
 #guard (EVM.transientLoad (runMessage firstCall.2.1 owner setCode false).2.1 owner ⟨0⟩).toNat

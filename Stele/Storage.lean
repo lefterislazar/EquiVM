@@ -1,60 +1,93 @@
 import EVM.Types
-import EVM.Lemmas
 import Stele.Value
 import Stele.Result
+import EthLib.Execution.State.Tracker
+import EthLib.Execution.Evm.Instructions.Keccak
 
--- TODO: get rid of these maybe
-import Ethereum.Semantics
-import Ethereum.UInt256
-import Ethereum.Wheels
+/-!
+# The storage that Stele reads and writes
+
+A storage backend acts on one account's storage, a `SlotMap`: the packed load and store of a value
+at some bytes of a slot, and the backend interface, are stated over it.  `OwnStorage` takes the
+map of an account out of EthLib's `TransactionState` and puts it back.
+
+Stele's storage accesses do not record the reads of EIP-7928: a slot can occur more often in a
+specification than the bytecode reads it.
+-/
 
 namespace Stele
 
-open ABI
+open ABI EthLib.Base
+open EthLib.Execution.State (TransactionState)
 
-namespace EVM
+/-! ## One account's storage
 
-/-
- - Storage access definitions and helpers.
- -
- - This file defines **raw storage slot access functions**,
- - **packed load/store** of values at a given storage location,
- - and a **storage layout** abstraction for higher-level storage access.
- -/
+A backend reads and writes one account's storage only: a map from keys to words, EthLib's
+`Std.ExtTreeMap Bytes32 U256`.  The semantics hands it the executing account's map (`ownStorage`,
+`ownTransient`) and writes the result back (`setOwnStorage`, `setOwnTransient`), so a backend
+cannot read or change anything else. -/
 
--- The two following functions implement storage access
--- However their semantics are not equivalent to actual evm semantics,
--- as they do not affect substate.
--- This is because the number of storage reads of a slot in the bytecode
--- may not equal the number of times said slot appears in expressions
--- This fact may also make equivalence proofs a bit trickier
+/-- A storage map: one account's persistent or transient storage.  A key with no entry holds 0. -/
+abbrev SlotMap := Std.ExtTreeMap Bytes32 U256
 
-def storageLoad (self : EVM.State) (a : EVM.Address) (key : EVM.Word) : EVM.Word :=
-  -- (getAccount σ a).storage.getD (word key) 0
-  self.lookupAccount a |>.option ⟨0⟩ (Ethereum.Account.lookupStorage (k := key))
+namespace SlotMap
 
-def storageStore (self : EVM.State) (a : EVM.Address) (key value : EVM.Word) : EVM.State :=
-  self.lookupAccount a |>.option self λ acc ↦
-    self.setAccount a (Ethereum.Account.updateStorage acc key value)
+/-- The word at a slot, zero if absent (`SLOAD`/`TLOAD`). -/
+def load (s : SlotMap) (slot : U256) : U256 := s.getD (U256.toBeBytes slot) 0
 
-def transientLoad (self : EVM.State) (a : EVM.Address) (key : EVM.Word) : EVM.Word :=
-  self.lookupAccount a |>.option ⟨0⟩ (Ethereum.Account.lookupTransientStorage (k := key))
+/-- Write the word at a slot (`SSTORE`/`TSTORE`); zero removes the key, so a map holds no zero. -/
+def store (s : SlotMap) (slot value : U256) : SlotMap :=
+  if value = 0 then s.erase (U256.toBeBytes slot) else s.insert (U256.toBeBytes slot) value
 
-def transientStore (self : EVM.State) (a : EVM.Address) (key value : EVM.Word) : EVM.State :=
-  self.lookupAccount a |>.option self fun acc ↦
-    self.setAccount a (Ethereum.Account.updateTransientStorage acc key value)
+/-- `words` over `base`: the words of `words` where it has one, those of `base` elsewhere. -/
+def overlay (base words : SlotMap) : SlotMap := base.insertMany words.toList
 
-end EVM
+end SlotMap
 
+namespace OwnStorage
 
+/-- The persistent storage of `address`, as the transaction sees it: the state before the block,
+then the block's wipe and writes, then the transaction's wipe and writes; without the zeros. -/
+def ownStorage (tx : TransactionState) (address : Address) : SlotMap :=
+  let pre : SlotMap :=
+    if address ∈ tx.parent.storageClears then ∅
+    else tx.parent.preState.storage.getD address ∅
+  let block := pre.overlay (tx.parent.storageWrites.getD address ∅)
+  let base : SlotMap := if address ∈ tx.storageClears then ∅ else block
+  (base.overlay (tx.storageWrites.getD address ∅)).filter fun _ word => word != 0
 
+/-- Make `storage` the persistent storage of `address`: the transaction writes each key whose
+word changes, and no other. -/
+def setOwnStorage (tx : TransactionState) (address : Address) (storage : SlotMap) :
+    TransactionState :=
+  let old := ownStorage tx address
+  let keys := old.keys ++ storage.keys
+  let changed := keys.filter fun key => storage.getD key 0 != old.getD key 0
+  { tx with
+    storageWrites := tx.storageWrites.insert address
+      (changed.foldl (fun writes key => writes.insert key (storage.getD key 0))
+        (tx.storageWrites.getD address ∅)) }
 
--- Think: maybe have offset/size be optional,
--- so that whole-slot values
--- (mapping/dynarray roots) are differentiated?
--- Think: Is Fin32 unnecassary if we keep hbound?
+/-- The transient storage of `address`. -/
+def ownTransient (tx : TransactionState) (address : Address) : SlotMap :=
+  tx.transientStorage.getD address ∅
+
+/-- Make `storage` the transient storage of `address`. -/
+def setOwnTransient (tx : TransactionState) (address : Address) (storage : SlotMap) :
+    TransactionState :=
+  { tx with transientStorage := tx.transientStorage.insert address storage }
+
+end OwnStorage
+
+/-- The word that the 32 bytes of `bytes` from `start` write big-endian, with zeros past its end. -/
+def wordAt (bytes : ByteArray) (start : Nat) : U256 :=
+  BitVec.ofNat 256 (ByteOrder.ofBE ((bytes.toList.drop start ++ List.replicate 32 0).take 32))
+
+/-- The 32 big-endian bytes of a word. -/
+def wordBytes (w : U256) : ByteArray := bytesOfVector (U256.toBeBytes w)
+
 structure StorageLoc where
-  slot    : EVM.Word      -- storage slot in which item is stored
+  slot    : U256      -- storage slot in which item is stored
   offset  : Fin 32        -- offset within that slot in bytes
   size    : Fin 33        -- size within that slot in bytes
   hbound  : offset.val + size.val - 1 < 32
@@ -64,154 +97,43 @@ structure StorageLoc where
   deriving Repr
 
 
--- TODO: maybe create lemmas to prove that the following 2 are equivalent to the bitmasking done by solidity?
--- Or will it prove more convenient to actually define the loads through such bitmasking?
--- In that case maybe the loads should be also be layout-parametric..
-
--- May not actually need the proof that there is no wraparound
-def storageLocLoad (self : EVM.State) (loc : StorageLoc) : Value :=
-  let slot := EVM.storageLoad self self.executionEnv.codeOwner loc.slot
-  let ⟨slotBytes, hprevStorageRefSize⟩ := EVM.Word.toBytesLEWithSizeProof slot -- LITTLE ENDIAN! easier extraction
-  let startByte := loc.offset.val
-  let endByte := loc.offset.val + loc.size.val
-  let bytes := slotBytes.extract startByte endByte
-  have hbyteSize : bytes.length <= 32 := by
-    unfold bytes startByte endByte; simp
-    apply Or.inl (by apply Nat.le_of_lt_succ; simp)
-  have hresSize : Ethereum.fromBytes' bytes < Ethereum.UInt256.size := by
-    apply lt_of_lt_of_le (b := 2^(8 * bytes.length))
-    · exact EVM.fromBytes'_le
-    · simp [Ethereum.UInt256.size]
-      apply le_trans (b := 2^(8 * 32))
-      · apply Nat.pow_le_pow_right
-        · simp
-        · omega
-      · simp
-  let word : EVM.Word := ⟨Ethereum.fromBytes' bytes, hresSize⟩
+/-- The value at `loc`: the bytes `loc.offset` to `loc.offset + loc.size - 1` of its slot,
+counted from the least significant byte, shifted right by `loc.bitOffset` bits if it has one. -/
+def storageLocLoad (self : SlotMap) (loc : StorageLoc) : Value :=
+  let slot := self.load loc.slot
+  let word : U256 :=
+    BitVec.ofNat 256 ((slot.toNat / 2 ^ (8 * loc.offset.val)) % 2 ^ (8 * loc.size.val))
   match loc.bitOffset with
-  | .some bo => wordToElem loc.type (word.shiftRight ⟨Fin.castLE (by simp [Ethereum.UInt256.size]) bo⟩ : EVM.Word)
+  | .some bo => wordToElem loc.type (word >>> bo.val)
   | .none => wordToElem loc.type word
 
-def storageLocWriteWord (slot : EVM.Word) (startByte : Nat)
-    (bitOffset : Option (Fin 8)) (valueWord : EVM.Word) : EVM.Word :=
+/-- The word to write at a location with a bit offset: the value above the `bitOffset` low bits
+that the slot already holds there. -/
+def storageLocWriteWord (slot : U256) (startByte : Nat)
+    (bitOffset : Option (Fin 8)) (valueWord : U256) : U256 :=
   match bitOffset with
   | .none => valueWord
   | .some bo =>
       let lowBits := 2 ^ bo.val
       let previousLowBits := (slot.toNat / 2 ^ (8 * startByte)) % lowBits
-      EVM.word (valueWord.toNat * lowBits + previousLowBits)
+      BitVec.ofNat 256 (valueWord.toNat * lowBits + previousLowBits)
 
--- TODO: Should the given value be restricted to fit in the location?
-def storageLocStore (self : EVM.State) (loc : StorageLoc) (value : Value) : Option EVM.State := do
-  let slot := EVM.storageLoad self self.executionEnv.codeOwner loc.slot
-  -- LITTLE ENDIAN (`toBytes' ++ zero-pad`) — the *correct* LE serialization, matching
-  -- `storageLocLoad` byte-for-byte so that load∘store round-trips and a whole-slot `uint256`
-  -- store of `v` writes exactly `v` (the EVM `SSTORE` word).
-  let ⟨slotBytes, hprevStorageRefSize⟩ := EVM.Word.toBytesLEWithSizeProof slot
+/-- `slot` with its bytes `start` to `start + size - 1`, counted from the least significant byte,
+replaced by the `size` low bytes of `w`. -/
+def replaceBytes (slot w : U256) (start size : Nat) : U256 :=
+  BitVec.ofNat 256
+    (slot.toNat % 2 ^ (8 * start)
+      + w.toNat % 2 ^ (8 * size) * 2 ^ (8 * start)
+      + slot.toNat / 2 ^ (8 * (start + size)) * 2 ^ (8 * (start + size)))
+
+/-- Store `value` at `loc`, leaving the other bytes of its slot as they are.
+
+It fails on a value that is not a word. -/
+def storageLocStore (self : SlotMap) (loc : StorageLoc) (value : Value) : Option SlotMap := do
+  let slot := self.load loc.slot
   let valueWord <- valueToWord value
-  let startByte := loc.offset.val
-  let endByte := loc.offset.val + loc.size.val
-  let writeWord := storageLocWriteWord slot startByte loc.bitOffset valueWord
-  let ⟨valueBytes, hvalueSize⟩ := EVM.Word.toBytesLEWithSizeProof writeWord
-
-  let previousStart := slotBytes.take startByte
-  let previousEnd := slotBytes.drop endByte
-
-  let resList := previousStart ++ (valueBytes.take loc.size.val) ++ previousEnd
-  let resWord := Ethereum.fromBytes' resList
-
-  have hbyteSize : resList.length = 32 := by
-    unfold resList;
-    simp
-    have hprevStartLen : previousStart.length = startByte := by
-      simp [previousStart]; rw [hprevStorageRefSize]; omega
-    have hprevEndLen : previousEnd.length = 32 - endByte := by
-      simp [previousEnd]; rw [hprevStorageRefSize]
-    rw [hprevStartLen, hprevEndLen]
-    rw [Nat.min_eq_left]
-    · simp [startByte, endByte];
-      rw [← Nat.add_assoc, ← Nat.add_sub_assoc]
-      simp
-      suffices loc.offset.val + loc.size - 1 < 32 from by omega
-      exact loc.hbound
-    · rw [hvalueSize]; omega
-  have hresSize : Ethereum.fromBytes' resList < Ethereum.UInt256.size := by
-    apply lt_of_lt_of_le (b := 2^(8 * resList.length))
-    · exact EVM.fromBytes'_le
-    · simp [Ethereum.UInt256.size]
-      apply le_trans (b := 2^(8 * 32))
-      · apply Nat.pow_le_pow_right
-        · simp
-        · omega
-      · simp
-  let resUInt256 : Ethereum.UInt256 := ⟨Ethereum.fromBytes' resList, hresSize⟩
-  EVM.storageStore self self.executionEnv.codeOwner loc.slot resUInt256
-
-def transientLocLoad (self : EVM.State) (loc : StorageLoc) : Value :=
-  let slot := EVM.transientLoad self self.executionEnv.codeOwner loc.slot
-  let ⟨slotBytes, hprevStorageRefSize⟩ := EVM.Word.toBytesLEWithSizeProof slot -- LITTLE ENDIAN! easier extraction
-  let startByte := loc.offset.val
-  let endByte := loc.offset.val + loc.size.val
-  let bytes := slotBytes.extract startByte endByte
-  have hbyteSize : bytes.length <= 32 := by
-    unfold bytes startByte endByte; simp
-    apply Or.inl (by apply Nat.le_of_lt_succ; simp)
-  have hresSize : Ethereum.fromBytes' bytes < Ethereum.UInt256.size := by
-    apply lt_of_lt_of_le (b := 2^(8 * bytes.length))
-    · exact EVM.fromBytes'_le
-    · simp [Ethereum.UInt256.size]
-      apply le_trans (b := 2^(8 * 32))
-      · apply Nat.pow_le_pow_right
-        · simp
-        · omega
-      · simp
-  let word : EVM.Word := ⟨Ethereum.fromBytes' bytes, hresSize⟩
-  match loc.bitOffset with
-  | .some bo => wordToElem loc.type (word.shiftRight ⟨Fin.castLE (by simp [Ethereum.UInt256.size]) bo⟩ : EVM.Word)
-  | .none => wordToElem loc.type word
-
-def transientLocStore (self : EVM.State) (loc : StorageLoc) (value : Value) : Option EVM.State := do
-  let slot := EVM.transientLoad self self.executionEnv.codeOwner loc.slot
-  -- Use the same LE packing as persistent storage, with the current transient slot as input.
-  let ⟨slotBytes, hprevStorageRefSize⟩ := EVM.Word.toBytesLEWithSizeProof slot
-  let valueWord <- valueToWord value
-  let startByte := loc.offset.val
-  let endByte := loc.offset.val + loc.size.val
-  let writeWord := storageLocWriteWord slot startByte loc.bitOffset valueWord
-  let ⟨valueBytes, hvalueSize⟩ := EVM.Word.toBytesLEWithSizeProof writeWord
-
-  let previousStart := slotBytes.take startByte
-  let previousEnd := slotBytes.drop endByte
-
-  let resList := previousStart ++ (valueBytes.take loc.size.val) ++ previousEnd
-  let resWord := Ethereum.fromBytes' resList
-
-  have hbyteSize : resList.length = 32 := by
-    unfold resList;
-    simp
-    have hprevStartLen : previousStart.length = startByte := by
-      simp [previousStart]; rw [hprevStorageRefSize]; omega
-    have hprevEndLen : previousEnd.length = 32 - endByte := by
-      simp [previousEnd]; rw [hprevStorageRefSize]
-    rw [hprevStartLen, hprevEndLen]
-    rw [Nat.min_eq_left]
-    · simp [startByte, endByte];
-      rw [← Nat.add_assoc, ← Nat.add_sub_assoc]
-      simp
-      suffices loc.offset.val + loc.size - 1 < 32 from by omega
-      exact loc.hbound
-    · rw [hvalueSize]; omega
-  have hresSize : Ethereum.fromBytes' resList < Ethereum.UInt256.size := by
-    apply lt_of_lt_of_le (b := 2^(8 * resList.length))
-    · exact EVM.fromBytes'_le
-    · simp [Ethereum.UInt256.size]
-      apply le_trans (b := 2^(8 * 32))
-      · apply Nat.pow_le_pow_right
-        · simp
-        · omega
-      · simp
-  let resUInt256 : Ethereum.UInt256 := ⟨Ethereum.fromBytes' resList, hresSize⟩
-  EVM.transientStore self self.executionEnv.codeOwner loc.slot resUInt256
+  let writeWord := storageLocWriteWord slot loc.offset.val loc.bitOffset valueWord
+  some (self.store loc.slot (replaceBytes slot writeWord loc.offset.val loc.size.val))
 
 /-- Where a storage reference lives. This is a pure function of the reference: anything whose
     physical position depends on the current state (the short/long encoding of Solidity bytes)
@@ -220,9 +142,9 @@ inductive StorageAddr where
   /-- A primitive value at fixed bits of a fixed slot. -/
   | leaf : StorageLoc -> StorageAddr
   /-- The header slot of a dynamically-sized value (dynamic array length, bytes/string header). -/
-  | anchor : EVM.Word -> StorageAddr
+  | anchor : U256 -> StorageAddr
   /-- The `index`-th byte of the bytes/string value whose header is at slot `header`. -/
-  | byte : (header : EVM.Word) -> (index : Nat) -> StorageAddr
+  | byte : (header : U256) -> (index : Nat) -> StorageAddr
   deriving Repr
 
 /-- Locate a storage reference. Representation-sensitive operations, including Solidity
@@ -232,12 +154,12 @@ abbrev StorageLayout := EvaledStorageRef -> Option StorageAddr
 /-- Storage operations selected by a configuration. `locate?` is for proofs and diagnostics;
     execution uses the operations themselves. -/
 structure StorageBackend where
-  read : EvaledStorageRef -> StorageType -> EVM.State -> EvalResult Value
-  write : EvaledStorageRef -> StorageType -> Value -> EVM.State -> EvalResult EVM.State
-  clear : EvaledStorageRef -> StorageType -> EVM.State -> EvalResult EVM.State
-  length : EvaledStorageRef -> StorageType -> EVM.State -> EvalResult Nat
-  push : EvaledStorageRef -> StorageType -> Option Value -> EVM.State -> EvalResult EVM.State
-  pop : EvaledStorageRef -> StorageType -> EVM.State -> EvalResult EVM.State
+  read : EvaledStorageRef -> StorageType -> SlotMap -> EvalResult Value
+  write : EvaledStorageRef -> StorageType -> Value -> SlotMap -> EvalResult SlotMap
+  clear : EvaledStorageRef -> StorageType -> SlotMap -> EvalResult SlotMap
+  length : EvaledStorageRef -> StorageType -> SlotMap -> EvalResult Nat
+  push : EvaledStorageRef -> StorageType -> Option Value -> SlotMap -> EvalResult SlotMap
+  pop : EvaledStorageRef -> StorageType -> SlotMap -> EvalResult SlotMap
   locate? : StorageLayout := fun _ => none
 
 /-- No storage declarations are configured. Accesses report an invalid storage reference. -/

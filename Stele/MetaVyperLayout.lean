@@ -92,7 +92,7 @@ private def str (s : String) : Term := Syntax.mkStrLit s
 
 private def plus (slot : Term) (n : Nat) : TermElabM Term :=
   if n == 0 then pure slot
-  else `(term| $slot + Ethereum.UInt256.ofNat $(num n))
+  else `(term| $slot + BitVec.ofNat 256 $(num n))
 
 private def elemTerm : ElemType → TermElabM Term
   | .bool => `(term| ABI.ElemType.bool)
@@ -136,7 +136,7 @@ private partial def cases (ty : VyperStorageType) (slot : Term)
       let elementName ← mkFreshUserName `element
       let index := mkIdent indexName
       let element := mkIdent elementName
-      let value ← `(term| $base + Ethereum.UInt256.ofNat
+      let value ← `(term| $base + BitVec.ofNat 256
         ((keyValueToWord $index).toNat * $(num stride)))
       let indexed ← bindCases (← cases elem element (path ++ [.aindex indexName]))
         elementName value
@@ -187,7 +187,7 @@ private def generate (decls : List VyperStorageDecl) : TermElabM Term := do
   for decl in decls do
     let some size := words? decl.ty
       | throwError "unsupported Vyper storage type"
-    let base ← `(term| (Ethereum.UInt256.ofNat $(num offset)))
+    let base ← `(term| (BitVec.ofNat 256 $(num offset)))
     for c in (← cases decl.ty base []) do
       let name := str decl.name
       let steps ← stepsTerm c.steps

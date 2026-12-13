@@ -32,7 +32,7 @@ structure Target where
   contract : ContractDecl
   config : Config
   /-- the fork both the bytecode and the specification's external calls run under -/
-  fork : Ethereum.Fork := .cancun
+  fork : Fork := .cancun
   /-- the deployed runtime code (for immutables: the template patched with `immutables`) -/
   runtime : ByteArray
   immutables : Store := ∅
@@ -46,9 +46,9 @@ structure Target where
       the constructor fixes its immutables). -/
   deployedRuntime : Bool := false
   /-- extra accounts (addresses with code) for the external-call tests -/
-  callees : List (EVM.Address × ByteArray) := []
-  selfAddress : EVM.Address := EVM.address 0x1000
-  callers : List EVM.Address := [EVM.address 0x2000, EVM.address 0x3000]
+  callees : List (Address × ByteArray) := []
+  selfAddress : Address := EVM.address 0x1000
+  callers : List Address := [EVM.address 0x2000, EVM.address 0x3000]
   gas : Nat := 3000000
   fuel : Nat := 100000
   /-- extra interesting words for the generators -/
@@ -70,7 +70,7 @@ def Target.world (t : Target) (code : ByteArray := t.runtime) : AccountMap :=
   t.callees.foldl (fun σ (a, c) => σ.insert a { (default : Account) with code := c, balance := UInt256.ofNat (10 ^ 18) }) σ
 
 /-- The environment of a message to the contract. -/
-def Target.env (t : Target) (code : ByteArray) (caller : EVM.Address) (value : Nat) (calldata : ByteArray)
+def Target.env (t : Target) (code : ByteArray) (caller : Address) (value : Nat) (calldata : ByteArray)
     (perm : Bool) (timestamp : Nat := 0) (number : Nat := 0) : ExecutionEnv :=
   let header := { (default : ExecutionEnv).header with timestamp := timestamp, number := number }
   { (default : ExecutionEnv) with
@@ -79,7 +79,7 @@ def Target.env (t : Target) (code : ByteArray) (caller : EVM.Address) (value : N
 
 /-- The value transfer of the message: the caller pays, the contract receives (as `Θ` does before
     running the code). -/
-def transferValue (σ : AccountMap) (caller self : EVM.Address) (value : Nat) : AccountMap :=
+def transferValue (σ : AccountMap) (caller self : Address) (value : Nat) : AccountMap :=
   if value = 0 || caller = self then σ else
     let pay := σ.get? caller |>.getD default
     if pay.balance.toNat < value then σ else
@@ -182,7 +182,7 @@ def runCase (t : Target) (c : Case) : Run :=
   { verdict, evmResult := evmRes, postState := post }
 
 /-- Run the constructor on both sides; on agreement return the deployed world. -/
-def runConstructor (t : Target) (initcode : ByteArray) (args : List Value) (value : Nat) (deployer : EVM.Address) :
+def runConstructor (t : Target) (initcode : ByteArray) (args : List Value) (value : Nat) (deployer : Address) :
     Verdict × Option AccountMap :=
   match t.config.selfDeployment initcode args with
   | none => (.inapplicable "selfDeployment does not encode the constructor arguments", none)
@@ -355,7 +355,7 @@ def callee (out : ByteArray) (reverts := false) (writes := false) : ByteArray :=
 def wordBytes (n : Nat) : ByteArray := (UInt256.ofNat n).toByteArray
 
 /-- The standard callee pool: returns one word, returns nothing, reverts, returns zero, writes. -/
-def standardCallees : List (EVM.Address × ByteArray) :=
+def standardCallees : List (Address × ByteArray) :=
   [ (EVM.address 0x5000, callee (wordBytes 1)),
     (EVM.address 0x5001, callee .empty),
     (EVM.address 0x5002, callee (wordBytes 1) (reverts := true)),

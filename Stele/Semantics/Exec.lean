@@ -2,34 +2,36 @@ import Stele.Semantics.Dispatch
 import Stele.Semantics.Eval
 import Stele.Semantics.Calls
 
-variable {fork : Ethereum.Fork}
 
 /-! Statement and transaction big-step semantics: `ExecStmt` through `steleExec`. -/
 
 namespace Stele
 
-open ABI
+open ABI EthLib.Base
+open EthLib.Execution.Evm (Evm GasMeter LawfulGasMeter)
 
-inductive ExecResult where
+variable {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+
+inductive ExecResult (fork : Fork) (Meter : Type) where
   /-- The returned-value component is `Option (List Value)`: `none` means the body fell through
       without executing `return`; `some vs` is an explicit `return` of the listed values (`some []`
       is an explicit void return). -/
-  | returned : Frame -> EVM.State -> Option (List Value) -> ExecResult
-  | ok : Frame -> EVM.State -> ExecResult
-  | break : Frame -> EVM.State -> ExecResult
-  | continue : Frame -> EVM.State -> ExecResult
-  | reverted : ExecResult
+  | returned : Frame -> Evm fork Meter -> Option (List Value) -> ExecResult fork Meter
+  | ok : Frame -> Evm fork Meter -> ExecResult fork Meter
+  | break : Frame -> Evm fork Meter -> ExecResult fork Meter
+  | continue : Frame -> Evm fork Meter -> ExecResult fork Meter
+  | reverted : ExecResult fork Meter
   /-- No entry point accepts the message: selector, receive, and fallback dispatch all fail.
       Produced by `steleExec` before any function body runs. -/
-  | noMatch : ExecResult
+  | noMatch : ExecResult fork Meter
   /-- A selector selects an entry point, but the configured calldata decoder rejects its
       arguments. Produced by `steleExec` before the selected function body runs. -/
-  | decodingFailed : ExecResult
+  | decodingFailed : ExecResult fork Meter
   /-- Static-mode halt: a state-changing statement (storage write, event, value call, `new`) ran
-      with `evm.executionEnv.perm = false`.  Mirrors the EVM's `StaticModeViolation` exception.
+      with `evm.message.isStatic = true`.  Mirrors the EVM's `StaticModeViolation` exception.
       Ordinary execution requires write permission for these operations, so a body halts at
       its first forbidden operation. Local assignments and zero-value calls remain available. -/
-  | staticViolation : ExecResult
+  | staticViolation : ExecResult fork Meter
 
 structure CallableDecl where
   params : List FunctionParam
@@ -133,36 +135,36 @@ theorem usesTransientStorage_of_resolveStorageRef
           pure] at h
 
 /-- Grow a dynamic storage value through the selected backend. -/
-def pushArray? (cfg : Config) (stele : Frame) (evm : EVM.State) (ref : StorageRef)
-    (value : Option Value) : EvalResult EVM.State :=
+def pushArray? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) (ref : StorageRef)
+    (value : Option Value) : EvalResult (Evm fork Meter) :=
   if usesTransientStorage stele ref then do
     let (er, ty) ← resolveTransientStorageRef? cfg stele evm ref
-    cfg.transientBackend.push er ty value evm
+    setOwnTransient evm <$> cfg.transientBackend.push er ty value (ownTransient evm)
   else do
     let (er, ty) ← resolveStorageRef? cfg stele evm ref
-    cfg.storageBackend.push er ty value evm
+    setOwnStorage evm <$> cfg.storageBackend.push er ty value (ownStorage evm)
 
-def popArray? (cfg : Config) (stele : Frame) (evm : EVM.State) (ref : StorageRef) :
-    EvalResult EVM.State :=
+def popArray? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) (ref : StorageRef) :
+    EvalResult (Evm fork Meter) :=
   if usesTransientStorage stele ref then do
     let (er, ty) ← resolveTransientStorageRef? cfg stele evm ref
-    cfg.transientBackend.pop er ty evm
+    setOwnTransient evm <$> cfg.transientBackend.pop er ty (ownTransient evm)
   else do
     let (er, ty) ← resolveStorageRef? cfg stele evm ref
-    cfg.storageBackend.pop er ty evm
+    setOwnStorage evm <$> cfg.storageBackend.pop er ty (ownStorage evm)
 
 /-- `delete x`: reset the storage at `ref` through the configured backend. -/
-def deleteStorage? (cfg : Config) (stele : Frame) (evm : EVM.State) (ref : StorageRef)
-    : EvalResult EVM.State :=
+def deleteStorage? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) (ref : StorageRef)
+    : EvalResult (Evm fork Meter) :=
   if usesTransientStorage stele ref then do
     let (er, ty) ← resolveTransientStorageRef? cfg stele evm ref
-    cfg.transientBackend.clear er ty evm
+    setOwnTransient evm <$> cfg.transientBackend.clear er ty (ownTransient evm)
   else do
     let (er, ty) ← resolveStorageRef? cfg stele evm ref
-    cfg.storageBackend.clear er ty evm
+    setOwnStorage evm <$> cfg.storageBackend.clear er ty (ownStorage evm)
 
 /-- Evaluate a `new`'s optional salt: `none` ⇒ CREATE; `some e` must be a `bytes32` ⇒ CREATE2. -/
-def evalSalt? (cfg : Config) (stele : Frame) (evm : EVM.State) :
+def evalSalt? (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
     Option Expr → EvalResult (Option ByteArray)
   | none => .ok none
   | some e => do
@@ -173,8 +175,8 @@ def evalSalt? (cfg : Config) (stele : Frame) (evm : EVM.State) :
 
 mutual
 
-inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
-    Frame -> EVM.State -> Stmt -> ExecResult -> Prop where
+inductive ExecStmt (fork : Fork) (cfg : Config) :
+    Frame -> Evm fork Meter -> Stmt -> ExecResult fork Meter -> Prop where
   | letDecl :
       evalExpr? cfg stele evm expr = .ok value ->
       ExecStmt fork cfg stele evm (.letDecl name ty expr)
@@ -191,10 +193,10 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       ExecStmt fork cfg stele evm (.letStorage name ref) .reverted
   /-- `gasleft()`: Stele tracks no gas, so any word `w` is a legal result.  A proof picks the `w`
       matching the EVM's actual gas at the corresponding `GAS` opcode. -/
-  | letGas (w : EVM.Word) :
+  | letGas (w : U256) :
       ExecStmt fork cfg stele evm (.letGas name)
         (.ok { stele with locals := stele.locals.insert name (.int (Int.ofNat w.toNat)) } evm)
-  | assign (hperm : origin = .localVar ∨ evm.executionEnv.perm = true) :
+  | assign (hperm : origin = .localVar ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm expr = .ok value ->
       assignStorageRef? cfg stele evm origin slot value = .ok (stele', evm') ->
       ExecStmt fork cfg stele evm (.assign origin slot expr) (.ok stele' evm')
@@ -209,15 +211,15 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
   | assignStatic :
       evalExpr? cfg stele evm expr = .ok value ->
       assignStorageRef? cfg stele evm .storage slot value = .ok (stele', evm') ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.assign .storage slot expr) .staticViolation
   /-- `TSTORE` is forbidden in static mode, just like a persistent storage write. -/
   | assignTransientStatic :
       evalExpr? cfg stele evm expr = .ok value →
       assignStorageRef? cfg stele evm .transient slot value = .ok (stele', evm') →
-      evm.executionEnv.perm = false →
+      evm.message.isStatic = true →
       ExecStmt fork cfg stele evm (.assign .transient slot expr) .staticViolation
-  | pushVal (hperm : evm.executionEnv.perm = true) :
+  | pushVal (hperm : evm.message.isStatic = false) :
       evalExpr? cfg stele evm expr = .ok value ->
       pushArray? cfg stele evm ref (some value) = .ok evm' ->
       ExecStmt fork cfg stele evm (.push ref (some expr)) (.ok stele evm')
@@ -231,9 +233,9 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
   | pushValStatic :
       evalExpr? cfg stele evm expr = .ok value ->
       pushArray? cfg stele evm ref (some value) = .ok evm' ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.push ref (some expr)) .staticViolation
-  | pushGrow (hperm : evm.executionEnv.perm = true) :
+  | pushGrow (hperm : evm.message.isStatic = false) :
       pushArray? cfg stele evm ref none = .ok evm' ->
       ExecStmt fork cfg stele evm (.push ref none) (.ok stele evm')
   | pushGrowRevert :
@@ -241,9 +243,9 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       ExecStmt fork cfg stele evm (.push ref none) .reverted
   | pushGrowStatic :
       pushArray? cfg stele evm ref none = .ok evm' ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.push ref none) .staticViolation
-  | pop (hperm : evm.executionEnv.perm = true) :
+  | pop (hperm : evm.message.isStatic = false) :
       popArray? cfg stele evm ref = .ok evm' ->
       ExecStmt fork cfg stele evm (.pop ref) (.ok stele evm')
   | popRevert :
@@ -251,9 +253,9 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       ExecStmt fork cfg stele evm (.pop ref) .reverted
   | popStatic :
       popArray? cfg stele evm ref = .ok evm' ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.pop ref) .staticViolation
-  | delete (hperm : evm.executionEnv.perm = true) :
+  | delete (hperm : evm.message.isStatic = false) :
       deleteStorage? cfg stele evm ref = .ok evm' ->
       ExecStmt fork cfg stele evm (.delete ref) (.ok stele evm')
   | deleteRevert :
@@ -261,7 +263,7 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       ExecStmt fork cfg stele evm (.delete ref) .reverted
   | deleteStatic :
       deleteStorage? cfg stele evm ref = .ok evm' ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.delete ref) .staticViolation
   | requireTrue {condExpr} :
       evalExpr? cfg stele evm condExpr = .ok (.bool true) ->
@@ -352,31 +354,31 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       bindParams? callee.params argVals = some locals ->
       ExecFuncBody fork cfg { stele with locals := locals } evm callee.body .staticViolation ->
       ExecStmt fork cfg stele evm (.internalCall name args retVar) .staticViolation
-  | externalCallSuccess (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | externalCallSuccess (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm ->
       cfg.externalABI.decode? name out = some value ->
       ExecStmt fork cfg stele evm (.externalCall receiver name eth args retVar (perm := perm))
         (.ok { stele with locals := stele.locals.insert retVar (collapseReturns value) } evm')
-  | externalCallFailure (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | externalCallFailure (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (false, evm', out) perm ->
       ExecStmt fork cfg stele evm (.externalCall receiver name eth args retVar (perm := perm)) .reverted
   | externalCallReturnDecodeRevert
-      (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+      (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       -- The sub-call *succeeds* (`z = true`) but the returned bytes do not ABI-decode to the
       -- expected return value (`decode? = none`).  The caller's solc-generated return decoder then
       -- reverts (`if slt(returndatasize, 32) { revert }`), so the whole statement reverts.
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm ->
       cfg.externalABI.decode? name out = none ->
       ExecStmt fork cfg stele evm (.externalCall receiver name eth args retVar (perm := perm)) .reverted
@@ -397,22 +399,22 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      EVM.wordOfInt sendVal ≠ ⟨0⟩ ->
-      evm.executionEnv.perm = false ->
+      U256.fromSigned sendVal ≠ 0 ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.externalCall receiver name eth args retVar (perm := perm))
         .staticViolation
-  | lowLevelCallSuccess (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | lowLevelCallSuccess (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ->
-      callViaEVM fork evm (EVM.address target) sendVal calldata (true, evm', out) perm ->
+      callViaEVM fork evm target sendVal calldata (true, evm', out) perm ->
       ExecStmt fork cfg stele evm (.lowLevelCall receiver eth cdata okVar dataVar (perm := perm))
         (.ok { stele with locals := (stele.locals.insert okVar (.bool true)).insert dataVar (.bytes out) } evm')
-  | lowLevelCallFailure (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | lowLevelCallFailure (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ->
-      callViaEVM fork evm (EVM.address target) sendVal calldata (false, evm', out) perm ->
+      callViaEVM fork evm target sendVal calldata (false, evm', out) perm ->
       ExecStmt fork cfg stele evm (.lowLevelCall receiver eth cdata okVar dataVar (perm := perm))
         (.ok { stele with locals := (stele.locals.insert okVar (.bool false)).insert dataVar (.bytes out) } evm')
   | lowLevelCallReceiverRevert :
@@ -431,14 +433,14 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ->
-      EVM.wordOfInt sendVal ≠ ⟨0⟩ ->
-      evm.executionEnv.perm = false ->
+      U256.fromSigned sendVal ≠ 0 ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.lowLevelCall receiver eth cdata okVar dataVar (perm := perm))
         .staticViolation
   | delegateCallSuccess :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ->
-      delegateCallViaEVM fork evm (EVM.address target) calldata (true, evm', out) ->
+      delegateCallViaEVM fork evm target calldata (true, evm', out) ->
       ExecStmt fork cfg stele evm (.delegateCall receiver cdata okVar dataVar)
         (.ok
           { stele with
@@ -447,7 +449,7 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
   | delegateCallFailure :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ->
-      delegateCallViaEVM fork evm (EVM.address target) calldata (false, evm', out) ->
+      delegateCallViaEVM fork evm target calldata (false, evm', out) ->
       ExecStmt fork cfg stele evm (.delegateCall receiver cdata okVar dataVar)
         (.ok
           { stele with
@@ -460,35 +462,35 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm cdata = .revert ->
       ExecStmt fork cfg stele evm (.delegateCall receiver cdata okVar dataVar) .reverted
-  | checkedCallSuccess (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | checkedCallSuccess (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm ->
       cfg.externalABI.decode? name out = some value ->
       ExecBlock fork cfg { stele with locals := stele.locals.insert retVar (collapseReturns value) } evm' onSuccess result ->
       ExecStmt fork cfg stele evm
         (.checkedCall receiver name eth args retVar onSuccess errVar onFail (perm := perm)) result
-  | checkedCallFail (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+  | checkedCallFail (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       -- callee reverted: bind the raw returndata to `errVar` and run `onFail`.  The per-contract spec
       -- decides there (via `ite` on `errVar`) whether to recover or re-revert (`require false`).
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (false, evm', out) perm ->
       ExecBlock fork cfg { stele with locals := stele.locals.insert errVar (.bytes out) } evm' onFail result ->
       ExecStmt fork cfg stele evm
         (.checkedCall receiver name eth args retVar onSuccess errVar onFail (perm := perm)) result
   | checkedCallReturnDecodeRevert
-      (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+      (hperm : U256.fromSigned sendVal = 0 ∨ evm.message.isStatic = false) :
       -- Call succeeds but returndata doesn't ABI-decode (`decode? = none`, e.g. codeless callee):
       -- solc's return decoder reverts *uncaught* (never enters `onFail`).  Cf. externalCall twin.
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm ->
       cfg.externalABI.decode? name out = none ->
       ExecStmt fork cfg stele evm
@@ -512,19 +514,19 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       evalExpr? cfg stele evm receiver = .ok (.address target) ->
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
-      EVM.wordOfInt sendVal ≠ ⟨0⟩ ->
-      evm.executionEnv.perm = false ->
+      U256.fromSigned sendVal ≠ 0 ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm
         (.checkedCall receiver name eth args retVar onSuccess errVar onFail (perm := perm))
         .staticViolation
-  | newSuccess (hperm : evm.executionEnv.perm = true) :
+  | newSuccess (hperm : evm.message.isStatic = false) :
       evalExpr? cfg stele evm valExpr = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
       evalSalt? cfg stele evm salt = .ok saltBytes ->
       newViaEVM fork cfg evm name sendVal argVals saltBytes (addr, evm', true) ->
       ExecStmt fork cfg stele evm (.new name valExpr args retVar salt)
         (.ok { stele with locals := stele.locals.insert retVar (.address addr) } evm')
-  | newRevert (hperm : evm.executionEnv.perm = true) :
+  | newRevert (hperm : evm.message.isStatic = false) :
       -- A failed creation reverts the caller, unlike a low-level external call.
       evalExpr? cfg stele evm valExpr = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
@@ -543,7 +545,7 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
       evalExpr? cfg stele evm valExpr = .ok (.int sendVal) ->
       evalExprs? cfg stele evm args = .ok argVals ->
       evalSalt? cfg stele evm salt = .ok saltBytes ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.new name valExpr args retVar salt) .staticViolation
   | return :
       evalExprs? cfg stele evm exprs = .ok values ->
@@ -567,7 +569,7 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
   | continue :
       ExecStmt fork cfg stele evm .continue (.continue stele evm)
   /-- `emit`: the arguments are evaluated; the log is not modelled. -/
-  | emit (hperm : evm.executionEnv.perm = true) :
+  | emit (hperm : evm.message.isStatic = false) :
       evalExprs? cfg stele evm args = .ok vals ->
       ExecStmt fork cfg stele evm (.emit name args) (.ok stele evm)
   | emitArgsRevert :
@@ -576,16 +578,16 @@ inductive ExecStmt (fork : Ethereum.Fork) (cfg : Config) :
   /-- Static mode: `LOG*` is forbidden. -/
   | emitStatic :
       evalExprs? cfg stele evm args = .ok vals ->
-      evm.executionEnv.perm = false ->
+      evm.message.isStatic = true ->
       ExecStmt fork cfg stele evm (.emit name args) .staticViolation
 
 /-- The loop part of a `for (init; cond; post) { body }`, after `init` has run.  Each iteration
     checks `cond`; on `true` it runs `body` then `post` and loops.  A `break` in `body` exits the
     loop with `.ok` (skipping `post`); a `continue` runs `post` and loops; `return`/`revert`
     propagate.  `post` may only fall through (`.ok`) or revert. -/
-inductive ExecForLoop (fork : Ethereum.Fork) (cfg : Config) :
-    Frame -> EVM.State -> Expr /- cond -/ -> List Stmt /- post -/ -> List Stmt /- body -/ ->
-    ExecResult -> Prop where
+inductive ExecForLoop (fork : Fork) (cfg : Config) :
+    Frame -> Evm fork Meter -> Expr /- cond -/ -> List Stmt /- post -/ -> List Stmt /- body -/ ->
+    ExecResult fork Meter -> Prop where
   | falseDone {condExpr} :
       evalExpr? cfg stele evm condExpr =.ok (.bool false) ->
       ExecForLoop fork cfg stele evm condExpr post body (.ok stele evm)
@@ -641,8 +643,8 @@ inductive ExecForLoop (fork : Ethereum.Fork) (cfg : Config) :
       ExecBlock fork cfg stele1 evm1 post .staticViolation ->
       ExecForLoop fork cfg stele evm condExpr post body .staticViolation
 
-inductive ExecBlock (fork : Ethereum.Fork) (cfg : Config) :
-    Frame -> EVM.State -> List Stmt -> ExecResult -> Prop where
+inductive ExecBlock (fork : Fork) (cfg : Config) :
+    Frame -> Evm fork Meter -> List Stmt -> ExecResult fork Meter -> Prop where
   | nil :
       ExecBlock fork cfg stele evm [] (.ok stele evm)
   | consNormal :
@@ -665,8 +667,8 @@ inductive ExecBlock (fork : Ethereum.Fork) (cfg : Config) :
       ExecStmt fork cfg stele evm stmt .staticViolation ->
       ExecBlock fork cfg stele evm (stmt :: stmts) .staticViolation
 
-inductive ExecFuncBody (fork : Ethereum.Fork) (cfg : Config) :
-    Frame -> EVM.State -> List Stmt -> ExecResult -> Prop where
+inductive ExecFuncBody (fork : Fork) (cfg : Config) :
+    Frame -> Evm fork Meter -> List Stmt -> ExecResult fork Meter -> Prop where
   | execBlockOK :
       ExecBlock fork cfg stele evm body (.ok stele' evm') ->
       ExecFuncBody fork cfg stele evm body (.returned stele' evm' none)
@@ -691,8 +693,8 @@ inductive ExecFuncBody (fork : Ethereum.Fork) (cfg : Config) :
 end
 
 /-- Dispatch and calldata-decoding failures cannot arise while executing a statement. -/
-theorem ExecStmt.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : EVM.State}
-    {stmt : Stmt} {r : ExecResult} (h : ExecStmt fork cfg stele evm stmt r) :
+theorem ExecStmt.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    {stmt : Stmt} {r : ExecResult fork Meter} (h : ExecStmt fork cfg stele evm stmt r) :
     r ≠ .noMatch ∧ r ≠ .decodingFailed := by
   induction h using ExecStmt.rec
     (motive_2 := fun _ _ _ _ _ r _ => r ≠ .noMatch ∧ r ≠ .decodingFailed)
@@ -701,8 +703,8 @@ theorem ExecStmt.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : EVM.S
   all_goals simp_all
 
 /-- A block propagates body outcomes only; dispatch failures happen before its execution. -/
-theorem ExecBlock.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : EVM.State}
-    {body : List Stmt} {r : ExecResult} (h : ExecBlock fork cfg stele evm body r) :
+theorem ExecBlock.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    {body : List Stmt} {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm body r) :
     r ≠ .noMatch ∧ r ≠ .decodingFailed := by
   induction body generalizing stele evm with
   | nil => cases h; simp
@@ -713,8 +715,8 @@ theorem ExecBlock.not_dispatchFailure {cfg : Config} {stele : Frame} {evm : EVM.
 
 /-- Run a transition (or constructor) body from a fresh frame with the given locals and
     immutables. -/
-def ExecTransitionBody (fork : Ethereum.Fork) (cfg : Config) (contract : ContractDecl) (evm : EVM.State)
-    (locals : Store) (body : Body) (result : ExecResult) (immutables : Store := ∅) : Prop :=
+def ExecTransitionBody (fork : Fork) (cfg : Config) (contract : ContractDecl) (evm : Evm fork Meter)
+    (locals : Store) (body : Body) (result : ExecResult fork Meter) (immutables : Store := ∅) : Prop :=
   ExecFuncBody fork cfg { contract := contract, locals := locals, immutables := immutables } evm body
     result
 
@@ -723,105 +725,65 @@ def ExecTransitionBody (fork : Ethereum.Fork) (cfg : Config) (contract : Contrac
     running a body. A missing entry point uses the empty ABI return convention; a decoding failure
     retains the selected transition's return convention. -/
 inductive steleExec
-    (fork : Ethereum.Fork)
+    (fork : Fork)
     (conf : Config)
     (contract : ContractDecl) /- Spec -/
     (immutables : Store)
-    (σ : Ethereum.AccountMap)
-    (σ₀ : Ethereum.AccountMap)
-    (g : Ethereum.UInt256)
-    (A : Ethereum.Substate)
-    (I : Ethereum.ExecutionEnv)
-: ExecResult -> ReturnConvention -> Prop where
+    (evm : Evm fork Meter)
+: ExecResult fork Meter -> ReturnConvention -> Prop where
   | noMatch :
-    dispatchMsg contract I.calldata = .none →
-    steleExec fork conf contract immutables σ σ₀ g A I .noMatch (.abi [])
+    dispatchMsg contract evm.message.data = .none →
+    steleExec fork conf contract immutables evm .noMatch (.abi [])
   | decodingFailed :
-    selectorDispatchMsg contract I.calldata = .some transition →
+    selectorDispatchMsg contract evm.message.data = .some transition →
     conf.externalABI.decodeCalldata? (transition.params.map Param.name)
-      (transitionSignature transition).paramTypes I.calldata = .none →
-    steleExec fork conf contract immutables σ σ₀ g A I .decodingFailed
+      (transitionSignature transition).paramTypes evm.message.data = .none →
+    steleExec fork conf contract immutables evm .decodingFailed
       (.abi transition.returnType)
   | intro :
     /- Stele selector transition dispatch. -/
-    selectorDispatchMsg contract I.calldata = .some transition →
+    selectorDispatchMsg contract evm.message.data = .some transition →
     transitionSig = transitionSignature transition →
     conf.externalABI.decodeCalldata? (transition.params.map Param.name)
-      transitionSig.paramTypes I.calldata = .some callargs →
-    evmState =
-      { (default : EVM.State) with
-          accountMap := σ
-          σ₀ := σ₀
-          executionEnv := I
-          substate := A
-          machineState.gasAvailable := .ofUInt256 g
-      } →
-    ExecTransitionBody fork conf contract evmState callargs transition.body steleRes immutables →
-    steleExec fork conf contract immutables σ σ₀ g A I steleRes
+      transitionSig.paramTypes evm.message.data = .some callargs →
+    ExecTransitionBody fork conf contract evm callargs transition.body steleRes immutables →
+    steleExec fork conf contract immutables evm steleRes
       (.abi transition.returnType)
   | fallback :
     /- Solidity fallback dispatch has no selector or ABI argument decoding. -/
-    selectorDispatchMsg contract I.calldata = .none →
-    receiveDispatchMsg contract I.calldata = .none →
+    selectorDispatchMsg contract evm.message.data = .none →
+    receiveDispatchMsg contract evm.message.data = .none →
     contract.fallback = .some transition →
-    fallbackCallargs I.calldata transition.params = some callargs →
+    fallbackCallargs evm.message.data transition.params = some callargs →
     fallbackReturnConvention transition = some returnConvention →
-    evmState =
-      { (default : EVM.State) with
-          accountMap := σ
-          σ₀ := σ₀
-          executionEnv := I
-          substate := A
-          machineState.gasAvailable := .ofUInt256 g
-      } →
-    ExecTransitionBody fork conf contract evmState callargs transition.body steleRes immutables →
-    steleExec fork conf contract immutables σ σ₀ g A I steleRes
+    ExecTransitionBody fork conf contract evm callargs transition.body steleRes immutables →
+    steleExec fork conf contract immutables evm steleRes
       returnConvention
   | receive :
     /- Solidity receive dispatch has no selector or ABI argument decoding. -/
-    receiveDispatchMsg contract I.calldata = .some transition →
+    receiveDispatchMsg contract evm.message.data = .some transition →
     transition.params = [] →
     transition.returnType = [] →
-    evmState =
-      { (default : EVM.State) with
-          accountMap := σ
-          σ₀ := σ₀
-          executionEnv := I
-          substate := A
-          machineState.gasAvailable := .ofUInt256 g
-      } →
-    ExecTransitionBody fork conf contract evmState ∅ transition.body steleRes immutables →
-    steleExec fork conf contract immutables σ σ₀ g A I steleRes (.abi [])
+    ExecTransitionBody fork conf contract evm ∅ transition.body steleRes immutables →
+    steleExec fork conf contract immutables evm steleRes (.abi [])
 
 /-- Stele constructor execution.  The body starts from the zero immutables; the final frame of a
     `.returned` result holds the immutables the deployed code embeds. -/
 inductive steleCtorExec
-    (fork : Ethereum.Fork)
+    (fork : Fork)
     (conf : Config)
     (contract : ContractDecl) /- Spec -/
     (args : List Value)
-    (σ : Ethereum.AccountMap)
-    (σ₀ : Ethereum.AccountMap)
-    (g : Ethereum.UInt256)
-    (A : Ethereum.Substate)
-    (I : Ethereum.ExecutionEnv)
-    (steleRes : ExecResult)
+    (evm : Evm fork Meter)
+    (steleRes : ExecResult fork Meter)
 : Prop where
   | intro :
-    evmState =
-      { (default : EVM.State) with
-          accountMap := σ
-          σ₀ := σ₀
-          executionEnv := I
-          substate := A
-          machineState.gasAvailable := .ofUInt256 g
-      } →
     -- This may be redundant when `cfg.selfDeployment` already enforces valid constructor ABI
     -- encoding, but it keeps the parameter store from relying on `List.zip` truncation.
     args.length = contract.ctor.params.length →
     argsStore = Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name) args) →
-    ExecTransitionBody fork conf contract evmState argsStore contract.ctor.body steleRes
+    ExecTransitionBody fork conf contract evm argsStore contract.ctor.body steleRes
       (initialImmutables contract) →
-    steleCtorExec fork conf contract args σ σ₀ g A I steleRes
+    steleCtorExec fork conf contract args evm steleRes
 
 end Stele

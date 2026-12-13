@@ -5,7 +5,40 @@ import Stele.Semantics.ValueOps
 
 namespace Stele
 
-open ABI
+open ABI EthLib.Base
+open EthLib.Execution.Evm (Evm)
+
+variable {fork : Fork} {Meter : Type}
+
+/-! ## The storage of the executing account
+
+The semantics hands a backend the storage map of the account whose code runs, and writes back
+the map that the backend returns.  -/
+
+/-- The persistent storage of the executing account. -/
+def ownStorage (evm : Evm fork Meter) : SlotMap :=
+  OwnStorage.ownStorage evm.state evm.message.currentTarget
+
+/-- The transient storage of the executing account. -/
+def ownTransient (evm : Evm fork Meter) : SlotMap :=
+  OwnStorage.ownTransient evm.state evm.message.currentTarget
+
+/-- Make `storage` the persistent storage of the executing account. -/
+def setOwnStorage (evm : Evm fork Meter) (storage : SlotMap) : Evm fork Meter :=
+  { evm with state := OwnStorage.setOwnStorage evm.state evm.message.currentTarget storage }
+
+/-- Make `storage` the transient storage of the executing account. -/
+def setOwnTransient (evm : Evm fork Meter) (storage : SlotMap) : Evm fork Meter :=
+  { evm with state := OwnStorage.setOwnTransient evm.state evm.message.currentTarget storage }
+
+/-- The code of the account at `address`.
+
+A code hash whose code the state lacks makes the bytecode abort (EthLib's `missingCode`), so the
+refinement asks nothing of that case; the specification reads the empty code there. -/
+def codeAt (evm : Evm fork Meter) (address : Address) : ByteArray :=
+  match evm.state.getCode (evm.state.getAccount address).codeHash with
+  | .ok code => code
+  | .error _ => .empty
 
 /-- The declared `StorageType` reached by following one evaled step from a value of type `t`. -/
 def storageTypeStep? : StorageType -> EvaledStorageRefStep -> Option StorageType
@@ -27,10 +60,10 @@ def storageTypeAt? (decls : List StorageDecl) (er : EvaledStorageRef) : Option S
 mutual
 def defaultValue? : StorageType -> EvalResult Value
   | .elem (.bool) => pure (.bool false)
-  | .elem (.address) => pure (.address (.ofNat 0))
+  | .elem (.address) => pure (.address (ByteOrder.toBE 20 0))
   | .elem (.bytes n) => pure (.fixedBytes n (List.replicate (n.val + 1) 0))
   | .elem _ => pure (.int 0)
-  | .contract _ => pure (.address (.ofNat 0))
+  | .contract _ => pure (.address (ByteOrder.toBE 20 0))
   | .mapping _ _ => .error .typeError
   | .struct name fields => do
       let values <- defaultFields? fields
@@ -63,7 +96,7 @@ def defaultValues? : List StorageType -> EvalResult (List Value)
 end
 
 /-- Check an array or bytes index using the selected backend's length operation. -/
-@[simp] def arrayIndexInBounds? (cfg : Config) (evm : EVM.State)
+@[simp] def arrayIndexInBounds? (cfg : Config) (evm : SlotMap)
     (decls : List StorageDecl) (base : Ident) (pre : List EvaledStorageRefStep)
     (i : KeyValue) : EvalResult Unit :=
   match storageTypeAt? decls { base := base, steps := pre }, i with

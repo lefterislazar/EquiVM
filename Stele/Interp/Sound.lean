@@ -1,6 +1,6 @@
 import Stele.Interp
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork}
 
 /-!
 # Soundness of the executable semantics
@@ -16,7 +16,7 @@ namespace Stele.Interp
 open ABI Ethereum Ethereum.EVM
 
 /-- An oracle whose witnesses are the relation's existentials. -/
-structure Oracle.Sound (fork : Ethereum.Fork) (o : Oracle Ω) : Prop where
+structure Oracle.Sound (fork : Fork) (o : Oracle Ω) : Prop where
   call : ∀ ω req evm res ω', o.call ω req evm = .ok (res, ω') →
     ∃ gas A_in, res = thetaCall fork gas A_in req evm
   create : ∀ ω req evm res ω', o.create ω req evm = .ok (res, ω') →
@@ -34,14 +34,14 @@ theorem thetaOracle_sound (gas : UInt256) : (thetaOracle fork gas).Sound fork wh
 
 /-- The `Θ` result behind `thetaCall` for a `CALL`/`STATICCALL` request. -/
 theorem thetaCall_call (gas : UInt256) (A_in : Substate) (kind : CallKind)
-    (hk : kind ≠ .delegatecall) (target : EVM.Address) (value : Int) (calldata : ByteArray)
+    (hk : kind ≠ .delegatecall) (target : Address) (value : Int) (calldata : ByteArray)
     (calleePerm : Bool) (evm : EVM.State) :
     ∃ σ' g' A' z o,
       thetaCall fork gas A_in ⟨kind, target, value, calldata, calleePerm⟩ evm = ⟨z, σ', A', o⟩ ∧
       (σ', g', A', z, o) = Θ fork evm.accountMap evm.σ₀ A_in
         evm.executionEnv.codeOwner evm.executionEnv.sender target
         (toExecute fork evm.accountMap target) gas
-        (.ofNat evm.executionEnv.gasPrice) (EVM.wordOfInt value) (EVM.wordOfInt value) calldata
+        (.ofNat evm.executionEnv.gasPrice) (U256.fromSigned value) (U256.fromSigned value) calldata
         (evm.executionEnv.depth + 1) evm.executionEnv.header evm.executionEnv.blobVersionedHashes
         evm.executionEnv.blocks calleePerm := by
   cases kind
@@ -52,7 +52,7 @@ theorem thetaCall_call (gas : UInt256) (A_in : Substate) (kind : CallKind)
     exact ⟨_, _, _, _, _, rfl, rfl⟩
 
 /-- The `Θ` result behind `thetaCall` for a `DELEGATECALL` request. -/
-theorem thetaCall_delegatecall (gas : UInt256) (A_in : Substate) (target : EVM.Address)
+theorem thetaCall_delegatecall (gas : UInt256) (A_in : Substate) (target : Address)
     (calldata : ByteArray) (calleePerm : Bool) (evm : EVM.State) :
     ∃ σ' g' A' z o,
       thetaCall fork gas A_in ⟨.delegatecall, target, 0, calldata, calleePerm⟩ evm = ⟨z, σ', A', o⟩ ∧
@@ -76,7 +76,7 @@ theorem lambdaCreate_spec (gas : UInt256) (A_in : Substate) (value : Int) (initC
           { (evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default) with
               nonce := (evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default).nonce + ⟨1⟩ })
         evm.σ₀ A_in evm.executionEnv.codeOwner evm.executionEnv.sender gas
-        (.ofNat evm.executionEnv.gasPrice) (EVM.wordOfInt value) initCode
+        (.ofNat evm.executionEnv.gasPrice) (U256.fromSigned value) initCode
         (evm.executionEnv.depth + 1) salt evm.executionEnv.header
         evm.executionEnv.blobVersionedHashes evm.executionEnv.blocks evm.executionEnv.perm := by
   unfold lambdaCreate
@@ -88,7 +88,7 @@ theorem newCanCreateB_iff (evm : EVM.State) (value : Int) (initCode : ByteArray)
   simp only [newCanCreateB, newCanCreate, Bool.and_eq_true, decide_eq_true_eq, and_assoc]
 
 theorem callViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {evm : EVM.State}
-    {target : EVM.Address} {value : Int} {calldata : ByteArray} {perm z : Bool} {evm' : EVM.State}
+    {target : Address} {value : Int} {calldata : ByteArray} {perm z : Bool} {evm' : EVM.State}
     {out : ByteArray}
     (h : callViaEVMRun fork o ω evm target value calldata perm = .ok ((z, evm', out), ω')) :
     callViaEVM fork evm target value calldata (z, evm', out) perm := by
@@ -118,7 +118,7 @@ theorem callViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {e
     exact callViaEVM.callNotMade rfl rfl hg
 
 theorem delegateCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {evm : EVM.State}
-    {target : EVM.Address} {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray}
+    {target : Address} {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray}
     (h : delegateCallViaEVMRun fork o ω evm target calldata = .ok ((z, evm', out), ω')) :
     delegateCallViaEVM fork evm target calldata (z, evm', out) := by
   unfold delegateCallViaEVMRun at h
@@ -144,7 +144,7 @@ theorem delegateCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' 
     exact delegateCallViaEVM.callNotMade rfl rfl (not_ne_iff.1 hd)
 
 theorem typedCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {cfg : Config}
-    {evm : EVM.State} {target : EVM.Address} {name : Ident} {value : Int} {args : List Value}
+    {evm : EVM.State} {target : Address} {name : Ident} {value : Int} {args : List Value}
     {perm z : Bool} {evm' : EVM.State} {out : ByteArray}
     (h : typedCallViaEVMRun fork o ω cfg evm target name value args perm = .ok ((z, evm', out), ω')) :
     typedCallViaEVM fork cfg evm target name value args (z, evm', out) perm := by
@@ -155,7 +155,7 @@ theorem typedCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : �
 
 theorem newViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {cfg : Config}
     {evm : EVM.State} {name : Ident} {value : Int} {args : List Value} {salt : Option ByteArray}
-    {addr : EVM.Address} {evm' : EVM.State} {z : Bool}
+    {addr : Address} {evm' : EVM.State} {z : Bool}
     (h : newViaEVMRun o ω cfg evm name value args salt = .ok ((addr, evm', z), ω')) :
     newViaEVM fork cfg evm name value args salt (addr, evm', z) := by
   unfold newViaEVMRun at h

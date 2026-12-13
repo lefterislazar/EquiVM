@@ -1,34 +1,50 @@
 import ABI.Encode
 import Stele.Value
 import Stele.Result
+import EthLib.Execution.Evm.Machine.Frame
 
 /-! The evaluation monad (`EvalResult`) and value-level primitive operations. -/
 
 namespace Stele
 
-open ABI
+open ABI EthLib.Base
+open EthLib.Execution.Evm (Evm)
 
-def envValue (evm : EVM.State) : EnvVar -> Value
-  | .caller => .address evm.executionEnv.source
-  | .origin => .address evm.executionEnv.sender
-  | .callvalue => .int (Int.ofNat evm.executionEnv.weiValue.val)
-  | .this => .address evm.executionEnv.codeOwner
-  | .timestamp => .int (Int.ofNat (Ethereum.UInt256.ofNat evm.executionEnv.header.timestamp).toNat)
-  | .chainid => .int (Int.ofNat Ethereum.chainId)
+variable {fork : Fork} {Meter : Type}
+
+/-- The value of an environment variable, as the opcode that reads it pushes it.
+
+Stele integers are unbounded: a block number, gas limit, gas price, difficulty or base fee of
+`2^256` or more is read as it is, where the opcode aborts the whole execution (EthLib's
+`readNumber`), so the refinement asks nothing of that case.
+
+A variable that the fork does not have (`block.chainid` before Istanbul, `block.basefee` before
+London) is none.  Before Paris, `block.prevrandao` is the difficulty, as the opcode is. -/
+def envValue (evm : Evm fork Meter) : EnvVar -> Option Value
+  | .caller => some (.address evm.message.caller)
+  | .origin => some (.address evm.message.txEnv.origin)
+  | .callvalue => some (.int (Int.ofNat evm.message.value.toNat))
+  | .this => some (.address evm.message.currentTarget)
+  | .timestamp => some (.int (Int.ofNat evm.message.blockEnv.timestamp.toNat))
+  | .chainid =>
+      if .istanbul ≤ fork then some (.int (Int.ofNat evm.message.blockEnv.chainId.toNat)) else none
   | .selfbalance =>
-      .int (Int.ofNat ((evm.lookupAccount evm.executionEnv.codeOwner).option
-        (EVM.Word.ofNat 0) (·.balance)).toNat)
-  | .gasprice => .int (Int.ofNat (EVM.Word.ofNat evm.executionEnv.gasPrice).toNat)
-  -- Each mirrors the evmlean opcode handler (Semantics.lean:485-531) / StateOps.lean.
-  | .number => .int (Int.ofNat (EVM.Word.ofNat evm.executionEnv.header.number).toNat)      -- NUMBER
-  | .coinbase => .address evm.executionEnv.header.beneficiary                               -- COINBASE
-  | .gaslimit => .int (Int.ofNat (EVM.Word.ofNat evm.executionEnv.header.gasLimit).toNat)   -- GASLIMIT
-  | .prevrandao => .int (Int.ofNat evm.executionEnv.header.prevRandao.toNat)                -- PREVRANDAO
-  | .basefee => .int (Int.ofNat (EVM.Word.ofNat evm.executionEnv.header.baseFeePerGas).toNat) -- BASEFEE
+      some (.int (Int.ofNat (evm.state.getAccount evm.message.currentTarget).balance.toNat))
+  | .gasprice => some (.int (Int.ofNat evm.message.txEnv.gasPrice))
+  | .number => some (.int (Int.ofNat evm.message.blockEnv.number))
+  | .coinbase => some (.address evm.message.blockEnv.coinbase)
+  | .gaslimit => some (.int (Int.ofNat evm.message.blockEnv.gasLimit))
+  | .prevrandao =>
+      if h : .paris ≤ fork then
+        some (.int (Int.ofNat (U256.fromBeBytes (evm.message.blockEnv.prevRandao h)).toNat))
+      else some (.int (Int.ofNat evm.message.blockEnv.difficulty))
+  | .basefee =>
+      if h : .london ≤ fork then some (.int (Int.ofNat (evm.message.blockEnv.baseFeePerGas h)))
+      else none
   | .msgSig =>
-      let b := evm.executionEnv.calldata.toList.take 4
-      .fixedBytes ⟨3, by decide⟩ (b ++ List.replicate (4 - b.length) 0)
-  | .msgData => .bytes evm.executionEnv.calldata
+      let b := evm.message.data.toList.take 4
+      some (.fixedBytes ⟨3, by decide⟩ (b ++ List.replicate (4 - b.length) 0))
+  | .msgData => some (.bytes evm.message.data)
 
 def valueToKey? (v : Value) : Option KeyValue :=
   match v with
@@ -129,7 +145,7 @@ def fixedBytesValid (n : Fin 32) (bytes : List UInt8) : Bool :=
   bytes.length = fixedBytesSize n
 
 def fixedBytesToNat? (n : Fin 32) (bytes : List UInt8) : Option Nat :=
-  if fixedBytesValid n bytes then some (Ethereum.fromBytesBigEndian bytes) else none
+  if fixedBytesValid n bytes then some (ByteOrder.ofBE bytes) else none
 
 /-- The first `n` bytes of `bytes`, padded with zero bytes on the right up to `n`: a byte string
     as a fixed-size one (`bytesN(…)`). -/
@@ -167,12 +183,12 @@ def castValue? (v : Value) (ty : StorageType) : Option Value :=
   -- A negative int fails loudly (silent `n.toNat = 0` would be a wrong value); literal-`0` casts are ≥0.
   | .elem (.bytes expected), .int n =>
       if n < 0 then none
-      else some (.fixedBytes expected ((EVM.Word.ofNat n.toNat).toBytesBE.drop (32 - (expected.val + 1))))
+      else some (.fixedBytes expected ((U256.toBeBytes (BitVec.ofNat 256 n.toNat)).toList.drop (32 - (expected.val + 1))))
   -- `address(n)`: an integer cast to `address` (e.g. `address(0)`), truncated to the address width.
-  | .elem (.address), .int n => if n < 0 then none else some (.address (.ofNat n.toNat))
+  | .elem (.address), .int n => if n < 0 then none else some (.address (ByteOrder.toBE 20 n.toNat))
   | .elem (.int (.uint bits)), .address a =>
-      if a.toNat < EVM.twoPow bits.val then
-        some (.int (Int.ofNat a.toNat))
+      if a.toU256.toNat < EVM.twoPow bits.val then
+        some (.int (Int.ofNat a.toU256.toNat))
       else
         none
   -- `uintN(bytesN)`: solc allows this cast only at equal width (`8·(n+1) = bits`); the bytes are
@@ -242,7 +258,7 @@ theorem castValue_fixedBytes_resize {m n : Fin 32} {bytes : List UInt8}
 #guard castValue? (.int 255) (.elem (.int (.sint ⟨8, by decide⟩))) = some (.int (-1))
 
 def fixedBytesFromNat (n : Fin 32) (value : Nat) : Value :=
-  .fixedBytes n ((EVM.Word.ofNat value).toBytesBE.drop (32 - fixedBytesSize n))
+  .fixedBytes n ((U256.toBeBytes (BitVec.ofNat 256 value)).toList.drop (32 - fixedBytesSize n))
 
 def fixedBytesBytewise? (f : UInt8 -> UInt8 -> UInt8) :
     List UInt8 -> List UInt8 -> Option (List UInt8)
@@ -333,10 +349,10 @@ def evalBinaryOp? (op : BinaryOp) (v₁ v₂ : Value) : EvalResult Value :=
   | .gt, .int x, .int y => .ok (.bool (x > y))
   | .ge, .int x, .int y => .ok (.bool (x >= y))
   -- addresses are zero-extended words on the stack, so word-LT ≡ Nat compare of their values.
-  | .lt, .address a, .address b => .ok (.bool (a.toNat < b.toNat))
-  | .le, .address a, .address b => .ok (.bool (a.toNat <= b.toNat))
-  | .gt, .address a, .address b => .ok (.bool (a.toNat > b.toNat))
-  | .ge, .address a, .address b => .ok (.bool (a.toNat >= b.toNat))
+  | .lt, .address a, .address b => .ok (.bool (a.toU256.toNat < b.toU256.toNat))
+  | .le, .address a, .address b => .ok (.bool (a.toU256.toNat <= b.toU256.toNat))
+  | .gt, .address a, .address b => .ok (.bool (a.toU256.toNat > b.toU256.toNat))
+  | .ge, .address a, .address b => .ok (.bool (a.toU256.toNat >= b.toU256.toNat))
   -- `x ** y`: exact integer power; exponent must be ≥ 0 (spec wraps `% 2^N` by hand, like add/mul).
   | .exp, .int x, .int y => if y < 0 then .error .typeError else .ok (.int (x ^ y.toNat))
   | .lt, .fixedBytes n xs, .fixedBytes m ys =>
@@ -429,8 +445,8 @@ def evalBinaryOp? (op : BinaryOp) (v₁ v₂ : Value) : EvalResult Value :=
 #guard evalBinaryOp? .exp (.int 2) (.int 10) = .ok (.int 1024)
 #guard evalBinaryOp? .exp (.int 0) (.int 0) = .ok (.int 1)
 #guard evalBinaryOp? .exp (.int 2) (.int (-1)) = .error .typeError
-#guard evalBinaryOp? .lt (.address (.ofNat 3)) (.address (.ofNat 5)) = .ok (.bool true)
-#guard evalBinaryOp? .gt (.address (.ofNat 3)) (.address (.ofNat 5)) = .ok (.bool false)
+#guard evalBinaryOp? .lt (.address (ByteOrder.toBE 20 3)) (.address (ByteOrder.toBE 20 5)) = .ok (.bool true)
+#guard evalBinaryOp? .gt (.address (ByteOrder.toBE 20 3)) (.address (ByteOrder.toBE 20 5)) = .ok (.bool false)
 
 /-- `abi.encodePacked` of an array: each element is a full 32-byte padded word, no length prefix
     (verified from solc 0.8.35 Yul IR — `add(pos, 0x20)` per element).  Elementary elements only
@@ -440,7 +456,7 @@ def encodePackedArrayElems? (elemTy : ABIType) : List Value → Option (List UIn
   | v :: vs => do
       let w <- encodeABIWord? elemTy v
       let rest <- encodePackedArrayElems? elemTy vs
-      some (EVM.Word.toBytesBE w ++ rest)
+      some ((U256.toBeBytes w).toList ++ rest)
 
 /-- Packed ("non-padded") ABI encoding of a single value, per Solidity's `abi.encodePacked`: each
     value takes its natural byte width with no left/right padding and no length prefix — `uintN`/`intN`
@@ -452,13 +468,13 @@ def encodePackedValue? (ty : ABIType) (v : Value) : Option (List UInt8) :=
   | .elem .bool, .bool b => some [if b then (1 : UInt8) else 0]
   | .array elemTy _, .array vs => encodePackedArrayElems? elemTy vs
   | .dynamicArray elemTy, .array vs => encodePackedArrayElems? elemTy vs
-  | .elem .address, .address a => some ((EVM.word a).toBytesBE.drop 12)
+  | .elem .address, .address a => some a.toList
   | .elem (.int (.uint bits)), .int _ => do
       let w <- encodeABIWord? ty v
-      some (w.toBytesBE.drop (32 - bits.val / 8))
+      some ((U256.toBeBytes w).toList.drop (32 - bits.val / 8))
   | .elem (.int (.sint bits)), .int _ => do
       let w <- encodeABIWord? ty v
-      some (w.toBytesBE.drop (32 - bits.val / 8))
+      some ((U256.toBeBytes w).toList.drop (32 - bits.val / 8))
   | .elem (.bytes n), .fixedBytes m bytes =>
       if m = n ∧ bytes.length = fixedBytesSize n then some bytes else none
   | .bytes, .bytes ba => some ba.toList

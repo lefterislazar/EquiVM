@@ -1,6 +1,6 @@
 import Stele.Interp.Sound
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork}
 
 /-! Permission regressions for the relational semantics. A forbidden operation has only the
 static-violation result, including failed calls and creations. Evaluation may still revert before
@@ -67,7 +67,7 @@ theorem externalCall_static_only
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (ha : evalExprs? cfg stele evm args = .ok values)
-    (hn : EVM.wordOfInt value ≠ ⟨0⟩)
+    (hn : U256.fromSigned value ≠ ⟨0⟩)
     (h : ExecStmt fork cfg stele evm (.externalCall receiver name eth args retVar perm) result) :
     result = .staticViolation := by
   cases h <;> simp_all
@@ -77,7 +77,7 @@ theorem lowLevelCall_static_only
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (hd : evalExpr? cfg stele evm data = .ok (.bytes calldata))
-    (hn : EVM.wordOfInt value ≠ ⟨0⟩)
+    (hn : U256.fromSigned value ≠ ⟨0⟩)
     (h : ExecStmt fork cfg stele evm (.lowLevelCall receiver eth data okVar dataVar perm) result) :
     result = .staticViolation := by
   cases h <;> simp_all
@@ -87,7 +87,7 @@ theorem checkedCall_static_only
     (hr : evalExpr? cfg stele evm receiver = .ok (.address target))
     (hv : evalExpr? cfg stele evm eth = .ok (.int value))
     (ha : evalExprs? cfg stele evm args = .ok values)
-    (hn : EVM.wordOfInt value ≠ ⟨0⟩)
+    (hn : U256.fromSigned value ≠ ⟨0⟩)
     (h : ExecStmt fork cfg stele evm
       (.checkedCall receiver name eth args retVar onSuccess errVar onFail perm) result) :
     result = .staticViolation := by

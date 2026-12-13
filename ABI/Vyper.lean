@@ -1,5 +1,6 @@
 import ABI.Decode
 import ABI.Signature
+import EthLib.Cryptography.Exports.Keccak
 
 /-! Vyper ABI declarations retain capacities that the canonical ABI type erases. -/
 

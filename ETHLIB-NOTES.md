@@ -59,3 +59,61 @@ It does not compare the reads.
 
 **To discuss**: from Glamsterdam the reads enter the block access list, so they are observable
 at the block level.  Should the specification also be required to make the same reads?
+
+## 4. One account's storage, out of EthLib's layers
+
+Storage backends act on one account's storage, a `SlotMap` (EthLib's `Std.ExtTreeMap Bytes32 U256`).
+EthLib keeps persistent storage in layers (the transaction's writes and wipes, over the block's,
+over the state before the block), for original values (EIP-2200), cheap rollback, wipes without
+enumeration, and the block access lists of EIP-7928.  `OwnStorage.ownStorage` flattens the layers
+of one account into a map; `setOwnStorage` writes back, as writes of the transaction, exactly the
+keys whose word changed.
+
+* The bytecode's `SSTORE` of the word already there records a write; the write-back does not.
+  Observationally equal (§3), but not equal as write logs.
+* Flattening reads every slot of the account, the state before the block included: fine for
+  proofs, costly for the executable interpreter.  Alternative: hand backends a view and a log of
+  their own writes.
+
+## 5. The gas meter
+
+EthLib's frames are generic in the gas meter: `Nat` up to BPO5, `StateGasMeter` (EIP-8037) from
+Glamsterdam.  The closures (`runtimeRefinementOn`, `contractRefinementWFOn`, …) quantify over
+every lawful meter (`[GasMeter Meter] [LawfulGasMeter Meter]`), not only over the one that
+EthLib's `processTransaction` picks at each fork.  That is stronger than needed.  **To discuss**:
+quantify over the fork's own meter instead, if proofs about gas need the concrete meter.
+
+## 6. Which halts refine what
+
+* `INVALID` (`0xFE`) refines a Stele `.reverted`, as on `main`.  EthLib reports any byte that is no
+  opcode at the fork as `invalidOpcode code`; the port matches only `code = 0xFE`, the documented
+  intent.  On `main`, EVMLean's `InvalidInstruction` covered both.
+* Out of gas and aborting errors leave the spec unconstrained (`unconstrained`).
+
+## 7. External calls and `new`
+
+* A call runs EthLib's `processMessage` on a message built as EthLib's `callMessage` builds it
+  (data given, not read from memory), with the callee's code resolved through a delegation
+  indicator from Pectra.  The gas, the reservoir and the starting substate are quantified, as on
+  `main` (gas and substate).  The caller takes the callee's state and substate.
+* `new` follows EthLib's `launchCreate`: three outcomes, not two.  An address collision
+  (EIP-684) is its own case, where the nonce of the creator still grows.  The new address comes
+  from EthLib's `creationAddress`.
+* Init code over the EIP-3860 limit is an exceptional halt of the creating frame in EthLib, where
+  `main` treated it as a creation that did not happen.  No `newViaEVM` rule covers it now, so a
+  Stele `new` with such init code has no outcome.  **To discuss**: a Stele result for it
+  (a halt of the caller, like `.staticViolation`)?
+
+## 8. Environment values
+
+`envValue` reads EthLib's message and block environment.  Stele integers are unbounded, so a block
+number, gas limit, gas price, difficulty or base fee of `2^256` or more is read as it is; the
+opcode aborts there (EthLib's `readNumber`).  `block.chainid` before Istanbul and `block.basefee`
+before London are `notAtFork` errors.  `block.prevrandao` is the difficulty before Paris.
+`chainid` was a constant of EVMLean (`Ethereum.chainId`); it is the block environment's now.
+
+## 9. The forks of `supportedForks`
+
+`main` had Cancun onward because EVMLean supported no earlier fork.  EthLib specifies every fork
+from Frontier to Glamsterdam (Hegotá aborts).  `supportedForks` stays Dencun (Cancun) onward, as the
+forks EquiVM's contracts are compiled for.

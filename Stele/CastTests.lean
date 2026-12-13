@@ -3,7 +3,7 @@ import ABI.Encode
 import Stele.Notation
 import Stele.Semantics
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork}
 
 open ABI
 
@@ -32,24 +32,24 @@ private def castBoundaryCases (bits : BitWidth) : List (Int × Int × Int) :=
 #guard integerWidths.all fun bits => (castBoundaryCases bits).all fun (input, unsigned, signed) =>
   decide (castValue? (.int input) (.elem (.int (.uint bits))) = some (.int unsigned) ∧
     castValue? (.int input) (.elem (.int (.sint bits))) = some (.int signed) ∧
-    wordToElem (.int (.uint bits)) (EVM.wordOfInt input) = .int unsigned ∧
-    wordToElem (.int (.sint bits)) (EVM.wordOfInt input) = .int signed)
+    wordToElem (.int (.uint bits)) (U256.fromSigned input) = .int unsigned ∧
+    wordToElem (.int (.sint bits)) (U256.fromSigned input) = .int signed)
 
 #guard integerWidths.all fun bits => (castBoundaryCases bits).all fun (input, unsigned, signed) =>
-  decide (decodeABIWord? (.elem (.int (.uint bits))) (EVM.wordOfInt input) .legacySolc05 =
+  decide (decodeABIWord? (.elem (.int (.uint bits))) (U256.fromSigned input) .legacySolc05 =
       some (.int unsigned) ∧
-    decodeABIWord? (.elem (.int (.sint bits))) (EVM.wordOfInt input) .legacySolc05 =
+    decodeABIWord? (.elem (.int (.sint bits))) (U256.fromSigned input) .legacySolc05 =
       some (.int signed))
 
 #guard integerWidths.all fun bits => (castBoundaryCases bits).all fun (_, unsigned, signed) =>
   decide (encodeABIWord? (.elem (.int (.uint bits))) (.int unsigned) =
-      some (EVM.wordOfInt unsigned) ∧
+      some (U256.fromSigned unsigned) ∧
     encodeABIWord? (.elem (.int (.sint bits))) (.int signed) =
-      some (EVM.wordOfInt signed)) &&
+      some (U256.fromSigned signed)) &&
   [DecodeMode.modern, .vyper].all fun mode =>
-    decide (decodeABIWord? (.elem (.int (.uint bits))) (EVM.wordOfInt unsigned) mode =
+    decide (decodeABIWord? (.elem (.int (.uint bits))) (U256.fromSigned unsigned) mode =
         some (.int unsigned) ∧
-      decodeABIWord? (.elem (.int (.sint bits))) (EVM.wordOfInt signed) mode =
+      decodeABIWord? (.elem (.int (.sint bits))) (U256.fromSigned signed) mode =
         some (.int signed))
 
 #guard integerWidths.all fun bits =>
@@ -60,8 +60,8 @@ private def castBoundaryCases (bits : BitWidth) : List (Int × Int × Int) :=
     encodeABIWord? (.elem (.int (.sint bits))) (.int (-half - 1)) = none ∧
     encodeABIWord? (.elem (.int (.sint bits))) (.int half) = none) &&
   (bits.val == 256 || [DecodeMode.modern, .vyper].all fun mode =>
-    decide (decodeABIWord? (.elem (.int (.uint bits))) (EVM.wordOfInt modulus) mode = none ∧
-      decodeABIWord? (.elem (.int (.sint bits))) (EVM.wordOfInt half) mode = none))
+    decide (decodeABIWord? (.elem (.int (.uint bits))) (U256.fromSigned modulus) mode = none ∧
+      decodeABIWord? (.elem (.int (.sint bits))) (U256.fromSigned half) mode = none))
 
 def unsignedNarrowExpr : Expr :=
   .cast (.cast (.intLit 511) uint8Storage) uint256Storage

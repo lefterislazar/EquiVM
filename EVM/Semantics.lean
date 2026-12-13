@@ -77,4 +77,20 @@ theorem processMessage_eq_Ξ (fork : Fork) (message : Message fork) (state : Tra
     | error e => rfl
     | ok st => simp only [Functor.map_map]; rfl
   · simp only [Functor.map_map]; rfl
+/-- Two transaction states that no read of the EVM tells apart: the same accounts, storage words,
+original storage words, code, transient storage words and created accounts.
+
+They can differ as logs of writes and reads: a write of the word already there, or a read that
+one run makes and the other does not, which the block access lists of EIP-7928 record. -/
+structure StateEquiv (s t : TransactionState) : Prop where
+  accounts : ∀ a, s.getAccountOptional a = t.getAccountOptional a
+  storage : ∀ a k, s.getStorage a k = t.getStorage a k
+  original : ∀ a k, s.getStorageOriginal a k = t.getStorageOriginal a k
+  code : ∀ h, s.getCode h = t.getCode h
+  transient : ∀ a k, s.getTransientStorage a k = t.getTransientStorage a k
+  created : s.createdAccounts = t.createdAccounts
+
+theorem StateEquiv.refl (s : TransactionState) : StateEquiv s s :=
+  ⟨fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl, fun _ _ => rfl, rfl⟩
+
 end EVM

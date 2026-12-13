@@ -1,7 +1,7 @@
 import Lean
 import Stele.SolidityLayout
 import Stele.SolidityStorage
-import Stele.TransientStorage
+import Stele.SolidityStorage
 
 /-!
 # Compile-time Solidity storage generation
@@ -143,7 +143,7 @@ private def slotPlusNat (slot : Term) (amount : Nat) : TermElabM Term :=
   if amount = 0 then
     pure slot
   else
-    `(term| $slot + (⟨$(natTerm amount)⟩ : Ethereum.UInt256))
+    `(term| $slot + (⟨$(natTerm amount)⟩ : U256))
 
 private def storageLocBody (loc : GeneratedLoc) (size : Nat) (elem : ElemType) :
     TermElabM Term := do
@@ -195,7 +195,7 @@ private partial def generateCases (structs : List StructDecl)
       let mappedSlot := mkIdent slotName
       let slotValue <- `(term|
         Ethereum.uInt256OfByteArray
-          (Ethereum.KEC ((keyValueToWord $index).toByteArray ++ ($(loc.slot)).toByteArray)))
+          (EthLib.Cryptography.Hash.Exports.keccak256 ((keyValueToWord $index).toByteArray ++ ($(loc.slot)).toByteArray)))
       let zero <- finTerm 32 0
       let cases <- generateCases structs value
         { slot := mappedSlot, offset := zero } (path ++ [.mindex indexName])
@@ -220,7 +220,7 @@ private partial def generateCases (structs : List StructDecl)
           if elemsPerWord = 0 then
             throwError "invalid packed Solidity fixed-array element size"
           let slotValue <- `(term|
-            $(loc.slot) + Ethereum.UInt256.ofNat
+            $(loc.slot) + BitVec.ofNat 256
               ($indexNat / $(natTerm elemsPerWord)))
           let offset <- `(term|
             Fin.ofNat 32 (($indexNat % $(natTerm elemsPerWord)) * $(natTerm elemSize)))
@@ -228,7 +228,7 @@ private partial def generateCases (structs : List StructDecl)
         else
           let wordsPerElem := (elemSize + 31) / 32
           let slotValue <- `(term|
-            $(loc.slot) + Ethereum.UInt256.ofNat
+            $(loc.slot) + BitVec.ofNat 256
               ($indexNat * $(natTerm wordsPerElem)))
           let offset <- finTerm 32 0
           pure (slotValue, offset)
@@ -255,14 +255,14 @@ private partial def generateCases (structs : List StructDecl)
       let elementSlot := mkIdent elementSlotName
       let indexNatValue <- `(term| (keyValueToWord $index).toNat)
       let dataBaseValue <- `(term|
-        Ethereum.uInt256OfByteArray (Ethereum.KEC ($(loc.slot)).toByteArray))
+        Ethereum.uInt256OfByteArray (EthLib.Cryptography.Hash.Exports.keccak256 ($(loc.slot)).toByteArray))
       let (slotValue, offset) <-
         if elemSize <= 32 then
           let elemsPerWord := 32 / elemSize
           if elemsPerWord = 0 then
             throwError "invalid packed Solidity dynamic-array element size"
           let slotValue <- `(term|
-            $dataBase + Ethereum.UInt256.ofNat
+            $dataBase + BitVec.ofNat 256
               ($indexNat / $(natTerm elemsPerWord)))
           let offset <- `(term|
             Fin.ofNat 32 (($indexNat % $(natTerm elemsPerWord)) * $(natTerm elemSize)))
@@ -270,7 +270,7 @@ private partial def generateCases (structs : List StructDecl)
         else
           let wordsPerElem := (elemSize + 31) / 32
           let slotValue <- `(term|
-            $dataBase + Ethereum.UInt256.ofNat
+            $dataBase + BitVec.ofNat 256
               ($indexNat * $(natTerm wordsPerElem)))
           let offset <- finTerm 32 0
           pure (slotValue, offset)
@@ -323,7 +323,7 @@ private def generatedRawLayout (structs : List StructDecl)
   let ref := mkIdent refName
   let mut alts : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for allocation in allocations do
-    let slot <- `(term| (⟨$(natTerm allocation.slot)⟩ : Ethereum.UInt256))
+    let slot <- `(term| (⟨$(natTerm allocation.slot)⟩ : U256))
     let offset <- finTerm 32 allocation.offset
     let generated <- generateCases structs allocation.ty { slot := slot, offset := offset } []
     for generatedCase in generated do
@@ -354,9 +354,10 @@ elab "solidityLayout! " "[" structs:term "]" "[" decls:term "]" : term => do
 macro "solidityStorage! " "[" structs:term "]" "[" decls:term "]" : term =>
   `(solidityStorageBackend (solidityLayout! [$structs] [$decls]))
 
-/-- Generate a separate transient layout with the same Solidity packing rules. -/
+/-- A transient layout: Solidity lays out transient storage as it lays out storage, and the same
+    backend acts on the transient storage map. -/
 macro "solidityTransientStorage! " "[" structs:term "]" "[" decls:term "]" : term =>
-  `(solidityTransientStorageBackend (solidityLayout! [$structs] [$decls]))
+  `(solidityStorageBackend (solidityLayout! [$structs] [$decls]))
 
 end MetaSolidityLayout
 end Stele

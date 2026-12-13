@@ -1,6 +1,6 @@
 import Stele.Interp.Sound
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork}
 
 /-!
 # Completeness of the executable semantics
@@ -24,7 +24,7 @@ open ABI Ethereum Ethereum.EVM
 inductive Witness where
   | call : CallResult → Witness
   | create : CreateResult → Witness
-  | gas : EVM.Word → Witness
+  | gas : U256 → Witness
 
 /-- The oracle that answers from a script of witnesses, one per consultation.  A missing or
     mismatched witness is an error (the interpreter reports `stuck`), or zero for `gasleft()`. -/
@@ -132,7 +132,7 @@ scoped macro "follow" h:term : tactic =>
 
 /-! ## Call bridges -/
 
-theorem callViaEVMRun_complete {evm : EVM.State} {target : EVM.Address} {value : Int}
+theorem callViaEVMRun_complete {evm : EVM.State} {target : Address} {value : Int}
     {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray} {perm : Bool}
     (h : callViaEVM fork evm target value calldata (z, evm', out) perm) :
     ∃ ω₀ : List Witness, ∀ ω,
@@ -154,7 +154,7 @@ theorem callViaEVMRun_complete {evm : EVM.State} {target : EVM.Address} {value :
     subst hA hevm'
     simp [callViaEVMRun, hg, scriptOracle]
 
-theorem delegateCallViaEVMRun_complete {evm : EVM.State} {target : EVM.Address}
+theorem delegateCallViaEVMRun_complete {evm : EVM.State} {target : Address}
     {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray}
     (h : delegateCallViaEVM fork evm target calldata (z, evm', out)) :
     ∃ ω₀ : List Witness, ∀ ω,
@@ -169,7 +169,7 @@ theorem delegateCallViaEVMRun_complete {evm : EVM.State} {target : EVM.Address}
     subst hA hevm'
     simp [delegateCallViaEVMRun, hd, scriptOracle]
 
-theorem typedCallViaEVMRun_complete {cfg : Config} {evm : EVM.State} {target : EVM.Address}
+theorem typedCallViaEVMRun_complete {cfg : Config} {evm : EVM.State} {target : Address}
     {name : Ident} {value : Int} {args : List Value} {z : Bool} {evm' : EVM.State}
     {out : ByteArray} {perm : Bool}
     (h : typedCallViaEVM fork cfg evm target name value args (z, evm', out) perm) :
@@ -181,7 +181,7 @@ theorem typedCallViaEVMRun_complete {cfg : Config} {evm : EVM.State} {target : E
   exact ⟨ω₀, fun ω => by simp [typedCallViaEVMRun, henc, hrun ω]⟩
 
 theorem newViaEVMRun_complete {cfg : Config} {evm : EVM.State} {name : Ident} {value : Int}
-    {args : List Value} {salt : Option ByteArray} {addr : EVM.Address} {evm' : EVM.State}
+    {args : List Value} {salt : Option ByteArray} {addr : Address} {evm' : EVM.State}
     {z : Bool} (h : newViaEVM fork cfg evm name value args salt (addr, evm', z)) :
     ∃ ω₀ : List Witness, ∀ ω,
       newViaEVMRun scriptOracle (ω₀ ++ ω) cfg evm name value args salt =
@@ -208,7 +208,7 @@ theorem not_assignStatic {origin : VarOrigin} {perm : Bool}
 
 theorem not_static {perm : Bool} (h : perm = true) : ¬ perm = false := by simp [h]
 
-theorem not_callStatic {w : EVM.Word} {perm : Bool} (h : w = ⟨0⟩ ∨ perm = true) :
+theorem not_callStatic {w : U256} {perm : Bool} (h : w = ⟨0⟩ ∨ perm = true) :
     ¬ (w ≠ ⟨0⟩ ∧ perm = false) := by
   rcases h with rfl | rfl <;> simp
 

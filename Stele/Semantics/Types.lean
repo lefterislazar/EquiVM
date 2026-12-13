@@ -10,16 +10,16 @@ namespace Stele
 open ABI
 
 structure ExternalCallABI where
-  encode? : Ident -> List Value -> Option EVM.Bytes
+  encode? : Ident -> List Value -> Option ByteArray
   /-- Decode the return data of a named external call. -/
-  decode? : Ident -> EVM.Bytes -> Option (List Value)
+  decode? : Ident -> ByteArray -> Option (List Value)
   /-- Decode the arguments of a selected transition from the full calldata, including its
       four-byte selector. Selector matching itself belongs to `selectorDispatchMsg`. -/
-  decodeCalldata? : List Ident -> List ABIType -> EVM.Bytes -> Option Store :=
+  decodeCalldata? : List Ident -> List ABIType -> ByteArray -> Option Store :=
     ABI.decodeCalldataWithMode .modern
   /-- Decode an explicit `abi.decode` expression. This is distinct from decoding a flat list of
       external-call return values, which may depend on the named call. -/
-  decodeValue? : ABIType -> EVM.Bytes -> Option Value :=
+  decodeValue? : ABIType -> ByteArray -> Option Value :=
     ABI.decodeReturnValueWithMode? .modern
 
 /-- Install a compiler's standard calldata and value decoders while preserving the named
@@ -49,11 +49,11 @@ structure Config where
   externalABI : ExternalCallABI
   /-- Initialisation code (creation bytecode ++ ABI-encoded constructor args) for a
       `new` of the named contract. -/
-  creationCode : Ident -> List Value -> Option EVM.Bytes := fun _ _ => none
+  creationCode : Ident -> List Value -> Option ByteArray := fun _ _ => none
 
   /-- Scheme for initialisation code (creation bytecode ++ ABI-encoded constructor args) for
       deployment of the contract's constructor -/
-  selfDeployment : EVM.Bytes → List Value → Option EVM.Bytes
+  selfDeployment : ByteArray → List Value → Option ByteArray
 
 structure Frame where
   contract : ContractDecl

@@ -385,7 +385,7 @@ structure LawfulStorageBackend (decls : List StorageDecl) (B : StorageBackend)
     header slot and data words of a bytes/string, and for a dynamic array its length slot plus the
     footprints of the elements below its current length. -/
 def solidityFootprint (layout : StorageLayout) (er : EvaledStorageRef) (ty : StorageType)
-    (evm : EVM.State) : Set (EVM.Word × Fin 256)
+    (evm : EVM.State) : Set (U256 × Fin 256)
 
 def soliditySep (layout : StorageLayout) : Separation :=
   fun evm evm' r₁ t₁ r₂ t₂ =>
