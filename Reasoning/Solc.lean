@@ -4671,4 +4671,409 @@ theorem RD.solcInlinedDecodeAddrRevert {code : ByteArray} {ee : Message fork} {g
 
 
 
+/-! ## Solc dispatcher scaffold — small staged lemmas off the prologue
+
+`solcGuardPrologueRD` lands at pc 8 with `[isZero callvalue, callvalue]`.  These peel the standard
+solc dispatcher: the callvalue guard (zero → continue, nonzero → revert), the calldatasize check
+(`< 4` → revert), and the selector load (`PUSH0; CALLDATALOAD; PUSH1 0xe0; SHR` → the selector
+word).  The guard and revert-target pushes are width-generic (`pushConst`); their widths and
+immediates are read from the code with `pushWidthAt`/`pushData`, as for the selector arms.
+Chain `RD.dispatchTo` (or `RD.selectorArm*`) after `solcSelectorLoad`. -/
+
+/-- `calldatasize < 4` ⇒ the dispatcher's `LT` guard is non-zero (the short-calldata revert). -/
+theorem lt_four_ne_zero_of_lt {n : Nat} (h : n < 4) :
+    lessThan (BitVec.ofNat 256 n) (4 : U256) ≠ 0 := by
+  have h4 : (4 : U256).toNat = 4 := rfl
+  rw [ult_one (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), h4]; exact h)]; decide
+
+/-- `calldatasize ≥ 4` (no wrap) ⇒ the dispatcher's `LT` guard is zero (the dispatch path). -/
+theorem lt_four_eq_zero_of_ge {n : Nat} (h : 4 ≤ n) (hb : n < 2 ^ 256) :
+    lessThan (BitVec.ofNat 256 n) (4 : U256) = 0 :=
+  ult_zero (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb]; exact h)
+
+/-- The width of the callvalue-guard target push at pc 8, read from the code. -/
+@[reducible] def solcGuardTgtWidth (fork : Fork) (code : ByteArray) : Fin 33 :=
+  pushWidthAt fork code 8
+/-- The callvalue-guard jump target, the immediate of the push at pc 8. -/
+@[reducible] def solcGuardTgt (fork : Fork) (code : ByteArray) : U256 :=
+  pushData code 8 (solcGuardTgtWidth fork code)
+
+/-- The pc of the callvalue guard's `JUMPI`. -/
+@[reducible] def solcGuardJumpiPc (fork : Fork) (code : ByteArray) : Nat :=
+  8 + (1 + (solcGuardTgtWidth fork code).val)
+
+/-- The dispatcher body pc after the callvalue guard's `JUMPDEST; POP`. -/
+@[reducible] def solcDispatchBodyPc (fork : Fork) (code : ByteArray) : Nat :=
+  (solcGuardTgt fork code).toNat + 1 + 1
+
+/-- The pc of the short-calldata revert-target push in the dispatcher body (after
+    `PUSH1 4; CALLDATASIZE; LT`). -/
+@[reducible] def solcCalldataRevertPushPc (fork : Fork) (code : ByteArray) : Nat :=
+  solcDispatchBodyPc fork code + 2 + 1 + 1
+@[reducible] def solcCalldataRevertTgtWidth (fork : Fork) (code : ByteArray) : Fin 33 :=
+  pushWidthAt fork code (solcCalldataRevertPushPc fork code)
+@[reducible] def solcCalldataRevertTgt (fork : Fork) (code : ByteArray) : U256 :=
+  pushData code (solcCalldataRevertPushPc fork code) (solcCalldataRevertTgtWidth fork code)
+
+/-- The pc of the calldata-size check's `JUMPI`. -/
+@[reducible] def solcCalldataJumpiPc (fork : Fork) (code : ByteArray) : Nat :=
+  solcCalldataRevertPushPc fork code + (1 + (solcCalldataRevertTgtWidth fork code).val)
+
+/-- The selector-load block pc (`PUSH0; CALLDATALOAD; PUSH1 0xe0; SHR`). -/
+@[reducible] def solcSelectorLoadPc (fork : Fork) (code : ByteArray) : Nat :=
+  solcCalldataJumpiPc fork code + 1
+
+/-- The first selector-arm pc immediately after the selector-load block. -/
+@[reducible] def solcFirstArmPcFromPrefix (fork : Fork) (code : ByteArray) : Nat :=
+  solcSelectorLoadPc fork code + 1 + 1 + 2 + 1
+
+/-- The standard solc external-entry prefix through selector load.
+
+This bundles only bytecode shape.  The guard jump target's validity as a jump destination is kept
+as a separate hypothesis because concrete examples usually discharge it with `jump_dest`, not
+pure computation. -/
+@[reducible] def solcDispatchPrefixWellFormed (fork : Fork) (code : ByteArray) (firstArmPc : Nat) :
+    Prop :=
+  opAt fork code 0 = some (.push 1) ∧ pushData code 0 1 = 128
+  ∧ opAt fork code 2 = some (.push 1) ∧ pushData code 2 1 = 64
+  ∧ opAt fork code 4 = some .mstore
+  ∧ opAt fork code 5 = some .callvalue
+  ∧ opAt fork code 6 = some (.dup 0)
+  ∧ opAt fork code 7 = some .iszero
+  ∧ opAt fork code 8 = some (.push (solcGuardTgtWidth fork code))
+  ∧ (solcGuardTgtWidth fork code).val ≠ 0
+  ∧ opAt fork code (solcGuardJumpiPc fork code) = some .jumpi
+  ∧ opAt fork code (solcGuardTgt fork code).toNat = some .jumpdest
+  ∧ opAt fork code ((solcGuardTgt fork code).toNat + 1) = some .pop
+  ∧ opAt fork code (solcDispatchBodyPc fork code) = some (.push 1)
+  ∧ pushData code (solcDispatchBodyPc fork code) 1 = 4
+  ∧ opAt fork code (solcDispatchBodyPc fork code + 2) = some .calldatasize
+  ∧ opAt fork code (solcDispatchBodyPc fork code + 2 + 1) = some .lt
+  ∧ opAt fork code (solcCalldataRevertPushPc fork code)
+      = some (.push (solcCalldataRevertTgtWidth fork code))
+  ∧ (solcCalldataRevertTgtWidth fork code).val ≠ 0
+  ∧ opAt fork code (solcCalldataJumpiPc fork code) = some .jumpi
+  ∧ opAt fork code (solcSelectorLoadPc fork code) = some (.push 0)
+  ∧ opAt fork code (solcSelectorLoadPc fork code + 1) = some .calldataload
+  ∧ opAt fork code (solcSelectorLoadPc fork code + 1 + 1) = some (.push 1)
+  ∧ pushData code (solcSelectorLoadPc fork code + 1 + 1) 1 = 224
+  ∧ opAt fork code (solcSelectorLoadPc fork code + 1 + 1 + 2) = some .shr
+  ∧ solcFirstArmPcFromPrefix fork code = firstArmPc
+
+/-- Discharge a concrete `solcDispatchPrefixWellFormed` proof (concrete fork and code) by splitting
+    the bundled bytecode facts and evaluating each closed equation. -/
+macro "solc_dispatch_prefix" : tactic =>
+  `(tactic|
+    (dsimp only [solcDispatchPrefixWellFormed]
+     repeat' first | apply And.intro | decide))
+
+/-- **Callvalue-zero guard.**  From the prologue cursor (`callvalue = 0`): take the guard `JUMPI` to
+    its `JUMPDEST` and `POP` the call value, reaching the dispatcher body at `ctgt + 2` with an empty
+    stack. -/
+theorem solcGuardCallvalueZero {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {ctgt : U256} {wC : Fin 33} {C0 : Nat}
+    (h : RD fork code I g (startFrame I σ A g) 8 [isZero I.value, I.value] solcFreePtrMem
+          ByteArray.empty σ C0)
+    (hwv : I.value = 0) (hwC : wC.val ≠ 0)
+    (hpushC : opAt fork code 8 = some (.push wC)) (hargC : pushData code 8 wC = ctgt)
+    (hjumpi : opAt fork code (8 + (1 + wC.val)) = some .jumpi)
+    (hjmpdest : opAt fork code ctgt.toNat = some .jumpdest)
+    (hpop : opAt fork code (ctgt.toNat + 1) = some .pop)
+    (hjd : isValidJumpDest (validJumpDestinations code) ctgt.toNat = true) :
+    ∃ C, RD fork code I g (startFrame I σ A g) (ctgt.toNat + 1 + 1)
+          [] solcFreePtrMem ByteArray.empty σ C :=
+  ⟨_, h.pushConst ctgt hpushC hwC hargC (by rd_ov)
+    |>.jumpiT hjumpi (by rw [hwv, isZero_zero]; decide) hjd
+    |>.jumpdest hjmpdest
+    |>.pop hpop⟩
+
+/-- **Callvalue-nonzero revert.**  `callvalue ≠ 0` ⇒ the guard `JUMPI` is not taken and falls into
+    the `revert(0,0)` stub — the whole run reverts. -/
+theorem solcGuardCallvalueNonzeroRevert {σ : TransactionState} {A : Substate} {I : Message fork}
+    {g : Nat} {code : ByteArray} {ctgt : U256} {wC : Fin 33} {C0 : Nat}
+    (h : RD fork code I g (startFrame I σ A g) 8 [isZero I.value, I.value] solcFreePtrMem
+          ByteArray.empty σ C0)
+    (hwv : I.value ≠ 0) (hwC : wC.val ≠ 0)
+    (hpushC : opAt fork code 8 = some (.push wC)) (hargC : pushData code 8 wC = ctgt)
+    (hjumpi : opAt fork code (8 + (1 + wC.val)) = some .jumpi)
+    (hr0 : opAt fork code (8 + (1 + wC.val) + 1) = some (.push 0))
+    (hr1 : opAt fork code (8 + (1 + wC.val) + 1 + 1) = some (.push 0))
+    (hr2 : opAt fork code (8 + (1 + wC.val) + 1 + 1 + 1) = some .revert) :
+    RDrev fork I (startFrame I σ A g) :=
+  (h.pushConst ctgt hpushC hwC hargC (by rd_ov)
+    |>.jumpiNT hjumpi (isZero_eq_zero_of_ne hwv)).revertStub hr0 hr1 hr2 (by rd_ov)
+
+/-- **Short-calldata revert.**  From the dispatcher body (post-`POP`, empty stack) with
+    `calldatasize < 4`: `PUSH1 4; CALLDATASIZE; LT` is `1`, so the size `JUMPI` jumps to the
+    `revert(0,0)` stub.  Width-generic in the revert-target push. -/
+theorem solcCalldataShortRevert {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {bodyPc : Nat} {rtgt : U256} {wR : Fin 33} {C0 : Nat}
+    (h : RD fork code I g (startFrame I σ A g) bodyPc [] solcFreePtrMem ByteArray.empty σ C0)
+    (hsz : I.data.size < 4)
+    (hd_p4 : opAt fork code bodyPc = some (.push 1)) (ha_p4 : pushData code bodyPc 1 = 4)
+    (hd_cds : opAt fork code (bodyPc + 2) = some .calldatasize)
+    (hd_lt : opAt fork code (bodyPc + 2 + 1) = some .lt)
+    (hwR : wR.val ≠ 0)
+    (hd_pR : opAt fork code (bodyPc + 2 + 1 + 1) = some (.push wR))
+    (ha_pR : pushData code (bodyPc + 2 + 1 + 1) wR = rtgt)
+    (hd_ji : opAt fork code (bodyPc + 2 + 1 + 1 + (1 + wR.val)) = some .jumpi)
+    (hd_jd : opAt fork code rtgt.toNat = some .jumpdest)
+    (hjd : isValidJumpDest (validJumpDestinations code) rtgt.toNat = true)
+    (hr0 : opAt fork code (rtgt.toNat + 1) = some (.push 0))
+    (hr1 : opAt fork code (rtgt.toNat + 1 + 1) = some (.push 0))
+    (hr2 : opAt fork code (rtgt.toNat + 1 + 1 + 1) = some .revert) :
+    RDrev fork I (startFrame I σ A g) :=
+  (h.push1 4 hd_p4 ha_p4 (by rd_ov)
+    |>.calldatasize hd_cds (by rd_ov)
+    |>.lt hd_lt
+    |>.pushConst rtgt hd_pR hwR ha_pR (by rd_ov)
+    |>.jumpiT hd_ji (lt_four_ne_zero_of_lt hsz) hjd
+    |>.jumpdest hd_jd).revertStub hr0 hr1 hr2 (by rd_ov)
+
+/-- **Calldata-ok continue** (dual of `solcCalldataShortRevert`).  From the dispatcher body with
+    `calldatasize ≥ 4`: `PUSH1 4; CALLDATASIZE; LT` is `0`, so the size `JUMPI` is not taken and
+    falls through to the selector load (the `PUSH0` at the returned pc) with an empty stack. -/
+theorem solcCalldataOk {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {bodyPc : Nat} {rtgt : U256} {wR : Fin 33} {C0 : Nat}
+    (h : RD fork code I g (startFrame I σ A g) bodyPc [] solcFreePtrMem ByteArray.empty σ C0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hd_p4 : opAt fork code bodyPc = some (.push 1)) (ha_p4 : pushData code bodyPc 1 = 4)
+    (hd_cds : opAt fork code (bodyPc + 2) = some .calldatasize)
+    (hd_lt : opAt fork code (bodyPc + 2 + 1) = some .lt)
+    (hwR : wR.val ≠ 0)
+    (hd_pR : opAt fork code (bodyPc + 2 + 1 + 1) = some (.push wR))
+    (ha_pR : pushData code (bodyPc + 2 + 1 + 1) wR = rtgt)
+    (hd_ji : opAt fork code (bodyPc + 2 + 1 + 1 + (1 + wR.val)) = some .jumpi) :
+    ∃ C, RD fork code I g (startFrame I σ A g) (bodyPc + 2 + 1 + 1 + (1 + wR.val) + 1)
+        [] solcFreePtrMem ByteArray.empty σ C :=
+  ⟨_, h.push1 4 hd_p4 ha_p4 (by rd_ov)
+    |>.calldatasize hd_cds (by rd_ov)
+    |>.lt hd_lt
+    |>.pushConst rtgt hd_pR hwR ha_pR (by rd_ov)
+    |>.jumpiNT hd_ji (lt_four_eq_zero_of_ge hsz hsize)⟩
+
+/-- **Selector load.**  `PUSH0; CALLDATALOAD; PUSH1 0xe0; SHR` — load `calldata[0:32]` and shift
+    right by 224, leaving the 4-byte function selector word on top.  The `selectorArm*` lemmas
+    consume the result. -/
+theorem solcSelectorLoad {code : ByteArray} {ee : Message fork} {g : Nat} {s0 : Evm fork Nat}
+    {loadPc : Nat} {mem rdata : ByteArray} {acc : TransactionState} {C0 : Nat}
+    {rest : List U256}
+    (h : RD fork code ee g s0 loadPc rest mem rdata acc C0)
+    (hp0 : opAt fork code loadPc = some (.push 0))
+    (hcdl : opAt fork code (loadPc + 1) = some .calldataload)
+    (hp1 : opAt fork code (loadPc + 1 + 1) = some (.push 1))
+    (ha1 : pushData code (loadPc + 1 + 1) 1 = 224)
+    (hshr : opAt fork code (loadPc + 1 + 1 + 2) = some .shr)
+    (hov : rest.length + 2 ≤ 1024) :
+    ∃ C, RD fork code ee g s0 (loadPc + 1 + 1 + 2 + 1) (solcSelectorWord ee :: rest)
+        mem rdata acc C :=
+  ⟨_, h.push0 hp0 (by rd_ov)
+    |>.calldataload hcdl
+    |>.push1 224 hp1 ha1 (by rd_ov)
+    |>.shr hshr⟩
+
+/-- Legacy solc selector load emitted as `PUSH1 0; CALLDATALOAD; PUSH1 0xe0; SHR`. -/
+theorem solcLegacySelectorLoad {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {loadPc : Nat} {mem rdata : ByteArray} {acc : TransactionState}
+    {C0 : Nat} {rest : List U256}
+    (h : RD fork code ee g s0 loadPc rest mem rdata acc C0)
+    (hp0 : opAt fork code loadPc = some (.push 1)) (ha0 : pushData code loadPc 1 = 0)
+    (hcdl : opAt fork code (loadPc + 2) = some .calldataload)
+    (hp1 : opAt fork code (loadPc + 2 + 1) = some (.push 1))
+    (ha1 : pushData code (loadPc + 2 + 1) 1 = 224)
+    (hshr : opAt fork code (loadPc + 2 + 1 + 2) = some .shr)
+    (hov : rest.length + 2 ≤ 1024) :
+    ∃ C, RD fork code ee g s0 (loadPc + 2 + 1 + 2 + 1) (solcSelectorWord ee :: rest)
+        mem rdata acc C :=
+  ⟨_, h.push1 0 hp0 ha0 (by rd_ov)
+    |>.calldataload hcdl
+    |>.push1 224 hp1 ha1 (by rd_ov)
+    |>.shr hshr⟩
+
+/-- **Standard solc dispatcher prefix.**  From the frame's start, with zero callvalue and enough
+    calldata for selector dispatch, run the free-pointer prologue, non-payable guard, calldata-size
+    guard, and selector load, stopping at the first selector-dispatch pc with the selector word on
+    the stack.
+
+This is the shared front half for both linear `EQ` selector chains and solc's one-level binary
+`GT` split dispatcher. -/
+theorem solcDispatchReachSelector {σ : TransactionState} {A : Substate} {I : Message fork}
+    {g : Nat} {code : ByteArray} {firstPc : Nat}
+    (hcode : I.code = code) (hg : g ≤ I.gas) (hwv : I.value = 0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hprefix : solcDispatchPrefixWellFormed fork code firstPc)
+    (hguardJd : isValidJumpDest (validJumpDestinations code) (solcGuardTgt fork code).toNat
+      = true) :
+    ∃ C, RD fork code I g (startFrame I σ A g) firstPc
+        [solcSelectorWord I] solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨hd0, ha0, hd2, ha2, hd4, hd5, hd6, hd7,
+    hguardPush, hguardW, hguardJumpi, hguardDest, hguardPop,
+    hcdPush4, hcdArg4, hcdSize, hcdLt, hcdPushRevert, hcdW, hcdJumpi,
+    hselPush0, hselLoad, hselPush224, hselArg224, hselShr, hfirst⟩ := hprefix
+  have h0 := solcGuardPrologueRD (state := σ) (substate := A) hcode hg
+    hd0 ha0 hd2 ha2 hd4 hd5 hd6 hd7
+  obtain ⟨_, h1⟩ := solcGuardCallvalueZero h0 hwv hguardW hguardPush rfl hguardJumpi
+    hguardDest hguardPop hguardJd
+  obtain ⟨_, h2⟩ := solcCalldataOk h1 hsz hsize hcdPush4 hcdArg4 hcdSize hcdLt hcdW
+    hcdPushRevert rfl hcdJumpi
+  obtain ⟨C3, h3⟩ := solcSelectorLoad h2 hselPush0 hselLoad hselPush224 hselArg224 hselShr
+    (by rd_ov)
+  exact ⟨C3, hfirst ▸ h3⟩
+
+/-- `solcDispatchReachSelector` for the legacy layout (`PUSH1 0` selector load), with every pc and
+    push given explicitly rather than read from the code. -/
+theorem solcLegacyDispatchReachSelector {σ : TransactionState} {A : Substate} {I : Message fork}
+    {g : Nat} {code : ByteArray} {bodyPc loadPc firstPc : Nat} {guardTgt revertTgt : U256}
+    {guardWidth revertWidth : Fin 33}
+    (hcode : I.code = code) (hg : g ≤ I.gas) (hwv : I.value = 0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hd0 : opAt fork code 0 = some (.push 1)) (ha0 : pushData code 0 1 = 128)
+    (hd2 : opAt fork code 2 = some (.push 1)) (ha2 : pushData code 2 1 = 64)
+    (hd4 : opAt fork code 4 = some .mstore)
+    (hd5 : opAt fork code 5 = some .callvalue)
+    (hd6 : opAt fork code 6 = some (.dup 0))
+    (hd7 : opAt fork code 7 = some .iszero)
+    (hguardW : guardWidth.val ≠ 0)
+    (hguardPush : opAt fork code 8 = some (.push guardWidth))
+    (hguardArg : pushData code 8 guardWidth = guardTgt)
+    (hguardJumpi : opAt fork code (8 + (1 + guardWidth.val)) = some .jumpi)
+    (hguardDest : opAt fork code guardTgt.toNat = some .jumpdest)
+    (hguardPop : opAt fork code (guardTgt.toNat + 1) = some .pop)
+    (hguardJd : isValidJumpDest (validJumpDestinations code) guardTgt.toNat = true)
+    (hbody : guardTgt.toNat + 1 + 1 = bodyPc)
+    (hcdPush4 : opAt fork code bodyPc = some (.push 1)) (hcdArg4 : pushData code bodyPc 1 = 4)
+    (hcdSize : opAt fork code (bodyPc + 2) = some .calldatasize)
+    (hcdLt : opAt fork code (bodyPc + 2 + 1) = some .lt)
+    (hrevertW : revertWidth.val ≠ 0)
+    (hrevertPush : opAt fork code (bodyPc + 2 + 1 + 1) = some (.push revertWidth))
+    (hrevertArg : pushData code (bodyPc + 2 + 1 + 1) revertWidth = revertTgt)
+    (hcdJumpi : opAt fork code (bodyPc + 2 + 1 + 1 + (1 + revertWidth.val)) = some .jumpi)
+    (hload : bodyPc + 2 + 1 + 1 + (1 + revertWidth.val) + 1 = loadPc)
+    (hselPush0 : opAt fork code loadPc = some (.push 1)) (hselArg0 : pushData code loadPc 1 = 0)
+    (hselLoad : opAt fork code (loadPc + 2) = some .calldataload)
+    (hselPush224 : opAt fork code (loadPc + 2 + 1) = some (.push 1))
+    (hselArg224 : pushData code (loadPc + 2 + 1) 1 = 224)
+    (hselShr : opAt fork code (loadPc + 2 + 1 + 2) = some .shr)
+    (hfirst : loadPc + 2 + 1 + 2 + 1 = firstPc) :
+    ∃ C, RD fork code I g (startFrame I σ A g) firstPc
+        [solcSelectorWord I] solcFreePtrMem ByteArray.empty σ C := by
+  have h0 := solcGuardPrologueRD (state := σ) (substate := A) hcode hg
+    hd0 ha0 hd2 ha2 hd4 hd5 hd6 hd7
+  obtain ⟨_, h1⟩ := solcGuardCallvalueZero h0 hwv hguardW hguardPush hguardArg hguardJumpi
+    hguardDest hguardPop hguardJd
+  rw [hbody] at h1
+  obtain ⟨_, h2⟩ := solcCalldataOk h1 hsz hsize hcdPush4 hcdArg4 hcdSize hcdLt hrevertW
+    hrevertPush hrevertArg hcdJumpi
+  rw [hload] at h2
+  obtain ⟨C3, h3⟩ :=
+    solcLegacySelectorLoad h2 hselPush0 hselArg0 hselLoad hselPush224 hselArg224 hselShr
+      (by rd_ov)
+  exact ⟨C3, hfirst ▸ h3⟩
+
+/-- **Standard solc dispatcher reach.**  From the frame's start, with `callvalue = 0`, enough
+    calldata for selector dispatch, and a matching selector arm `i`, run the whole external-entry
+    scaffold: free-pointer prologue, callvalue guard, calldata-size guard, selector load, and
+    `RD.dispatchTo`.
+
+The bytecode-shape facts for the prefix are bundled in `solcDispatchPrefixWellFormed`; the selector
+arms remain the `RD.dispatchTo` interface so single-arm and multi-arm dispatchers share the same
+lemma. -/
+theorem solcDispatchReachBody {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {code : ByteArray} {firstArmPc bodyPC i : Nat}
+    (hcode : I.code = code) (hg : g ≤ I.gas) (hwv : I.value = 0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hprefix : solcDispatchPrefixWellFormed fork code firstArmPc)
+    (hguardJd : isValidJumpDest (validJumpDestinations code) (solcGuardTgt fork code).toNat
+      = true)
+    (hwf : ∀ j, j ≤ i → armWellFormed fork code (nthArmPc fork code firstArmPc j))
+    (heq0 : ∀ j, j < i →
+      equal (armSel fork code (nthArmPc fork code firstArmPc j)) (solcSelectorWord I) = 0)
+    (htake : equal (armSel fork code (nthArmPc fork code firstArmPc i)) (solcSelectorWord I) ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) bodyPC = true)
+    (hbody : (armTgt fork code (nthArmPc fork code firstArmPc i)).toNat = bodyPC) :
+    ∃ C, RD fork code I g (startFrame I σ A g) bodyPC
+        [solcSelectorWord I] solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨_, h3⟩ := solcDispatchReachSelector (σ := σ) (A := A)
+    hcode hg hwv hsz hsize hprefix hguardJd
+  exact RD.dispatchTo bodyPC i h3 hwf heq0 htake (by rw [hbody]; exact hjd) hbody (by rd_ov)
+
+/-! ### One-level binary selector dispatch
+
+For larger contracts, solc may replace the single linear `EQ` chain with one `GT` pivot split whose
+taken and fall-through branches are ordinary linear selector chains.  These two drivers share the
+same prefix as `solcDispatchReachBody`, then perform the pivot split and finish with `RD.dispatchTo`
+inside the selected half.
+-/
+
+/-- Reach a body through the **fall-through/high** half of a one-level binary selector dispatcher.
+    The split pc has shape `DUP1; PUSH4 pivot; GT; PUSHk low; JUMPI`, the pivot `GT` is false, and
+    the high half begins at the split fall-through pc. -/
+theorem solcBinaryDispatchReachHighBody {σ : TransactionState} {A : Substate} {I : Message fork}
+    {g : Nat} {code : ByteArray} {splitPc bodyPC i : Nat}
+    (hcode : I.code = code) (hg : g ≤ I.gas) (hwv : I.value = 0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hprefix : solcDispatchPrefixWellFormed fork code splitPc)
+    (hguardJd : isValidJumpDest (validJumpDestinations code) (solcGuardTgt fork code).toNat
+      = true)
+    (hsplit : selectorSplitWellFormed fork code splitPc)
+    (hpivot : greaterThan (armSel fork code splitPc) (solcSelectorWord I) = 0)
+    (hwf : ∀ j, j ≤ i →
+      armWellFormed fork code (nthArmPc fork code (armNext fork code splitPc) j))
+    (heq0 : ∀ j, j < i →
+      equal (armSel fork code (nthArmPc fork code (armNext fork code splitPc) j))
+        (solcSelectorWord I) = 0)
+    (htake : equal (armSel fork code (nthArmPc fork code (armNext fork code splitPc) i))
+        (solcSelectorWord I) ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) bodyPC = true)
+    (hbody : (armTgt fork code (nthArmPc fork code (armNext fork code splitPc) i)).toNat
+        = bodyPC) :
+    ∃ C, RD fork code I g (startFrame I σ A g) bodyPC
+        [solcSelectorWord I] solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨_, hsplitPc⟩ := solcDispatchReachSelector (σ := σ) (A := A)
+    hcode hg hwv hsz hsize hprefix hguardJd
+  exact RD.dispatchTo bodyPC i (hsplitPc.selectorSplitNotTakenAuto hsplit hpivot (by rd_ov))
+    hwf heq0 htake (by rw [hbody]; exact hjd) hbody (by rd_ov)
+
+/-- Reach a body through the **taken/low** half of a one-level binary selector dispatcher.  The
+    split pc has shape `DUP1; PUSH4 pivot; GT; PUSHk lowJumpdest; JUMPI`; after the taken jump, the
+    driver steps the low-half `JUMPDEST` and then runs the linear `EQ` chain beginning at
+    `armTgt code splitPc + 1`. -/
+theorem solcBinaryDispatchReachLowBody {σ : TransactionState} {A : Substate} {I : Message fork}
+    {g : Nat} {code : ByteArray} {splitPc bodyPC i : Nat}
+    (hcode : I.code = code) (hg : g ≤ I.gas) (hwv : I.value = 0)
+    (hsz : 4 ≤ I.data.size) (hsize : I.data.size < 2 ^ 256)
+    (hprefix : solcDispatchPrefixWellFormed fork code splitPc)
+    (hguardJd : isValidJumpDest (validJumpDestinations code) (solcGuardTgt fork code).toNat
+      = true)
+    (hsplit : selectorSplitWellFormed fork code splitPc)
+    (hpivot : greaterThan (armSel fork code splitPc) (solcSelectorWord I) ≠ 0)
+    (hsplitJd : isValidJumpDest (validJumpDestinations code) (armTgt fork code splitPc).toNat
+      = true)
+    (hlowJumpdest : opAt fork code (armTgt fork code splitPc).toNat = some .jumpdest)
+    (hwf : ∀ j, j ≤ i →
+      armWellFormed fork code (nthArmPc fork code ((armTgt fork code splitPc).toNat + 1) j))
+    (heq0 : ∀ j, j < i →
+      equal (armSel fork code (nthArmPc fork code ((armTgt fork code splitPc).toNat + 1) j))
+        (solcSelectorWord I) = 0)
+    (htake : equal (armSel fork code (nthArmPc fork code ((armTgt fork code splitPc).toNat + 1) i))
+        (solcSelectorWord I) ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) bodyPC = true)
+    (hbody : (armTgt fork code (nthArmPc fork code ((armTgt fork code splitPc).toNat + 1) i)).toNat
+        = bodyPC) :
+    ∃ C, RD fork code I g (startFrame I σ A g) bodyPC
+        [solcSelectorWord I] solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨_, hsplitPc⟩ := solcDispatchReachSelector (σ := σ) (A := A)
+    hcode hg hwv hsz hsize hprefix hguardJd
+  exact RD.dispatchTo bodyPC i
+    ((hsplitPc.selectorSplitTakenAuto hsplit hpivot hsplitJd (by rd_ov)).jumpdest hlowJumpdest)
+    hwf heq0 htake (by rw [hbody]; exact hjd) hbody (by rd_ov)
+
+/-- The word in storage slot `slot` of the executing account, slot-first. -/
+abbrev solcSlotWordAt (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  solcSlotWord σ I slot
+
+/-- The address stored (solc-masked to 160 bits) in storage slot `slot` of the executing account. -/
+abbrev solcAddressSlotWord (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  bitwiseAnd (solcSlotWordAt slot σ I) solcAddrMask
+
 end Reasoning.Reach

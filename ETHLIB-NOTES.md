@@ -294,3 +294,9 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   and `addressValue_masked` were duplicates of `solcSourceWord_canonical`/`solcAddressValue_masked`;
   `codeOwnerWord_clean` is now `solcTargetWord_clean`; `addressValueTransport` is subsumed by
   `toAddressMasked_toU256`.
+- **Solc dispatcher scaffold**: push targets are read with `pushWidthAt fork code pc` (as the
+  selector arms do), so the prefix definitions take `fork`; `solcGuardTgtOp`/`…RevertTgtOp` are
+  gone ("op ≠ PUSH0" is "width ≠ 0"). `solc_dispatch_prefix` decides concrete prefixes only at a
+  concrete fork; the modern prefix (PUSH0 selector load) is unsatisfiable before Shanghai.
+  Open: `hsize : I.data.size < 2^256` stays a hypothesis (EthLib's `Message` does not bound
+  calldata, and CALLDATASIZE wraps); frame-start lemmas need `hg : g ≤ I.gas`. *(to discuss)*
