@@ -198,3 +198,36 @@ forks EquiVM's contracts are compiled for.
   Stele chooses the child's gas through its oracle.
 * A failed child run aborts the caller's run with the same error, which EthLib proves aborting
   (`aborts_of_process_eq_error`), so it lands in `unconstrained`.
+
+### 10.1 The stepper interface: old names → new
+
+Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located by
+`hdec : opAt fork code pc = some op`:
+
+* Arithmetic, comparison, bitwise (`RD.add` … `RD.sar`, `clz`, `addmod`, `mulmod`, `exp`), stack
+  (`pop`, `push`/`pushConst`/`push0`/`push1`–`push32`, `dup`/`dup1`–`dup16`,
+  `swap`/`swap1`–`swap16`), control flow (`jump`, `jumpiT`, `jumpiNT`, `jumpdest`), environment
+  reads (`callvalue` … `msize`, `gas`/`genGas`, `chainid`, `prevrandao`, `number`, `gaslimit`,
+  `basefee`, `blockhash`, `selfbalance`), memory (`genMload`/`mload`/`mloadWord`,
+  `genMstore`/`mstore`/`mstoreWord`, `genMstore8`/`mstore8`, `calldataload`, `keccak256`/
+  `genKeccak256`), copies (`gen`/plain `calldatacopy`, `codecopy`, `returndatacopy`, `mcopy`),
+  logs (`genLog`, `genLog0`–`4`, `log0`–`4`, `log0Static`–`log4Static`), storage (`sload`,
+  `sstore`, `sstoreStatic`, `tload`, `tstore`, `tstoreStatic`), accounts (`balance`,
+  `extcodehash`, `extcodesize`), calls (`callKind`, `call`, `staticcall`, `delegatecall`,
+  `callcode`, `callKindDepthLimit`, `callDepthLimit`), terminals (`genRet`/`ret`, `stop`,
+  `genRev`/`rev`, `invalid`/`invalidHalt`), selector dispatch (`selectorArmTaken[Auto]`,
+  `selectorArmNotTaken[Auto]`, `selectorSplitTaken[Auto]`, `selectorSplitNotTaken[Auto]`,
+  `dispatchTo`), loops (`whileLoopGen`, `whileLoop`, `whileLoopCarry`, `whileLoopCarryExit`,
+  `whileLoopCarryFull`), out of gas (`oog_of_cost_gt`, `chargedOOG`, `returndatacopyOOG`), and
+  Refine (`RDend.xi`, `R*.reEquivElim`, `RDrev.reEquivNoDispatch`, … ).
+* Merged: `*Symbolic` / `*Any` (were aliases fixing the memory/cost witnesses) are the `gen*`
+  forms; `sloadMono` is `sload` (the counter is now always monotone); the `*Push2` / `Width` /
+  `Resolved` selector arms are the width-generic arms with widths read from the code
+  (`armShape`, decidable on literal bytecode).
+* `pc` arithmetic: arms use `armSelPc`, `armCmpPc`, … which are definitionally the pcs the
+  steppers produce, so folds need no normalization.
+* Not rebuilt yet: `callValue*` (calls with value: EthLib's `callStep_value` covers the paid
+  branch only; the out-of-gas, balance-skip and static-with-value outcomes need their own
+  analysis), `execForLoop*` (they mix Stele's `ExecBlock`; they belong with the Stele-block
+  files), `RDretXiResultAccountMap*` / `xiResult` (state shapes of the old `AccountMap`; to be
+  restated over `TransactionState` when their users are ported).
