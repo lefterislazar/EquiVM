@@ -121,6 +121,13 @@ theorem getTransientStorage_of_dropReads {a b : TransactionState} (h : dropReads
     (addr : Address) (k : Bytes32) : a.getTransientStorage addr k = b.getTransientStorage addr k := by
   rw [← getTransientStorage_dropReads a, h, getTransientStorage_dropReads]
 
+theorem getAccount_dropReads (st : TransactionState) (a : Address) :
+    (dropReads st).getAccount a = st.getAccount a := rfl
+
+theorem getAccount_of_dropReads {a b : TransactionState} (h : dropReads a = dropReads b)
+    (addr : Address) : a.getAccount addr = b.getAccount addr := by
+  rw [← getAccount_dropReads a, h, getAccount_dropReads]
+
 /-- The opcode at `pc` of `code`, at `fork`; none past the end of the code. -/
 def opAt (fork : Fork) (code : ByteArray) (pc : Nat) : Option Op :=
   if h : pc < code.size then Op.ofByte fork code[pc] else none
@@ -295,12 +302,12 @@ theorem RD.exists_next {pc' : Nat} {stk' : List U256} {mem' rdata' : ByteArray}
       unconstrained (run fork msg.gas e) ∨
       ∃ e', run fork msg.gas e = run fork msg.gas e' ∧
         Pinned code msg pc' stk' mem' rdata' st' e' ∧ e'.gas ≤ e.gas) :
-    ∃ C', RD fork code msg g e0 pc' stk' mem' rdata' st' C' := by
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 pc' stk' mem' rdata' st' C' := by
   rcases h with hu | ⟨e, hrun, hp, hgas, hC, hg⟩
-  · exact ⟨C, Or.inl hu⟩
+  · exact ⟨C, Nat.le_refl C, Or.inl hu⟩
   rcases hstep e hp hgas (by omega) with hu | ⟨e', hrun', hp', hle⟩
-  · exact ⟨C, Or.inl (by rw [hrun]; exact hu)⟩
-  · exact ⟨g - e'.gas, Or.inr ⟨e', hrun.trans hrun', hp', by omega, by omega, hg⟩⟩
+  · exact ⟨C, Nat.le_refl C, Or.inl (by rw [hrun]; exact hu)⟩
+  · exact ⟨g - e'.gas, by omega, Or.inr ⟨e', hrun.trans hrun', hp', by omega, by omega, hg⟩⟩
 
 /-- A step to the next frame, as a fact about runs. -/
 theorem run_next_of_step {e e' : Evm fork Nat} (hb : e.gas ≤ msg.gas) (hrun : e.running = true)
@@ -548,7 +555,7 @@ theorem RD.pushConst {n : Fin 33} {stk : List U256} (argv : U256)
     (harg : pushData code pc n = argv) (hov : stk.length + 1 ≤ 1024) :
     RD fork code msg g e0 (pc + (1 + n.val)) (argv :: stk) mem rdata st (C + 3) := by
   have := RD.push h hdec hov
-  simp only [hn, if_false, harg] at this
+  simp only [hn, ite_false, harg] at this
   exact this
 
 /-- PUSH0 pushes zero (EIP-3855). -/
@@ -1057,6 +1064,35 @@ theorem RDend.reEquivElim {P : Evm fork Nat → Prop}
   · exact .unconstrained hu
   · exact k r hr hp
 
+/-- `RDend.reEquivElim` at each terminal, for dot notation. -/
+theorem RDret.reEquivElim {o : ByteArray} {st : TransactionState}
+    (h : RDret fork msg (startFrame msg state substate g) st o)
+    (k : ∀ r, EVM.Ξ fork msg state substate g held = .ok r → r.error = none → r.output = o →
+      dropReads r.state = dropReads st →
+      runtimeRefinementFor fork cfg contract msg state substate g held immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h fun r hr ⟨h1, h2, h3⟩ => k r hr h1 h2 h3
+
+theorem RDrev.reEquivElim (h : RDrev fork msg (startFrame msg state substate g))
+    (k : ∀ r, EVM.Ξ fork msg state substate g held = .ok r → r.error = some .revert →
+      runtimeRefinementFor fork cfg contract msg state substate g held immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h k
+
+theorem RDstatic.reEquivElim (h : RDstatic fork msg (startFrame msg state substate g))
+    (k : ∀ r, EVM.Ξ fork msg state substate g held = .ok r →
+      r.error = some .writeInStaticContext →
+      runtimeRefinementFor fork cfg contract msg state substate g held immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h k
+
+theorem RDinvalid.reEquivElim (h : RDinvalid fork msg (startFrame msg state substate g))
+    (k : ∀ r, EVM.Ξ fork msg state substate g held = .ok r →
+      r.error = some (.invalidOpcode 0xFE) →
+      runtimeRefinementFor fork cfg contract msg state substate g held immutables) :
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  RDend.reEquivElim h k
+
 /-- A revert, where Stele finds no entry point. -/
 theorem RDrev.reEquivNoDispatch
     (h : RDrev fork msg (startFrame msg state substate g))
@@ -1365,7 +1401,7 @@ theorem unconstrained_of_step {e : Evm fork Nat} (hb : e.gas ≤ msg.gas) (hrun 
 theorem RD.sload {a : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .sload) (hov : t.length + 1 ≤ 1024) :
-    ∃ C', RD fork code msg g e0 (pc + 1)
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1)
       (st.getStorage msg.currentTarget (U256.toBeBytes a) :: t) mem rdata st C' :=
   RD.exists_next h fun e hp _ hb => by
     have hs := step_of_pinned (run := sloadStep) hp hdec (by instr_table)
@@ -1383,7 +1419,7 @@ theorem RD.sload {a : U256} {t : List U256}
 theorem RD.sstore {a v : U256} {t : List U256}
     (h : RD fork code msg g e0 pc (a :: v :: t) mem rdata st C)
     (hdec : opAt fork code pc = some .sstore) (hstatic : msg.isStatic = false) :
-    ∃ C', RD fork code msg g e0 (pc + 1) t mem rdata
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1) t mem rdata
       (sstoreState st msg.currentTarget (U256.toBeBytes a) v) C' :=
   RD.exists_next h fun e hp _ hb => by
     have hs := step_of_pinned (run := sstoreStep) hp hdec (by instr_table)
@@ -2215,6 +2251,179 @@ theorem RD.log4 {w1 w2 w3 w4 : U256} {a b : U256} {t : List U256}
       (C + (logCost 4 b + growCost mem [(a, b)])) :=
   RD.genLog h hdec rfl hstatic
 
+/-- `INVALID` (`0xFE`): EthLib has no opcode for the byte, so the cursor names the byte. -/
+theorem RD.invalidHalt {stk : List U256} (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hlt : pc < code.size) (hbyte : code[pc] = 0xFE) : RDinvalid fork msg e0 :=
+  RD.invalid h hlt hbyte
+
+/-- LOGn in a static frame: it pays, then halts. -/
+theorem RD.genLogStatic {n : Fin 5} {a b : U256} {words t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: (words ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log n)) (hn : n.val = words.length)
+    (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.fail h (fun e hp => by
+    have hs := step_of_pinned (run := logStep words.length) hp hdec (by rw [← hn]; instr_table)
+    rw [logStep_cons hp.hStack] at hs
+    simp only [hp.hMessage, hstatic] at hs
+    rcases hc : GasMeter.charge e.gas (logCost words.length b +
+        (extendMemory e.memory.size [(a, b)]).cost) with err | gas
+    · rw [hc] at hs
+      simp only [GasMeter.charge] at hc
+      split at hc <;> cases hc
+      right; simpa [bind, Except.bind, Functor.map, Except.map] using hs
+    · rw [hc] at hs
+      left; simpa [bind, Except.bind, Functor.map, Except.map, throw, throwThe,
+        MonadExceptOf.throw] using hs) rfl (fun _ => rfl)
+
+theorem RD.genLog0 {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 0)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 0 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log0Static {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 0)) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.genLogStatic h hdec rfl hstatic
+
+theorem RD.genLog1 {w1 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 1)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 1 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log1Static {w1 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 1)) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.genLogStatic h hdec rfl hstatic
+
+theorem RD.genLog2 {w1 w2 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 2)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 2 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log2Static {w1 w2 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 2)) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.genLogStatic h hdec rfl hstatic
+
+theorem RD.genLog3 {w1 w2 w3 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 3)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 3 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log3Static {w1 w2 w3 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 3)) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.genLogStatic h hdec rfl hstatic
+
+theorem RD.genLog4 {w1 w2 w3 w4 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3, w4] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 4)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 4 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log4Static {w1 w2 w3 w4 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3, w4] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 4)) (hstatic : msg.isStatic = true) :
+    RDstatic fork msg e0 :=
+  RD.genLogStatic h hdec rfl hstatic
+
 end Named
+
+/-! ## Reads of accounts and of block hashes -/
+
+section AccountReads
+
+open Stele (unconstrained)
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+  {pc' : Nat} {stk stk' : List U256} {mem' rdata' : ByteArray} {st' : TransactionState}
+
+/-- A step that charges a price and goes on to a pinned frame, for `RD.exists_next`: the price
+    may depend on parts of the frame the cursor does not pin, such as the accessed addresses. -/
+theorem next_of_charged {e : Evm fork Nat} {cost : Nat} {f : Nat → Evm fork Nat}
+    (hb : e.gas ≤ msg.gas) (hrun : e.running = true)
+    (hs : step fork e = StepResult.next <$> (GasMeter.charge e.gas cost).map f)
+    (hpost : ∀ gas, gas = e.gas - cost →
+      Pinned code msg pc' stk' mem' rdata' st' (f gas) ∧ (f gas).gas = gas) :
+    unconstrained (run fork msg.gas e) ∨
+      ∃ e', run fork msg.gas e = run fork msg.gas e' ∧
+        Pinned code msg pc' stk' mem' rdata' st' e' ∧ e'.gas ≤ e.gas := by
+  by_cases hg : e.gas < cost
+  · simp only [GasMeter.charge, hg, ite_true, Functor.map, Except.map] at hs
+    exact Or.inl (unconstrained_of_step hb hrun (Or.inl ⟨_, hs, Or.inl rfl⟩))
+  · simp only [GasMeter.charge, hg, ite_false, Functor.map, Except.map] at hs
+    obtain ⟨hr, _⟩ := run_next_of_step (msg := msg) hb hrun hs
+    obtain ⟨hp', hgas⟩ := hpost _ rfl
+    exact Or.inr ⟨_, hr, hp', by omega⟩
+
+/-- BALANCE: its price depends on whether the address was accessed, so the counter is
+    existential. -/
+theorem RD.balance {a : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .balance) :
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1)
+      ((st.getAccount (toAddressMasked a)).balance :: t) mem rdata st C' :=
+  RD.exists_next h fun e hp _ hb => by
+    have hs := step_of_pinned (run := balanceStep) hp hdec (by instr_table)
+    rw [balanceStep_cons hp.hStack] at hs
+    obtain ⟨acc, hacc⟩ := accessAddress_snd
+      { e with stack := ⟨t, by have := e.stack.property; rw [hp.hStack] at this; simp at this; omega⟩ }
+      (toAddressMasked a)
+    simp only [hacc] at hs
+    refine next_of_charged hb hp.hRunning hs fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage,
+      by simp [hp.hPc], by simp [getAccount_of_dropReads hp.hState], hp.hMemory, hp.hReturnData,
+      by simp [hp.hState], hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩
+
+theorem RD.extcodehash {a : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .extcodehash) (hfork : .constantinople ≤ fork) :
+    ∃ C', C ≤ C' ∧ RD fork code msg g e0 (pc + 1)
+      (codeHashWord (st.getAccount (toAddressMasked a)) :: t) mem rdata st C' :=
+  RD.exists_next h fun e hp _ hb => by
+    have hs := step_of_pinned (run := extcodehashStep) hp hdec
+      (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+        environmentStep, accountStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse])
+    rw [extcodehashStep_cons hp.hStack] at hs
+    obtain ⟨acc, hacc⟩ := accessAddress_snd
+      { e with stack := ⟨t, by have := e.stack.property; rw [hp.hStack] at this; simp at this; omega⟩ }
+      (toAddressMasked a)
+    simp only [hacc] at hs
+    refine next_of_charged hb hp.hRunning hs fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage,
+      by simp [hp.hPc], by simp [getAccount_of_dropReads hp.hState], hp.hMemory, hp.hReturnData,
+      by simp [hp.hState], hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩
+
+theorem RD.selfbalance (hfork : .istanbul ≤ fork)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .selfbalance) (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) ((st.getAccount msg.currentTarget).balance :: stk) mem rdata
+      st (C + 5) :=
+  RD.charged h hdec
+    (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+      environmentStep, accountStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse]; rfl)
+    fun e hp _ => by
+      refine ⟨_, readFrame_of_length_lt (by
+        simp only [recordAccountRead]; exact room_of hp.hStack hov), fun gas _ =>
+        ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [recordAccountRead, hp.hPc], ?_, hp.hMemory,
+          hp.hReturnData, by simp [recordAccountRead, hp.hState], hp.hRunning, hp.hError,
+          hp.hOutput⟩, rfl⟩⟩
+      simp only [recordAccountRead, hp.hStack, hp.hMessage]
+      rw [getAccount_of_dropReads (b := st) (by simp [hp.hState])]
+
+end AccountReads
 
 end Reasoning.Reach
