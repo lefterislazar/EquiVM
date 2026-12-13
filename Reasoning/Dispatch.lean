@@ -1,8 +1,5 @@
 import Stele.Refine
 import Reasoning.Reach
-import Reasoning.Storage
-
-variable {fork : Ethereum.Fork}
 
 /-!
 # Dispatch — generic Stele `dispatchMsg` facts
@@ -19,11 +16,20 @@ returns the first whose selector matches the calldata prefix.  Everything here i
   coupling, e.g. `RDrev.reEquivNonPayable` for the whole `callvalue ≠ 0` branch.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+open Stele ABI EthLib.Base EthLib.Execution.Evm
+open EthLib.Cryptography.Hash.Exports (keccak256)
 
 namespace Reasoning.Theory
 
 variable {contract : ContractDecl} {transition : TransitionDecl} {selBytes : ByteArray}
+
+/-- `ByteArray` `==` reflects equality of sizes. -/
+theorem byteArray_size_eq_of_beq {a b : ByteArray} (h : (a == b) = true) : a.size = b.size := by
+  rw [eq_of_beq h]
+
+/-- `ByteArray` `==` reflects equality. -/
+theorem byteArray_eq_of_beq {a b : ByteArray} (h : (a == b) = true) : a = b :=
+  eq_of_beq h
 
 /-! ## Generic multi-selector dispatch
 
@@ -36,7 +42,7 @@ instances. -/
 
 /-- The 4-byte function selector of a transition, `keccak(signature)[0:4]`. -/
 def selectorOf (t : TransitionDecl) : ByteArray :=
-  (Ethereum.KEC (String.toByteArray (transitionSigStr t))).extract 0 4
+  (keccak256 (String.toByteArray (transitionSigStr t))).extract 0 4
 
 /-- Pure list form of `dispatchMsg`: the first transition whose selector matches `cd`'s 4-byte
     prefix, scanning in order. -/
@@ -60,7 +66,7 @@ theorem selectorDispatchMsg_eq_dispatchList (contract : ContractDecl) (cd : Byte
   | cons t ts ih =>
     simp only [List.map_cons, List.find?_cons, Prod.map, id_eq, Function.comp_apply]
     rw [dispatchList_cons, selectorOf]
-    by_cases hb : ((Ethereum.KEC (String.toByteArray (transitionSigStr t))).extract 0 4
+    by_cases hb : ((keccak256 (String.toByteArray (transitionSigStr t))).extract 0 4
         == cd.extract 0 4) = true
     · rw [if_pos hb]; simp only [hb]
     · rw [if_neg hb]; simp only [Bool.not_eq_true] at hb; simp only [hb]; exact ih
@@ -85,8 +91,7 @@ theorem dispatchList_none_short (ts : List TransitionDecl)
   | cons t ts ih =>
     rw [dispatchList_cons]
     have hfalse : (selectorOf t == cd.extract 0 4) = false := by
-      by_contra hc
-      rw [Bool.not_eq_false] at hc
+      apply Bool.eq_false_iff.mpr; intro hc
       have heq := byteArray_size_eq_of_beq hc
       rw [ByteArray.size_extract, hsz t (by simp)] at heq
       omega
@@ -95,9 +100,9 @@ theorem dispatchList_none_short (ts : List TransitionDecl)
 
 /-- A successful equality check against a 4-byte selector prefix implies calldata has at least
     four bytes. -/
-theorem calldata_size_ge_of_selIs (I : ExecutionEnv) (sel : ByteArray) (hselSize : sel.size = 4)
-    (hsel : (sel == I.calldata.extract 0 4) = true) :
-    4 ≤ I.calldata.size := by
+theorem calldata_size_ge_of_selIs (data : ByteArray) (sel : ByteArray) (hselSize : sel.size = 4)
+    (hsel : (sel == data.extract 0 4) = true) :
+    4 ≤ data.size := by
   have hs := byteArray_size_eq_of_beq hsel
   rw [hselSize, ByteArray.size_extract] at hs
   omega
@@ -176,7 +181,7 @@ theorem dispatchMsg_eq_some_of_split {contract : ContractDecl} {pre post : List 
 theorem dispatch_eq
     (hfallback : contract.fallback = none := by rfl)
     (htr : contract.transitions = [transition])
-    (hsel : (Ethereum.KEC (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
+    (hsel : (keccak256 (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
     (cd : ByteArray)
     (hreceive : contract.receive = none := by rfl) :
     dispatchMsg contract cd = if (selBytes == cd.extract 0 4) then some transition else none := by
@@ -190,7 +195,7 @@ theorem dispatch_unique
     {cd : ByteArray} {t : TransitionDecl} (h : dispatchMsg contract cd = some t)
     (hreceive : contract.receive = none := by rfl) :
     t = transition := by
-  have hsel := selectorDispatchMsg_eq_some_of_dispatchMsg_eq_some hreceive hfallback h
+  have hsel := Reasoning.Reach.selectorDispatchMsg_eq_some_of_dispatchMsg_eq_some hreceive hfallback h
   rw [selectorDispatchMsg_eq_dispatchList contract cd, htr, dispatchList_cons, dispatchList_nil]
     at hsel
   by_cases hb : (selectorOf transition == cd.extract 0 4) = true
@@ -204,14 +209,13 @@ theorem dispatch_unique
 theorem dispatch_none_short
     (hfallback : contract.fallback = none := by rfl)
     (htr : contract.transitions = [transition])
-    (hsel : (Ethereum.KEC (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
+    (hsel : (keccak256 (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
     (hsize : selBytes.size = 4) {cd : ByteArray} (h : cd.size < 4)
     (hreceive : contract.receive = none := by rfl) :
     dispatchMsg contract cd = none := by
   rw [dispatch_eq hfallback htr hsel _ hreceive]
   have hfalse : (selBytes == cd.extract 0 4) = false := by
-    by_contra hc
-    rw [Bool.not_eq_false] at hc
+    apply Bool.eq_false_iff.mpr; intro hc
     have hsz := byteArray_size_eq_of_beq hc
     rw [ByteArray.size_extract] at hsz
     simp only [hsize] at hsz
@@ -222,7 +226,7 @@ theorem dispatch_none_short
 theorem dispatch_none_nomatch
     (hfallback : contract.fallback = none := by rfl)
     (htr : contract.transitions = [transition])
-    (hsel : (Ethereum.KEC (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
+    (hsel : (keccak256 (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
     {cd : ByteArray} (h : (selBytes == cd.extract 0 4) = false)
     (hreceive : contract.receive = none := by rfl) :
     dispatchMsg contract cd = none := by
@@ -249,7 +253,7 @@ structure SingleSelectorDispatch (contract : ContractDecl) (transition : Transit
 theorem singleSelectorDispatch
     (hfallback : contract.fallback = none := by rfl)
     (htr : contract.transitions = [transition])
-    (hsel : (Ethereum.KEC (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
+    (hsel : (keccak256 (String.toByteArray (Stele.transitionSigStr transition))).extract 0 4 = selBytes)
     (hsize : selBytes.size = 4)
     (hreceive : contract.receive = none := by rfl) :
     SingleSelectorDispatch contract transition selBytes where
@@ -260,7 +264,7 @@ theorem singleSelectorDispatch
 /-- The EVM return bytes `o` couple to the Stele return value `rv` whenever `o` is `rv`'s ABI
     encoding (the `returned` case of `returnEquiv`). -/
 theorem returnEquiv_of_encode {abit : ABIType} {rv : Value} {o : ByteArray}
-    (h : encodeReturnValue? abit rv = some o) :
+    (h : encodeReturnValues? [abit] [rv] = some o) :
     returnEquiv o (some [rv]) [abit] :=
   returnEquiv.returned rfl h
 
@@ -268,165 +272,89 @@ end Reasoning.Theory
 
 namespace Reasoning.Reach
 
-/-- **The whole `callvalue ≠ 0` Stele coupling**, generic over a single-transition contract.  Given the
-    non-payable guard's revert (`h : RDrev …`) and the contract body's revert under non-zero call
-    value (`hbody`), produce the `runtimeRefinementFor` case: the OOG alternative folds via
-    `reEquivElim`, and the Stele execution produces `.noMatch`, `.decodingFailed`, or `.reverted`.
-    Each example's `callvalue ≠ 0` branch is a single call to this. -/
-theorem RDrev.reEquivNonPayable {cfg : Config} {contract : ContractDecl} {transition : TransitionDecl}
-    {immutables : Store}
-    {σ σ₀ A I} {g : Sat256} {code : ByteArray}
-    (hcode : I.code = code)
+open Reasoning.Theory
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork} {cfg : Config} {contract : ContractDecl} {immutables : Store}
+  {msg : Message fork} {state : TransactionState} {substate : Substate} {g : Nat}
+  {held : GasMeter.gasHeld g ≤ msg.gas}
+
+/-- **A single-transition contract that reverts on this message**, generic: given the bytecode's
+    revert (`h`) and the body's revert under the same message (`hbody`, for every decoded argument
+    list), the run refines the spec whether Stele finds no entry point, fails to decode the
+    calldata, or runs the body.  Each example's `callvalue ≠ 0` branch is one call to this. -/
+theorem RDrev.reEquivNonPayable {transition : TransitionDecl}
     (hfallback : contract.fallback = none := by rfl)
     (htr : contract.transitions = [transition])
-    (h : RDrev fork code g (initState σ σ₀ g A I))
-    (hbody : ∀ callargs, ExecTransitionBody fork cfg contract
-              (initState σ σ₀ g A I)
+    (h : RDrev fork msg (startFrame msg state substate g))
+    (hbody : ∀ callargs, ExecTransitionBody fork cfg contract (startFrame msg state substate g)
               callargs transition.body .reverted immutables)
     (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀
-      g.toUInt256 A I immutables :=
-  h.reEquivElim hcode fun _ _ hrev => by
-    by_cases hdisp : dispatchMsg contract I.calldata = none
-    · exact reEquiv_noDispatch hdisp hrev
-    · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
-      cases Reasoning.Theory.dispatch_unique hfallback htr ht hreceive
-      by_cases hdec : cfg.externalABI.decodeCalldata? (transition.params.map Param.name)
-          (transitionSignature transition).paramTypes I.calldata = none
-      · exact reEquiv_decodingFailed ht hdec hrev hfallback hreceive
-      · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
-        exact reEquiv_execution ht hca (hbody callargs) (by rw [hrev]; exact .revert rfl rfl)
-          hfallback hreceive
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables := by
+  by_cases hdisp : dispatchMsg contract msg.data = none
+  · exact h.reEquivNoDispatch hdisp
+  · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
+    cases dispatch_unique hfallback htr ht hreceive
+    by_cases hdec : cfg.externalABI.decodeCalldata? (transition.params.map Param.name)
+        (transitionSignature transition).paramTypes msg.data = none
+    · exact h.reEquivDecodingFailed ht hdec hfallback hreceive
+    · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
+      exact h.reEquivExecutionRevert ht hca (hbody callargs) hfallback hreceive
 
-/-- Successful execution with a possibly changed account map. The EVM result map and the Stele
-    post-state map must be equal as extensional `ExtTreeMap`s. -/
-theorem RDret.reEquivExecutionGen {cfg : Config} {contract : ContractDecl}
-    {immutables : Store}
-    {t : TransitionDecl}
-    {σ σ₀ A I} {g : Sat256}
-    {code o : ByteArray} {callargs cs retVal}
-    {acc : AccountMap} {evm'' : EVM.State}
-    (hcode : I.code = code)
-    (h : RDret fork code g (initState σ σ₀ g A I) acc o)
-    (hd : dispatchMsg contract I.calldata = some t)
+/-- Successful execution: the run returns `o` leaving `acc` (up to reads), the dispatched Stele body
+    returns `retVal` in a state equivalent to `acc`, and `o` encodes `retVal`. -/
+theorem RDret.reEquivExecutionGen {t : TransitionDecl} {o : ByteArray} {callargs}
+    {cs : Frame} {retVal : Option (List Value)} {acc : TransactionState} {final : Evm fork Nat}
+    (h : RDret fork msg (startFrame msg state substate g) acc o)
+    (hd : dispatchMsg contract msg.data = some t)
     (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
-              (transitionSignature t).paramTypes I.calldata = some callargs)
-    (hbody : ExecTransitionBody fork cfg contract
-              (initState σ σ₀ g A I) callargs t.body
-              (.returned cs evm'' retVal) immutables)
-    (hAccounts : acc = evm''.accountMap)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs t.body
+              (.returned cs final retVal) immutables)
+    (hstate : EVM.StateEquiv acc final.state)
     (henc : returnEquiv o retVal t.returnType)
     (hfallback : contract.fallback = none := by rfl)
     (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀
-      g.toUInt256 A I immutables := by
-  rcases h with hoog | ⟨s, hX, hsacc⟩
-  · exact reEquiv_outOfGas (Xi_error_of_X (g := g.toUInt256) (by
-      rw [← hcode] at hoog
-      simpa [initState, Sat256.ofUInt256, Sat256.toUInt256] using hoog))
-  · have hxi := Xi_success_of_X (g := g.toUInt256) (by
-      rw [← hcode] at hX
-      simpa [initState, Sat256.ofUInt256, Sat256.toUInt256] using hX)
-    have hbody' :
-        ExecTransitionBody fork cfg contract
-          (initState σ σ₀ (Sat256.ofUInt256 g.toUInt256) A I)
-          callargs t.body (.returned cs evm'' retVal) immutables := by
-      simpa [initState, Sat256.ofUInt256, Sat256.toUInt256] using hbody
-    refine reEquiv_execution hd hdec hbody' ?_ hfallback hreceive
-    rw [hxi]
-    have haccounts : s.accountMap = evm''.accountMap := by
-      rw [hsacc]
-      exact hAccounts
-    exact execResultsEquiv.success rfl rfl haccounts (.abi henc)
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  h.reEquivElim fun _ hr herr hout hst =>
+    reEquiv_execution hd hdec hbody
+      (.success hr herr rfl ((stateEquiv_of_dropReads hst).trans hstate)
+        (.abi (by rw [hout]; exact henc)))
+      hfallback hreceive
 
-/-- `RDret ⇒ execution` (success): the run returns bytes `o`, the dispatched Stele body returns
-    `retVal` leaving the EVM state at `initState`, and `henc` relates `o` to that return value.
-    The non-mutating special case of `RDret.reEquivExecutionGen` (`evm'' = initState …`). -/
-theorem RDret.reEquivExecution {cfg : Config} {contract : ContractDecl} {t : TransitionDecl}
-    {immutables : Store}
-    {σ σ₀ A I} {g : Sat256}
-    {code o : ByteArray} {callargs cs retVal}
-    (hcode : I.code = code)
-    (h : RDret fork code g (initState σ σ₀ g A I) σ o)
-    (hd : dispatchMsg contract I.calldata = some t)
+/-- `RDret ⇒ execution` (success), non-mutating: the run returns `o` leaving the state as it
+    found it, and the dispatched Stele body returns `retVal` from the starting frame. -/
+theorem RDret.reEquivExecution {t : TransitionDecl} {o : ByteArray} {callargs}
+    {cs : Frame} {retVal : Option (List Value)}
+    (h : RDret fork msg (startFrame msg state substate g) state o)
+    (hd : dispatchMsg contract msg.data = some t)
     (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
-              (transitionSignature t).paramTypes I.calldata = some callargs)
-    (hbody : ExecTransitionBody fork cfg contract
-              (initState σ σ₀ g A I) callargs t.body
-              (.returned cs (initState σ σ₀ g A I) retVal) immutables)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs t.body
+              (.returned cs (startFrame msg state substate g) retVal) immutables)
     (henc : returnEquiv o retVal t.returnType)
     (hfallback : contract.fallback = none := by rfl)
     (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀
-      g.toUInt256 A I immutables :=
-  h.reEquivExecutionGen hcode hd hdec hbody
-    (by simp [initState]) henc hfallback hreceive
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables :=
+  h.reEquivExecutionGen hd hdec hbody (EVM.StateEquiv.refl _) henc hfallback hreceive
 
 /-- `RDret ⇒ execution` (success), **return-value transport form**: the Stele body returns
-    `rvStele`, while the EVM output `o` is related to `rvEvm` by `henc`. The caller supplies
-    `hval : rvStele = rvEvm`, so the body can be passed with its natural return expression
-    without restating it using `rvEvm`. -/
-theorem RDret.reEquivExecutionTransport {cfg : Config} {contract : ContractDecl} {t : TransitionDecl}
-    {immutables : Store}
-    {σ σ₀ A I} {g : Sat256}
-    {code o : ByteArray} {callargs cs rvStele rvEvm}
-    (hcode : I.code = code)
-    (h : RDret fork code g (initState σ σ₀ g A I) σ o)
-    (hd : dispatchMsg contract I.calldata = some t)
+    `rvStele`, while the EVM output `o` is related to `rvEvm` by `henc`, and `hval` identifies
+    them. -/
+theorem RDret.reEquivExecutionTransport {t : TransitionDecl} {o : ByteArray} {callargs}
+    {cs : Frame} {rvStele rvEvm : Option (List Value)}
+    (h : RDret fork msg (startFrame msg state substate g) state o)
+    (hd : dispatchMsg contract msg.data = some t)
     (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
-              (transitionSignature t).paramTypes I.calldata = some callargs)
-    (hbody : ExecTransitionBody fork cfg contract
-              (initState σ σ₀ g A I) callargs t.body
-              (.returned cs (initState σ σ₀ g A I) rvStele) immutables)
+              (transitionSignature t).paramTypes msg.data = some callargs)
+    (hbody : ExecTransitionBody fork cfg contract (startFrame msg state substate g) callargs t.body
+              (.returned cs (startFrame msg state substate g) rvStele) immutables)
     (hval : rvStele = rvEvm)
     (henc : returnEquiv o rvEvm t.returnType)
     (hfallback : contract.fallback = none := by rfl)
     (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀
-      g.toUInt256 A I immutables := by
+    runtimeRefinementFor fork cfg contract msg state substate g held immutables := by
   subst rvEvm
-  exact h.reEquivExecution hcode hd hdec hbody henc hfallback hreceive
-
-/-- `RDrev ⇒ execution` (revert): the run reverts and the dispatched Stele body reverts too. -/
-theorem RDrev.reEquivExecutionRevert {cfg : Config} {contract : ContractDecl} {t : TransitionDecl}
-    {immutables : Store}
-    {σ σ₀ A I} {g : Sat256} {code : ByteArray}
-    {callargs}
-    (hcode : I.code = code)
-    (h : RDrev fork code g (initState σ σ₀ g A I))
-    (hd : dispatchMsg contract I.calldata = some t)
-    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
-              (transitionSignature t).paramTypes I.calldata = some callargs)
-    (hbody : ExecTransitionBody fork cfg contract
-              (initState σ σ₀ g A I) callargs t.body .reverted immutables)
-    (hfallback : contract.fallback = none := by rfl)
-    (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀
-      g.toUInt256 A I immutables :=
-  h.reEquivElim hcode fun _ _ hrev => by
-    refine reEquiv_execution hd hdec hbody ?_ hfallback hreceive
-    rw [hrev]; exact execResultsEquiv.revert rfl rfl
-
-theorem RDinvalid.reEquivExecutionInvalid {immutables : Store} {cfg : Config} {contract : ContractDecl}
-    {t : TransitionDecl} {σ σ₀ A I} {g : UInt256}
-    {code : ByteArray} {callargs}
-    (hcode : I.code = code)
-    (h : RDinvalid fork code (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I))
-    (hd : dispatchMsg contract I.calldata = some t)
-    (hdec : cfg.externalABI.decodeCalldata? (t.params.map Param.name)
-      (transitionSignature t).paramTypes I.calldata = some callargs)
-    (hbody : ExecTransitionBody fork cfg contract
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) callargs t.body .reverted immutables)
-    (hfallback : contract.fallback = none := by rfl)
-    (hreceive : contract.receive = none := by rfl) :
-    runtimeRefinementFor fork cfg contract σ σ₀ g A I immutables := by
-  rcases h with hoog | hinvalid
-  · exact reEquiv_outOfGas (Xi_error_of_X (g := g) (by rwa [← hcode] at hoog))
-  · refine reEquiv_execution hd hdec hbody ?_ hfallback hreceive
-    have hXi : Ξ fork σ σ₀ g A I = .error .InvalidInstruction :=
-      Xi_error_of_X (g := g) (by rwa [← hcode] at hinvalid)
-    rw [hXi]
-    exact execResultsEquiv.invalidHalt rfl rfl
+  exact h.reEquivExecution hd hdec hbody henc hfallback hreceive
 
 end Reasoning.Reach

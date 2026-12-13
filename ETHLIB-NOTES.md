@@ -313,3 +313,9 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   `holds_copy`, `copy_eq_writeWord`. CODECOPY lemmas need `mem.size % 32 = 0`; the
   `writeCascade` bridges take U256 offsets (`BitVec.ofNat`) and `layout.size < 2^256`.
   `wordsOf` reads the scalar with `loadWord … 0 32` (was `uInt256OfByteArray`).
+- **Dispatch**: the Stele-side dispatch lemmas are unchanged except for `keccak256` and
+  `calldata_size_ge_of_selIs data …` (takes the calldata, was the env). The Reach wrappers state
+  over `startFrame msg state substate g`; `RDret.reEquivExecutionGen` asks for
+  `EVM.StateEquiv acc final.state` (was equal account maps). `RDrev.reEquivExecutionRevert` and
+  `RDinvalid.reEquivExecutionInvalid` (now `RDinvalid.reEquivInvalidHalt`) live in Reach.
+  `byteArray_size_eq_of_beq`/`byteArray_eq_of_beq` moved here from the unported `Stepping`.
