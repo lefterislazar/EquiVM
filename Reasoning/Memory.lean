@@ -363,4 +363,13 @@ theorem RD.keccakHolds {a b v : U256} {bytes : ByteArray} {t : List U256}
   rw [grow_of_le hle, growCost_of_le hle, ← hsize, hb.2, hv] at this
   simpa using this
 
+/-- RETURN of a range that memory holds: the output is those bytes. -/
+theorem RD.retHolds {off len : U256} {o : ByteArray} {t : List U256}
+    (h : RD fork code msg g e0 pc (off :: len :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .return) (ho : Holds mem off.toNat o)
+    (hsize : o.size = len.toNat) :
+    RDret fork msg e0 st o := by
+  have hle : off.toNat + len.toNat ≤ mem.size := by have := ho.1; omega
+  exact RD.ret o h hdec (by rw [grow_of_le hle, ← hsize, ho.2])
+
 end Reasoning.Reach
