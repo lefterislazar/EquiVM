@@ -279,3 +279,10 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   whatever the MLOADs read, so `hmem`/`hread64`/`hword` (and `word`) are gone from it and its
   callers. The raw message word is pushed by `PUSHn`, stated with `n : Fin 33`, `n.val ≠ 0` (was
   `op : Operation.POp`, `width`).
+- **Solc legacy calls**: `RD.solcStaticcall`/`solcStaticcallDepthLimit` dropped (they re-derived
+  the CALL step the `RD.staticcall`/`RD.callKindDepthLimit` steppers now give). The EXTCODESIZE
+  guards take the callee code `c` (`σ.getCode … = .ok c`) and `BitVec.ofNat 256 c.size ≠ 0`
+  in place of the old `extCodeSizeWord`.
+- **Inlined address decoder**: the 19 per-pc `solcInlinedDecodeAddrPcN` defs became one
+  `solcInlinedDecodeAddrHeadWf` with literal offsets; the jump target is `pc + 22`, needing
+  `pc + 22 < 2^256` to identify the pushed word with the Nat pc.

@@ -824,6 +824,9 @@ theorem solcAddrMask_toNat : solcAddrMask.toNat = 2 ^ 160 - 1 := by decide
 /-- `PUSH1 1; PUSH1 160; SHL; SUB` builds the mask. -/
 @[simp] theorem solcAddrMask_build : bitwiseShl 160#256 1#256 - 1#256 = solcAddrMask := by decide
 
+@[simp] theorem solcAddrMask_build' : bitwiseShl (160 : U256) (1 : U256) - (1 : U256) = solcAddrMask := by
+  decide
+
 /-- The word `CALLER` pushes. -/
 abbrev solcSourceWord (msg : Message fork) : U256 := msg.caller.toU256
 
@@ -4385,6 +4388,282 @@ theorem RD.solcUint256ReturnWordDecodeShortReverts {code : ByteArray} {ee : Mess
   exact RD.solcPush1Dup1Revert0
     (rd |>.iszero hIszero |>.push2 okPc hPushOk hPushOka (by rd_ov) |>.jumpiNT hJumpi (by decide))
     hPush0 hPush0a hDupZero hRevert (by rd_ov)
+
+
+/-! ## Legacy solc high-level-call combinators
+
+`STATICCALL`/`CALL` themselves are the `RD.staticcall`/`RD.call` steppers (and
+`RD.callKindDepthLimit` past the depth limit); what solc wraps around them is below. -/
+
+/-- Generic solc high-level-call `EXTCODESIZE` guard for a target with code: falls through to the
+    jump destination with the target address left on the stack. -/
+theorem RD.solcExtcodesizeGuardOk {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {okPc : U256} {mem rdata : ByteArray} {σ : TransactionState}
+    {C : Nat} {target : U256} {R : List U256} {c : ByteArray}
+    (h : RD fork code ee g s0 pc (target :: target :: R) mem rdata σ C)
+    (hcode : σ.getCode (σ.getAccount (toAddressMasked target)).codeHash = .ok c)
+    (hcodeSize : BitVec.ofNat 256 c.size ≠ 0)
+    (hExt : opAt fork code pc = some .extcodesize)
+    (hIszero0 : opAt fork code (pc + 1) = some .iszero)
+    (hDup1 : opAt fork code (pc + 1 + 1) = some (.dup 0))
+    (hIszero1 : opAt fork code (pc + 1 + 1 + 1) = some .iszero)
+    (hPush : opAt fork code (pc + 1 + 1 + 1 + 1) = some (.push 2))
+    (hPusha : pushData code (pc + 1 + 1 + 1 + 1) 2 = okPc)
+    (hJumpi : opAt fork code ((pc + 1 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hjd : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hJumpdest : opAt fork code okPc.toNat = some .jumpdest)
+    (hPop : opAt fork code (okPc.toNat + 1) = some .pop)
+    (hov : R.length + 4 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (okPc.toNat + 1 + 1) (target :: R) mem rdata σ C' := by
+  obtain ⟨_, _, rdExt⟩ := RD.extcodesize h hExt hcode
+  have hcond : isZero (isZero (BitVec.ofNat 256 c.size)) ≠ 0 := by
+    rw [isZero_eq_zero_of_ne hcodeSize]; decide
+  exact ⟨_, rdExt
+      |>.iszero hIszero0
+      |>.dup1 hDup1 (by rd_ov)
+      |>.iszero hIszero1
+      |>.push2 okPc hPush hPusha (by rd_ov)
+      |>.jumpiT hJumpi hcond hjd
+      |>.jumpdest hJumpdest
+      |>.pop hPop⟩
+
+/-- `solcExtcodesizeGuardOk` followed by `GAS`, stopping at the call opcode. -/
+theorem RD.solcExtcodesizeGuardOkGas {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {okPc : U256} {mem rdata : ByteArray} {σ : TransactionState}
+    {C : Nat} {target : U256} {R : List U256} {c : ByteArray}
+    (h : RD fork code ee g s0 pc (target :: target :: R) mem rdata σ C)
+    (hcode : σ.getCode (σ.getAccount (toAddressMasked target)).codeHash = .ok c)
+    (hcodeSize : BitVec.ofNat 256 c.size ≠ 0)
+    (hExt : opAt fork code pc = some .extcodesize)
+    (hIszero0 : opAt fork code (pc + 1) = some .iszero)
+    (hDup1 : opAt fork code (pc + 1 + 1) = some (.dup 0))
+    (hIszero1 : opAt fork code (pc + 1 + 1 + 1) = some .iszero)
+    (hPush : opAt fork code (pc + 1 + 1 + 1 + 1) = some (.push 2))
+    (hPusha : pushData code (pc + 1 + 1 + 1 + 1) 2 = okPc)
+    (hJumpi : opAt fork code ((pc + 1 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hjd : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hJumpdest : opAt fork code okPc.toNat = some .jumpdest)
+    (hPop : opAt fork code (okPc.toNat + 1) = some .pop)
+    (hGas : opAt fork code (okPc.toNat + 1 + 1) = some .gas)
+    (hov : R.length + 4 ≤ 1024) :
+    ∃ gasWord C', RD fork code ee g s0 (okPc.toNat + 1 + 1 + 1)
+      (gasWord :: target :: R) mem rdata σ C' := by
+  obtain ⟨_, rdReady⟩ := RD.solcExtcodesizeGuardOk h hcode hcodeSize hExt hIszero0 hDup1
+    hIszero1 hPush hPusha hJumpi hjd hJumpdest hPop hov
+  exact ⟨_, _, rdReady.gas hGas (by rd_ov)⟩
+
+/-- The `EXTCODESIZE` guard for a target without code: `revert(0, 0)`. -/
+theorem RD.solcExtcodesizeGuardMissing {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {okPc : U256} {mem rdata : ByteArray} {σ : TransactionState}
+    {C : Nat} {target : U256} {R : List U256} {c : ByteArray}
+    (h : RD fork code ee g s0 pc (target :: target :: R) mem rdata σ C)
+    (hcode : σ.getCode (σ.getAccount (toAddressMasked target)).codeHash = .ok c)
+    (hcodeSize : BitVec.ofNat 256 c.size = 0)
+    (hExt : opAt fork code pc = some .extcodesize)
+    (hIszero0 : opAt fork code (pc + 1) = some .iszero)
+    (hDup1 : opAt fork code (pc + 1 + 1) = some (.dup 0))
+    (hIszero1 : opAt fork code (pc + 1 + 1 + 1) = some .iszero)
+    (hPush : opAt fork code (pc + 1 + 1 + 1 + 1) = some (.push 2))
+    (hPusha : pushData code (pc + 1 + 1 + 1 + 1) 2 = okPc)
+    (hJumpi : opAt fork code ((pc + 1 + 1 + 1 + 1) + 3) = some .jumpi)
+    (hPush0 : opAt fork code (((pc + 1 + 1 + 1 + 1) + 3) + 1) = some (.push 1))
+    (hPush0a : pushData code (((pc + 1 + 1 + 1 + 1) + 3) + 1) 1 = 0)
+    (hDupZero : opAt fork code ((((pc + 1 + 1 + 1 + 1) + 3) + 1) + 2) = some (.dup 0))
+    (hRevert : opAt fork code (((((pc + 1 + 1 + 1 + 1) + 3) + 1) + 2) + 1) = some .revert)
+    (hov : R.length + 4 ≤ 1024) :
+    RDrev fork ee s0 := by
+  obtain ⟨_, _, rdExt⟩ := RD.extcodesize h hExt hcode
+  rw [hcodeSize] at rdExt
+  exact RD.solcPush1Dup1Revert0
+    (rdExt
+      |>.iszero hIszero0
+      |>.dup1 hDup1 (by rd_ov)
+      |>.iszero hIszero1
+      |>.push2 okPc hPush hPusha (by rd_ov)
+      |>.jumpiNT hJumpi (by decide))
+    hPush0 hPush0a hDupZero hRevert (by rd_ov)
+
+/-- Generic solc high-level-call success guard for a nonzero CALL-like status word. -/
+theorem RD.solcCallSuccessGuardOk {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {okPc : U256} {mem rdata : ByteArray}
+    {acc : TransactionState} {C : Nat} {status : U256} {R : List U256}
+    (h : RD fork code ee g s0 pc (status :: R) mem rdata acc C)
+    (hstatus : status ≠ 0)
+    (hIszero0 : opAt fork code pc = some .iszero)
+    (hDup1 : opAt fork code (pc + 1) = some (.dup 0))
+    (hIszero1 : opAt fork code (pc + 1 + 1) = some .iszero)
+    (hPush : opAt fork code (pc + 1 + 1 + 1) = some (.push 2))
+    (hPusha : pushData code (pc + 1 + 1 + 1) 2 = okPc)
+    (hJumpi : opAt fork code ((pc + 1 + 1 + 1) + 3) = some .jumpi)
+    (hjd : isValidJumpDest (validJumpDestinations code) okPc.toNat = true)
+    (hJumpdest : opAt fork code okPc.toNat = some .jumpdest)
+    (hPop : opAt fork code (okPc.toNat + 1) = some .pop)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 (okPc.toNat + 1 + 1) R mem rdata acc C' := by
+  have hcond : isZero (isZero status) ≠ 0 := by
+    rw [isZero_eq_zero_of_ne hstatus]; decide
+  exact ⟨_, h
+      |>.iszero hIszero0
+      |>.dup1 hDup1 (by rd_ov)
+      |>.iszero hIszero1
+      |>.push2 okPc hPush hPusha (by rd_ov)
+      |>.jumpiT hJumpi hcond hjd
+      |>.jumpdest hJumpdest
+      |>.pop hPop⟩
+
+/-- Generic solc high-level-call success guard for a zero status word: the callee's revert data
+    is copied to memory 0 and re-raised. -/
+theorem RD.solcCallSuccessGuardMissing {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {okPc : U256} {mem rdata : ByteArray}
+    {acc : TransactionState} {C : Nat} {status : U256} {R : List U256}
+    (h : RD fork code ee g s0 pc (status :: R) mem rdata acc C)
+    (hstatus : status = 0)
+    (hIszero0 : opAt fork code pc = some .iszero)
+    (hDup1 : opAt fork code (pc + 1) = some (.dup 0))
+    (hIszero1 : opAt fork code (pc + 1 + 1) = some .iszero)
+    (hPush : opAt fork code (pc + 1 + 1 + 1) = some (.push 2))
+    (hPusha : pushData code (pc + 1 + 1 + 1) 2 = okPc)
+    (hJumpi : opAt fork code ((pc + 1 + 1 + 1) + 3) = some .jumpi)
+    (hReturndatasize : opAt fork code (((pc + 1 + 1 + 1) + 3) + 1) = some .returndatasize)
+    (hPush0 : opAt fork code ((((pc + 1 + 1 + 1) + 3) + 1) + 1) = some (.push 1))
+    (hPush0a : pushData code ((((pc + 1 + 1 + 1) + 3) + 1) + 1) 1 = 0)
+    (hDupZero : opAt fork code (((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) = some (.dup 0))
+    (hReturndatacopy :
+      opAt fork code ((((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) + 1) = some .returndatacopy)
+    (hReturndatasizeRevert :
+      opAt fork code (((((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) + 1) + 1) = some .returndatasize)
+    (hPushRevert0 :
+      opAt fork code ((((((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) + 1) + 1) + 1) = some (.push 1))
+    (hPushRevert0a :
+      pushData code ((((((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) + 1) + 1) + 1) 1 = 0)
+    (hRevert :
+      opAt fork code (((((((((pc + 1 + 1 + 1) + 3) + 1) + 1) + 2) + 1) + 1) + 1) + 2) = some .revert)
+    (hrdataSize : rdata.size < 2 ^ 256)
+    (hov : R.length + 5 ≤ 1024) :
+    RDrev fork ee s0 := by
+  subst hstatus
+  have rd := h
+      |>.iszero hIszero0
+      |>.dup1 hDup1 (by rd_ov)
+      |>.iszero hIszero1
+      |>.push2 okPc hPush hPusha (by rd_ov)
+      |>.jumpiNT hJumpi (by decide)
+      |>.returndatasize hReturndatasize (by rd_ov)
+      |>.push1 0 hPush0 hPush0a (by rd_ov)
+      |>.dup1 hDupZero (by rd_ov)
+  exact rd
+      |>.returndatacopy _ _ hReturndatacopy
+        (by simp [ulit_toNat' rdata.size hrdataSize]) rfl rfl
+      |>.returndatasize hReturndatasizeRevert (by rd_ov)
+      |>.push1 0 hPushRevert0 hPushRevert0a (by rd_ov)
+      |>.rev hRevert
+
+
+
+/-! ## Inlined solc address decoder
+
+Newer optimized solc output can inline the usual address canonicality check instead of sharing a
+small cleanup subroutine.  The block shape is:
+
+`JUMPDEST; DUP1; CALLDATALOAD; PUSH1 1; PUSH1 1; PUSH1 160; SHL; SUB; DUP2; AND; DUP2; EQ;
+PUSH2 ok; JUMPI; PUSH0; PUSH0; REVERT; JUMPDEST; SWAP2; SWAP1; POP; JUMP`, with `ok = pc + 22`.
+-/
+
+/-- The opcodes of the inlined decoder from `pc` up to its `JUMPI` at `pc + 18`. -/
+@[reducible] def solcInlinedDecodeAddrHeadWf (fork : Fork) (code : ByteArray) (pc : Nat) : Prop :=
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code (pc + 1) = some (.dup 0)
+  ∧ opAt fork code (pc + 2) = some .calldataload
+  ∧ opAt fork code (pc + 3) = some (.push 1) ∧ pushData code (pc + 3) 1 = 1
+  ∧ opAt fork code (pc + 5) = some (.push 1) ∧ pushData code (pc + 5) 1 = 1
+  ∧ opAt fork code (pc + 7) = some (.push 1) ∧ pushData code (pc + 7) 1 = 160
+  ∧ opAt fork code (pc + 9) = some .shl
+  ∧ opAt fork code (pc + 10) = some .sub
+  ∧ opAt fork code (pc + 11) = some (.dup 1)
+  ∧ opAt fork code (pc + 12) = some .and
+  ∧ opAt fork code (pc + 13) = some (.dup 1)
+  ∧ opAt fork code (pc + 14) = some .eq
+  ∧ opAt fork code (pc + 15) = some (.push 2) ∧ pushData code (pc + 15) 2 = BitVec.ofNat 256 (pc + 22)
+  ∧ opAt fork code (pc + 18) = some .jumpi
+
+set_option maxHeartbeats 400000 in
+/-- A canonical address word: the decoder leaves it under the return address and jumps back. -/
+theorem RD.solcInlinedDecodeAddrOk {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {off ret : U256} {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState} {C : Nat}
+    (h : RD fork code ee g s0 pc (off :: ret :: R) mem rdata acc C)
+    (hcanon : (loadWord ee.data off.toNat 32).toNat < 2 ^ 160)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hwf : solcInlinedDecodeAddrHeadWf fork code pc)
+    (hpc : pc + 22 < 2 ^ 256)
+    (hjd22 : isValidJumpDest (validJumpDestinations code) (pc + 22) = true)
+    (hd22 : opAt fork code (pc + 22) = some .jumpdest)
+    (hd23 : opAt fork code (pc + 23) = some (.swap 1))
+    (hd24 : opAt fork code (pc + 24) = some (.swap 0))
+    (hd25 : opAt fork code (pc + 25) = some .pop)
+    (hd26 : opAt fork code (pc + 26) = some .jump)
+    (hov : R.length + 6 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat (loadWord ee.data off.toNat 32 :: R) mem rdata acc C' := by
+  rcases hwf with ⟨hd0, hd1, hd2, hd3, ha3, hd5, ha5, hd7, ha7, hd9, hd10, hd11, hd12, hd13,
+    hd14, hd15, ha15, hd18⟩
+  have hok : (BitVec.ofNat 256 (pc + 22)).toNat = pc + 22 := ulit_toNat' _ hpc
+  have rd := h
+    |>.jumpdest hd0
+    |>.dup1 hd1 (by rd_ov)
+    |>.calldataload hd2
+    |>.push1 1 hd3 ha3 (by rd_ov)
+    |>.push1 1 hd5 ha5 (by rd_ov)
+    |>.push1 160 hd7 ha7 (by rd_ov)
+    |>.shl hd9
+    |>.sub hd10
+    |>.dup2 hd11 (by rd_ov)
+    |>.and hd12
+    |>.dup2 hd13 (by rd_ov)
+    |>.eq hd14
+    |>.push2 _ hd15 ha15 (by rd_ov)
+  simp only [solcAddrMask_build', solcAddrCanon_eq hcanon] at rd
+  have rdOk := rd.jumpiT hd18 (by decide) (by rw [hok]; exact hjd22)
+  rw [hok] at rdOk
+  exact ⟨_, rdOk
+    |>.jumpdest hd22
+    |>.swap2 hd23
+    |>.swap1 hd24
+    |>.pop hd25
+    |>.jump hd26 hret⟩
+
+set_option maxHeartbeats 400000 in
+/-- A non-canonical address word: `revert(0, 0)`. -/
+theorem RD.solcInlinedDecodeAddrRevert {code : ByteArray} {ee : Message fork} {g : Nat}
+    {s0 : Evm fork Nat} {pc : Nat} {off ret : U256} {R : List U256} {mem rdata : ByteArray}
+    {acc : TransactionState} {C : Nat}
+    (h : RD fork code ee g s0 pc (off :: ret :: R) mem rdata acc C)
+    (hnc : equal (loadWord ee.data off.toNat 32)
+        (bitwiseAnd (loadWord ee.data off.toNat 32) solcAddrMask) = 0)
+    (hwf : solcInlinedDecodeAddrHeadWf fork code pc)
+    (hr0 : opAt fork code (pc + 19) = some (.push 0))
+    (hr1 : opAt fork code (pc + 19 + 1) = some (.push 0))
+    (hr2 : opAt fork code (pc + 19 + 1 + 1) = some .revert)
+    (hov : R.length + 6 ≤ 1024) :
+    RDrev fork ee s0 := by
+  rcases hwf with ⟨hd0, hd1, hd2, hd3, ha3, hd5, ha5, hd7, ha7, hd9, hd10, hd11, hd12, hd13,
+    hd14, hd15, ha15, hd18⟩
+  have rd := h
+    |>.jumpdest hd0
+    |>.dup1 hd1 (by rd_ov)
+    |>.calldataload hd2
+    |>.push1 1 hd3 ha3 (by rd_ov)
+    |>.push1 1 hd5 ha5 (by rd_ov)
+    |>.push1 160 hd7 ha7 (by rd_ov)
+    |>.shl hd9
+    |>.sub hd10
+    |>.dup2 hd11 (by rd_ov)
+    |>.and hd12
+    |>.dup2 hd13 (by rd_ov)
+    |>.eq hd14
+    |>.push2 _ hd15 ha15 (by rd_ov)
+  simp only [solcAddrMask_build', hnc] at rd
+  exact (rd.jumpiNT hd18 rfl).revertStub hr0 hr1 hr2 (by rd_ov)
+
 
 
 end Reasoning.Reach
