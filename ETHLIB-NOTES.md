@@ -231,3 +231,29 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   analysis), `execForLoop*` (they mix Stele's `ExecBlock`; they belong with the Stele-block
   files), `RDretXiResultAccountMap*` / `xiResult` (state shapes of the old `AccountMap`; to be
   restated over `TransactionState` when their users are ported).
+
+## 11. Downstream Reasoning: decisions and open points
+
+- **Memory facts.** Memory shapes are built with `writeWord mem a w` (the memory `RD.mstoreWord`
+  produces) and described with EthLib's `Logic.Holds mem a (wordBytes v)`; `Holds.mload` gives the
+  value an MLOAD pushes. Memory is now rounded to whole words, so the old byte-exact sizes
+  (164, 196, 228, `160 + len`) become multiples of 32 (192, 224, 256, `ceil32 (160 + len)`).
+- **Stele's local `wordAt`/`wordBytes`** were dropped for EthLib's `loadWord`/`wordBytes`.
+- **Fork hypotheses on steppers.** `Op.ofByte` decodes an opcode only from the fork that adds it,
+  so REVERT/TLOAD/TSTORE/EXTCODEHASH/SELFBALANCE/CHAINID derive their fork bound from `hdec`.
+  EXP, PREVRANDAO, BASEFEE and the CALL family keep `hfork`: their semantics, not their
+  availability, change with the fork.
+- **Word arithmetic convention.** The ADD/SUB/MUL steppers state `a + b`, `a - b`, `a * b`; the
+  @[simp] lemmas `add_eq_add`/`sub_eq_sub`/`mul_eq_mul` normalize EthLib's names. Some SteleBody
+  source-value lemmas (`checkedMul/sub/divSourceOk`, `evalExpr_uint256_mul/sub`) still state
+  `mul`/`sub`/`div`; one convention should be chosen. *(to discuss)*
+- **Little-endian word lemmas dropped** (`fromBytes'_*_wordLE_*` in Solc): they served the old
+  LE storage-word decoding, which Stele no longer uses.
+- **Storage write to a missing account.** EthLib's state rejects it (`StateError.noAccount`);
+  Stele's `setOwnStorage` writes anyway. Harmless while the executing account exists. *(to discuss)*
+- **No total-supply notion.** `totalEth`/`balOf` (old EVM/Accounts) have no EthLib counterpart;
+  `totalEth_storageStore` was dropped, replaced by `getAccountOptional_setOwnStorage` (the account
+  is unchanged). If supply invariants are wanted, define a sum over `TransactionState`. *(to discuss)*
+- **OwnStorage/SlotMap lemmas** now in `Reasoning/SteleEffects.lean` belong in `Stele/Storage.lean`.
+- **Addresses.** ABI decoding builds `ByteOrder.toBE 20 n`; Reasoning uses `toAddressMasked w`;
+  they agree below `2^160` (`toList_toAddressMasked`).

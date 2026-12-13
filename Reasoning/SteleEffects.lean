@@ -1,7 +1,5 @@
 import Stele.Semantics
 import Reasoning.SteleBody
-import Reasoning.Storage
-import EVM.Accounts
 
 /-!
 # What a Stele body can do to the EVM state
@@ -25,16 +23,19 @@ satisfies `D` (`NoRaw` admits none).  It also asks that no local variable has a 
 hold a storage alias, and an assignment to the storage variable would then go through the alias.
 
 The file also says what a storage assignment does.  An assignment to an elementary location that
-succeeds writes one slot of the executing account (`assignStorageRef_storage_scalar_inv`).  The
-write updates the slot values (`slotsOf_storageStore`) and changes no code and no balance
-(`code_storageStore`, `balOf_storageStore`, `totalEth_storageStore`).
+succeeds writes one slot of the executing account's storage map (`assignStorageRef_storage_scalar_inv`).
+Written back into EthLib's `TransactionState`, the map is what `getStorage` reads
+(`load_ownStorage`, `getStorage_setOwnStorage`), so the write sets one word
+(`getStorage_setOwnStorage_store`) and changes no account and no code
+(`getAccountOptional_setOwnStorage`, `getCode_setOwnStorage`).
 -/
 
 namespace Reasoning.Theory
 
-open Stele
+open Stele EthLib.Base
+open EthLib.Execution.Evm (Evm GasMeter LawfulGasMeter)
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 /-- No local variable has a name in `B`. -/
 def NoShadow (B : List Ident) (locals : Store) : Prop :=
@@ -116,8 +117,8 @@ theorem EffectsBlock.append {contract : ContractDecl} {B : List Ident} {W : Stor
 /-- What `ExecStmt.effects` concludes about a result: if it carries a state, the frame still
 belongs to the contract, no local has a name in `B`, and the state is `R`-related to the initial
 one. -/
-def Post (contract : ContractDecl) (B : List Ident) (R : EVM.State → EVM.State → Prop)
-    (evm : EVM.State) : ExecResult → Prop
+def Post (contract : ContractDecl) (B : List Ident) (R : Evm fork Meter → Evm fork Meter → Prop)
+    (evm : Evm fork Meter) : ExecResult fork Meter → Prop
   | .ok s e => s.contract = contract ∧ NoShadow B s.locals ∧ R evm e
   | .returned s e _ => s.contract = contract ∧ NoShadow B s.locals ∧ R evm e
   | .break s e => s.contract = contract ∧ NoShadow B s.locals ∧ R evm e
@@ -129,10 +130,10 @@ def Post (contract : ContractDecl) (B : List Ident) (R : EVM.State → EVM.State
 
 section
 
-variable {contract : ContractDecl} {B : List Ident} {R : EVM.State → EVM.State → Prop}
+variable {contract : ContractDecl} {B : List Ident} {R : Evm fork Meter → Evm fork Meter → Prop}
 
-theorem Post.trans (htrans : ∀ x y z, R x y → R y z → R x z) {evm evm' : EVM.State}
-    {r : ExecResult} (h : R evm evm') (hr : Post contract B R evm' r) : Post contract B R evm r := by
+theorem Post.trans (htrans : ∀ x y z, R x y → R y z → R x z) {evm evm' : Evm fork Meter}
+    {r : ExecResult fork Meter} (h : R evm evm') (hr : Post contract B R evm' r) : Post contract B R evm r := by
   cases r <;> first | exact trivial | exact ⟨hr.1, hr.2.1, htrans _ _ _ h hr.2.2⟩
 
 /-- The parameters of a callee are its only locals. -/
@@ -166,7 +167,7 @@ end
 
 /-- The state a result carries is related to the initial one. -/
 theorem Post.of_resultState {contract : ContractDecl} {B : List Ident}
-    {R : EVM.State → EVM.State → Prop} {evm evm' : EVM.State} {r : ExecResult}
+    {R : Evm fork Meter → Evm fork Meter → Prop} {evm evm' : Evm fork Meter} {r : ExecResult fork Meter}
     (h : Post contract B R evm r) (hr : Reasoning.Theory.resultState? r = some evm') :
     R evm evm' := by
   cases r <;> simp only [Reasoning.Theory.resultState?, Option.some.injEq, reduceCtorEq] at hr <;>
@@ -174,23 +175,23 @@ theorem Post.of_resultState {contract : ContractDecl} {B : List Ident}
 
 /-- The hypotheses of `ExecStmt.effects`: `R` is reflexive and transitive, and holds across every
 assignment to a storage reference in `W` and across every typed external call. -/
-structure EffectRules (fork : Ethereum.Fork) (cfg : Config) (contract : ContractDecl)
+structure EffectRules (fork : Fork) (cfg : Config) (contract : ContractDecl)
     (B : List Ident) (W : StorageRef → Prop) (D : Expr → Prop)
-    (R : EVM.State → EVM.State → Prop) : Prop where
+    (R : Evm fork Meter → Evm fork Meter → Prop) : Prop where
   refl : ∀ evm, R evm evm
   trans : ∀ {x y z}, R x y → R y z → R x z
   /-- An assignment to a storage reference in `W`. -/
-  assign : ∀ {stele : Frame} {evm : EVM.State} {slot : StorageRef} {value : Value}
-    {stele' : Frame} {evm' : EVM.State},
+  assign : ∀ {stele : Frame} {evm : Evm fork Meter} {slot : StorageRef} {value : Value}
+    {stele' : Frame} {evm' : Evm fork Meter},
     stele.contract = contract → NoShadow B stele.locals → W slot →
     assignStorageRef? cfg stele evm .storage slot value = .ok (stele', evm') → R evm evm'
   /-- A typed external call: the calldata is the encoding of the arguments. -/
-  typedCall : ∀ {evm : EVM.State} {target : EVM.Address} {name : Ident} {value : ℤ}
-    {args : List Value} {z : Bool} {evm' : EVM.State} {out : EVM.Bytes} {perm : Bool},
+  typedCall : ∀ {evm : Evm fork Meter} {target : Address} {name : Ident} {value : ℤ}
+    {args : List Value} {z : Bool} {evm' : Evm fork Meter} {out : ByteArray} {perm : Bool},
     typedCallViaEVM fork cfg evm target name value args (z, evm', out) perm → R evm evm'
   /-- A low-level call whose calldata is the value of an expression in `D`. -/
-  rawCall : ∀ {stele : Frame} {evm : EVM.State} {cdata : Expr} {target : EVM.Address} {value : ℤ}
-    {calldata : EVM.Bytes} {z : Bool} {evm' : EVM.State} {out : EVM.Bytes} {perm : Bool},
+  rawCall : ∀ {stele : Frame} {evm : Evm fork Meter} {cdata : Expr} {target : Address} {value : ℤ}
+    {calldata : ByteArray} {z : Bool} {evm' : Evm fork Meter} {out : ByteArray} {perm : Bool},
     stele.contract = contract → D cdata →
     evalExpr? cfg stele evm cdata = .ok (.bytes calldata) →
     callViaEVM fork evm target value calldata (z, evm', out) perm → R evm evm'
@@ -199,15 +200,15 @@ section
 
 variable {cfg : Config} {contract : ContractDecl} {B : List Ident} {W : StorageRef → Prop}
   {D : Expr → Prop}
-  {R : EVM.State → EVM.State → Prop}
+  {R : Evm fork Meter → Evm fork Meter → Prop}
 
 theorem EffectRules.post_trans (rules : EffectRules fork cfg contract B W D R)
-    {evm evm' : EVM.State} {r : ExecResult} (h : R evm evm') (hr : Post contract B R evm' r) :
+    {evm evm' : Evm fork Meter} {r : ExecResult fork Meter} (h : R evm evm') (hr : Post contract B R evm' r) :
     Post contract B R evm r :=
   Post.trans (R := R) (fun _ _ _ => rules.trans) h hr
 
 /-- An assignment to a local changes neither the contract of the frame nor the EVM state. -/
-theorem assignLocal_ok {stele stele' : Frame} {evm evm' : EVM.State} {slot : StorageRef}
+theorem assignLocal_ok {stele stele' : Frame} {evm evm' : Evm fork Meter} {slot : StorageRef}
     {value : Value} (hns : NoShadow B stele.locals)
     (h : assignStorageRef? cfg stele evm .localVar slot value = .ok (stele', evm')) :
     stele'.contract = stele.contract ∧ NoShadow B stele'.locals ∧ evm' = evm := by
@@ -224,7 +225,7 @@ theorem assignLocal_ok {stele stele' : Frame} {evm evm' : EVM.State} {slot : Sto
   · simp at h
 
 /-- An assignment to storage leaves the frame alone. -/
-theorem assignStorage_frame {stele stele' : Frame} {evm evm' : EVM.State} {slot : StorageRef}
+theorem assignStorage_frame {stele stele' : Frame} {evm evm' : Evm fork Meter} {slot : StorageRef}
     {value : Value}
     (h : assignStorageRef? cfg stele evm .storage slot value = .ok (stele', evm')) :
     stele' = stele := by
@@ -232,8 +233,8 @@ theorem assignStorage_frame {stele stele' : Frame} {evm evm' : EVM.State} {slot 
   cases hres : resolveStorageRef? cfg stele evm slot with
   | ok res =>
     obtain ⟨er, ty⟩ := res
-    cases hw : cfg.storageBackend.write er ty value evm with
-    | ok evm'' =>
+    cases hw : cfg.storageBackend.write er ty value (ownStorage evm) with
+    | ok s'' =>
       simp only [hres, hw, bind, EvalResult.bind, pure, EvalResult.ok.injEq, Prod.mk.injEq] at h
       exact h.1.symm
     | revert => simp [hres, hw, bind, EvalResult.bind] at h
@@ -243,7 +244,7 @@ theorem assignStorage_frame {stele stele' : Frame} {evm evm' : EVM.State} {slot 
 
 /-- **Effects of a statement.**  See the file header. -/
 theorem ExecStmt.effects (rules : EffectRules fork cfg contract B W D R)
-    {stele : Frame} {evm : EVM.State} {stmt : Stmt} {r : ExecResult}
+    {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt} {r : ExecResult fork Meter}
     (h : ExecStmt fork cfg stele evm stmt r) :
     stele.contract = contract → NoShadow B stele.locals → Effects contract B W D stmt →
       Post contract B R evm r := by
@@ -400,7 +401,7 @@ theorem ExecStmt.effects (rules : EffectRules fork cfg contract B W D R)
 
 /-- **Effects of a block.** -/
 theorem ExecBlock.effects (rules : EffectRules fork cfg contract B W D R)
-    {stele : Frame} {evm : EVM.State} {body : List Stmt} {r : ExecResult}
+    {stele : Frame} {evm : Evm fork Meter} {body : List Stmt} {r : ExecResult fork Meter}
     (h : ExecBlock fork cfg stele evm body r)
     (hc : stele.contract = contract) (hns : NoShadow B stele.locals)
     (heff : EffectsBlock contract B W D body) : Post contract B R evm r :=
@@ -410,7 +411,7 @@ theorem ExecBlock.effects (rules : EffectRules fork cfg contract B W D R)
 
 /-- **Effects of a function body.** -/
 theorem ExecFuncBody.effects (rules : EffectRules fork cfg contract B W D R)
-    {stele : Frame} {evm : EVM.State} {body : List Stmt} {r : ExecResult}
+    {stele : Frame} {evm : Evm fork Meter} {body : List Stmt} {r : ExecResult fork Meter}
     (h : ExecFuncBody fork cfg stele evm body r)
     (hc : stele.contract = contract) (hns : NoShadow B stele.locals)
     (heff : EffectsBlock contract B W D body) : Post contract B R evm r := by
@@ -424,7 +425,7 @@ theorem ExecFuncBody.effects (rules : EffectRules fork cfg contract B W D R)
 
 /-- A function body that returns relates its initial state to its final one. -/
 theorem ExecFuncBody.effects_returned (rules : EffectRules fork cfg contract B W D R)
-    {stele stele' : Frame} {evm evm' : EVM.State} {body : List Stmt} {ret : Option (List Value)}
+    {stele stele' : Frame} {evm evm' : Evm fork Meter} {body : List Stmt} {ret : Option (List Value)}
     (h : ExecFuncBody fork cfg stele evm body (.returned stele' evm' ret))
     (hc : stele.contract = contract) (hns : NoShadow B stele.locals)
     (heff : EffectsBlock contract B W D body) : R evm evm' :=
@@ -432,18 +433,21 @@ theorem ExecFuncBody.effects_returned (rules : EffectRules fork cfg contract B W
 
 end
 
-/-! ## Storage assignments -/
+/-! ## Storage assignments
+
+A storage backend acts on the executing account's storage map; the semantics writes the map back
+into EthLib's `TransactionState` with `OwnStorage.setOwnStorage`.  The lemmas below say what such
+a write is: one slot of the map (`assignStorageRef_storage_scalar_inv`), which becomes the word
+that `getStorage` reads, and nothing else of the state. -/
 
 section
 
-open Ethereum Ethereum.EVM CallDepth
+open EthLib.Execution.State (TransactionState StorageMap)
 
-attribute [-simp] Std.ExtTreeMap.get?_eq_getElem?
-
-/-- A successful write to a storage location is one slot write to the executing account. -/
-theorem storageLocStore_some {evm evm' : EVM.State} {loc : StorageLoc} {value : Value}
-    (h : storageLocStore evm loc value = some evm') :
-    ∃ w, evm' = Stele.EVM.storageStore evm evm.executionEnv.codeOwner loc.slot w := by
+/-- A successful write to a storage location is one slot write to the storage map. -/
+theorem storageLocStore_some {s s' : SlotMap} {loc : StorageLoc} {value : Value}
+    (h : storageLocStore s loc value = some s') :
+    ∃ w, s' = s.store loc.slot w := by
   unfold storageLocStore at h
   cases hv : valueToWord value with
   | none => simp [hv, bind, Option.bind] at h
@@ -452,9 +456,9 @@ theorem storageLocStore_some {evm evm' : EVM.State} {loc : StorageLoc} {value : 
     exact ⟨_, h.symm⟩
 
 /-- An assignment to an elementary storage location, when it succeeds, is one slot write to the
-executing account and leaves the frame alone. -/
+executing account's storage and leaves the frame alone. -/
 theorem assignStorageRef_storage_scalar_inv {cfg : Config} {layout : StorageLayout}
-    {stele stele' : Frame} {evm evm' : EVM.State}
+    {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {er : EvaledStorageRef} {ty : StorageType} {loc : StorageLoc}
     {value : Value}
     (hbase : stele.locals.get? slot.base = none)
@@ -464,16 +468,16 @@ theorem assignStorageRef_storage_scalar_inv {cfg : Config} {layout : StorageLayo
     (hloc : layout er = some (.leaf loc))
     (hleaf : (∃ t, ty = .elem t) ∨ (∃ name, ty = .contract name))
     (h : assignStorageRef? cfg stele evm .storage slot value = .ok (stele', evm')) :
-    stele' = stele ∧
-      ∃ w, evm' = Stele.EVM.storageStore evm evm.executionEnv.codeOwner loc.slot w := by
-  cases hstore : storageLocStore evm loc value with
-  | some evm'' =>
+    stele' = stele ∧ ∃ w, evm' = setOwnStorage evm ((ownStorage evm).store loc.slot w) := by
+  cases hstore : storageLocStore (ownStorage evm) loc value with
+  | some s'' =>
     have hok := Reasoning.Theory.assignStorageRef_storage_scalar_value hbase her hty hbackend hloc
-      hleaf hstore
+      hleaf (evm' := setOwnStorage evm s'') (by rw [hstore]; rfl)
     rw [hok] at h
     simp only [EvalResult.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
-    exact ⟨rfl, storageLocStore_some hstore⟩
+    obtain ⟨w, rfl⟩ := storageLocStore_some hstore
+    exact ⟨rfl, w, rfl⟩
   | none =>
     exfalso
     rcases hleaf with ⟨t, rfl⟩ | ⟨name, rfl⟩ <;>
@@ -481,65 +485,117 @@ theorem assignStorageRef_storage_scalar_inv {cfg : Config} {layout : StorageLayo
         solidityStorageBackend, solidityWriteStorage?, solidityLeafLoc?_of_leaf hloc, hstore,
         EvalResult.ofOption, EvalResult.bind, bind] at h
 
-/-- A Stele storage read is a read of `slotsOf`. -/
-theorem storageLoad_eq_slotsOf (evm : EVM.State) (a : AccountAddress) (k : UInt256) :
-    Stele.EVM.storageLoad evm a k = slotsOf evm.accountMap a k := by
-  unfold Stele.EVM.storageLoad State.lookupAccount slotsOf
-  cases hget : evm.accountMap.get? a with
-  | none => rw [getD_eq_of_get?_none hget]; rfl
-  | some acc => rw [getD_eq_of_get?_some hget]; rfl
+/-- The words of `words` where it has one, those of `base` elsewhere. -/
+theorem getElem?_overlay (base words : SlotMap) (k : Bytes32) :
+    (base.overlay words)[k]? = words[k]?.or base[k]? := by
+  unfold SlotMap.overlay
+  cases h : words[k]? with
+  | some v =>
+    rw [Std.ExtTreeMap.getElem?_insertMany_list_of_mem (k := k) Std.ReflCmp.compare_self
+      Std.ExtTreeMap.distinct_keys_toList (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr h)]
+    rfl
+  | none =>
+    rw [Std.ExtTreeMap.getElem?_insertMany_list_of_contains_eq_false]
+    · rfl
+    · rw [Std.ExtTreeMap.map_fst_toList_eq_keys, Std.ExtTreeMap.contains_keys,
+        Std.ExtTreeMap.contains_eq_isSome_getElem?, h]
+      rfl
 
-/-- A Stele storage write to an existing account updates one slot. -/
-theorem slotsOf_storageStore {evm : EVM.State} {a : AccountAddress} {acc : Account}
-    (hacc : evm.accountMap.get? a = some acc) (k w : UInt256) :
-    slotsOf (Stele.EVM.storageStore evm a k w).accountMap a =
-      Function.update (slotsOf evm.accountMap a) k w := by
-  funext k'
-  rw [← storageLoad_eq_slotsOf]
-  by_cases hk : k' = k
-  · subst hk
-    rw [Function.update_self]
-    exact Reasoning.Theory.storageLoad_storageStore_same_present evm a hacc k' w
-  · rw [Function.update_of_ne hk, Reasoning.Theory.storageLoad_storageStore_ne evm a hk,
-      storageLoad_eq_slotsOf]
+theorem slot_eq_getElem? (m : StorageMap) (a : Address) (key : Bytes32) :
+    StorageMap.slot m a key = (m[a]?.getD ∅)[key]? := by
+  rw [StorageMap.slot]
+  cases m[a]? <;> simp
+
+/-- The storage map of an account holds, at each key, the word that EthLib's `getStorage` reads
+there. -/
+theorem getD_ownStorage (tx : TransactionState) (a : Address) (key : Bytes32) :
+    (OwnStorage.ownStorage tx a).getD key 0 = tx.getStorage a key := by
+  simp only [OwnStorage.ownStorage, TransactionState.getStorage,
+    EthLib.Execution.State.State.getStorage, Std.ExtTreeMap.getD_eq_getD_getElem? (a := key),
+    Std.ExtTreeMap.getElem?_filter', slot_eq_getElem?]
+  split_ifs <;>
+    simp only [getElem?_overlay, Std.ExtTreeMap.getElem?_empty,
+      Std.ExtTreeMap.getD_eq_getD_getElem?] <;>
+    cases (tx.storageWrites[a]?.getD ∅)[key]? <;>
+    cases (tx.parent.storageWrites[a]?.getD ∅)[key]? <;>
+    cases (tx.parent.preState.storage[a]?.getD ∅)[key]? <;>
+    simp [Option.filter] <;> split <;> simp_all
+
+/-- A Stele storage read is a read of EthLib's `getStorage`. -/
+theorem load_ownStorage (tx : TransactionState) (a : Address) (k : U256) :
+    (OwnStorage.ownStorage tx a).load k = tx.getStorage a (U256.toBeBytes k) :=
+  getD_ownStorage tx a _
+
+theorem getElem?_foldl_insert (l : List Bytes32) (f : Bytes32 → U256) (m : SlotMap)
+    (key : Bytes32) :
+    (l.foldl (fun w k => w.insert k (f k)) m)[key]? = if key ∈ l then some (f key) else m[key]? := by
+  induction l generalizing m with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih, Std.ExtTreeMap.getElem?_insert]
+    by_cases h1 : key ∈ xs
+    · simp [h1]
+    · by_cases h2 : x = key
+      · subst h2; simp
+      · simp [h1, h2, Ne.symm h2]
+
+/-- After `setOwnStorage`, `getStorage` reads the words of the new map at the account. -/
+theorem getStorage_setOwnStorage (tx : TransactionState) (a : Address) (s : SlotMap)
+    (key : Bytes32) :
+    (OwnStorage.setOwnStorage tx a s).getStorage a key = s.getD key 0 := by
+  have hown := getD_ownStorage tx a key
+  simp only [OwnStorage.setOwnStorage]
+  generalize OwnStorage.ownStorage tx a = old at hown ⊢
+  have hslot : ∀ w : StorageMap, StorageMap.slot w a key = (w.getD a ∅)[key]? := by
+    intro w; rw [slot_eq_getElem?, Std.ExtTreeMap.getD_eq_getD_getElem?]
+  simp only [TransactionState.getStorage] at hown ⊢
+  rw [hslot, Std.ExtTreeMap.getD_insert_self, getElem?_foldl_insert]
+  by_cases hk : key ∈ List.filter (fun key => s.getD key 0 != old.getD key 0) (old.keys ++ s.keys)
+  · simp only [hk, ↓reduceIte]
+  · simp only [hk, ↓reduceIte]
+    rw [← hslot, ← hown]
+    simp only [List.mem_filter, List.mem_append, Std.ExtTreeMap.mem_keys, bne_iff_ne, ne_eq,
+      not_and] at hk
+    by_cases ho : key ∈ old
+    · exact (Decidable.not_not.mp (hk (Or.inl ho))).symm
+    · by_cases hs : key ∈ s
+      · exact (Decidable.not_not.mp (hk (Or.inr hs))).symm
+      · rw [Std.ExtTreeMap.getD_eq_fallback ho, Std.ExtTreeMap.getD_eq_fallback hs]
+
+/-- `setOwnStorage` at one account leaves the storage of the others. -/
+theorem getStorage_setOwnStorage_ne (tx : TransactionState) {a b : Address} (h : b ≠ a)
+    (s : SlotMap) (key : Bytes32) :
+    (OwnStorage.setOwnStorage tx a s).getStorage b key = tx.getStorage b key := by
+  have hslot : StorageMap.slot (OwnStorage.setOwnStorage tx a s).storageWrites b key =
+      StorageMap.slot tx.storageWrites b key := by
+    simp only [OwnStorage.setOwnStorage, StorageMap.slot, Std.ExtTreeMap.getElem?_insert,
+      Std.LawfulEqCmp.compare_eq_iff_eq, Ne.symm h, ite_false]
+  simp only [TransactionState.getStorage, hslot]
+  rfl
+
+/-- A Stele storage write sets one word of the account's storage. -/
+theorem getStorage_setOwnStorage_store (tx : TransactionState) (a : Address) (k w : U256)
+    (key : Bytes32) :
+    (OwnStorage.setOwnStorage tx a ((OwnStorage.ownStorage tx a).store k w)).getStorage a key =
+      if key = U256.toBeBytes k then w else tx.getStorage a key := by
+  rw [getStorage_setOwnStorage, SlotMap.store]
+  split_ifs with hw hk hk
+  · subst hk; rw [Std.ExtTreeMap.getD_erase_self, hw]
+  · rw [Std.ExtTreeMap.getD_erase, getD_ownStorage]
+    simp [Std.LawfulEqCmp.compare_eq_iff_eq, Ne.symm hk]
+  · subst hk; rw [Std.ExtTreeMap.getD_insert_self]
+  · rw [Std.ExtTreeMap.getD_insert, getD_ownStorage]
+    simp [Std.LawfulEqCmp.compare_eq_iff_eq, Ne.symm hk]
+
+/-- A Stele storage write changes no account: no balance, no nonce, no code hash. -/
+theorem getAccountOptional_setOwnStorage (tx : TransactionState) (a : Address) (s : SlotMap)
+    (x : Address) :
+    (OwnStorage.setOwnStorage tx a s).getAccountOptional x = tx.getAccountOptional x := rfl
 
 /-- A Stele storage write changes no code. -/
-theorem code_storageStore (evm : EVM.State) (a : AccountAddress) (k w : UInt256)
-    (q : AccountAddress) :
-    ((Stele.EVM.storageStore evm a k w).accountMap.getD q default).code =
-      (evm.accountMap.getD q default).code := by
-  unfold Stele.EVM.storageStore State.lookupAccount
-  cases hget : evm.accountMap.get? a with
-  | none => rfl
-  | some acc =>
-    simp only [Option.option, State.setAccount]
-    refine (accountCodeStateEq_insert_preserve evm.accountMap a (acc.updateStorage k w) ?_ q).symm
-    rw [getD_eq_of_get?_some hget]
-    unfold Account.updateStorage
-    split <;> rfl
-
-/-- A Stele storage write changes no balance. -/
-theorem balOf_storageStore (evm : EVM.State) (a : AccountAddress) (k w : UInt256)
-    (x : AccountAddress) :
-    balOf (Stele.EVM.storageStore evm a k w).accountMap x = balOf evm.accountMap x := by
-  unfold Stele.EVM.storageStore State.lookupAccount
-  cases hget : evm.accountMap.get? a with
-  | none => rfl
-  | some acc =>
-    simp only [Option.option, State.setAccount]
-    by_cases hx : x = a
-    · subst hx
-      rw [balOf_insert_self]
-      unfold balOf
-      rw [getD_eq_of_get?_some hget]
-      unfold Account.updateStorage
-      split <;> rfl
-    · rw [balOf_insert_ne _ _ hx]
-
-/-- A Stele storage write does not change the total balance. -/
-theorem totalEth_storageStore (evm : EVM.State) (a : AccountAddress) (k w : UInt256) :
-    totalEth (Stele.EVM.storageStore evm a k w).accountMap = totalEth evm.accountMap :=
-  Finset.sum_congr rfl fun x _ => balOf_storageStore evm a k w x
+theorem getCode_setOwnStorage (tx : TransactionState) (a : Address) (s : SlotMap)
+    (codeHash : Hash32) :
+    (OwnStorage.setOwnStorage tx a s).getCode codeHash = tx.getCode codeHash := rfl
 
 end
 

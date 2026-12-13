@@ -2,7 +2,6 @@ import Stele.Refine
 import Stele.SolidityStorage
 import Reasoning.EVMWord
 
-variable {fork : Ethereum.Fork}
 
 /-!
 # SteleBody — compositional lemmas for the Stele contract body
@@ -18,40 +17,43 @@ contract-agnostic:
 - `Stele.Store` (locals) lookup and storage-access collapse lemmas.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI EthLib.Base
+open EthLib.Execution.Evm (Evm GasMeter LawfulGasMeter mul sub div)
+
+variable {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 namespace Reasoning.Theory
 
 /-- The non-payable guard `callvalue == 0` evaluates to `true` when the call value is zero. -/
-theorem evalCallvalueEq_true {cfg : Config} {stele : Frame} {evm : EVM.State}
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+theorem evalCallvalueEq_true {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    (h : evm.message.value = (0 : U256)) :
     evalExpr? cfg stele evm (.binary .eq (.env .callvalue) (.intLit 0)) = .ok (.bool true) := by
-  have hval : (Value.int (Int.ofNat evm.executionEnv.weiValue.val) == Value.int 0) = true := by
+  have hval : (Value.int (Int.ofNat evm.message.value.toNat) == Value.int 0) = true := by
     rw [h]; rfl
-  simp only [evalExpr?, EvalResult.bind, bind, pure, envValue, evalBinaryOp?, hval]
+  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure, envValue, evalBinaryOp?, hval]
 
 /-- The non-payable guard `callvalue == 0` evaluates to `false` when the call value is non-zero. -/
-theorem evalCallvalueEq_false {cfg : Config} {stele : Frame} {evm : EVM.State}
-    (h : evm.executionEnv.weiValue ≠ ⟨0⟩) :
+theorem evalCallvalueEq_false {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    (h : evm.message.value ≠ (0 : U256)) :
     evalExpr? cfg stele evm (.binary .eq (.env .callvalue) (.intLit 0)) = .ok (.bool false) := by
-  have hval : (Value.int (Int.ofNat evm.executionEnv.weiValue.val) == Value.int 0) = false := by
+  have hval : (Value.int (Int.ofNat evm.message.value.toNat) == Value.int 0) = false := by
     rw [beq_eq_false_iff_ne]; intro hh; rw [Value.int.injEq] at hh
     exact h (uint256_toNat_eq_zero (Int.ofNat.inj hh))
-  simp only [evalExpr?, EvalResult.bind, bind, pure, envValue, evalBinaryOp?, hval]
+  simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure, envValue, evalBinaryOp?, hval]
 
 /-- **The non-payable guard reverts the body.**  Any transition whose body opens with
     `require(callvalue == 0)` reverts when the call value is non-zero — independent of the rest of
     the body.  Shared by every contract's `callvalue ≠ 0` case. -/
-theorem bodyReverts_nonPayable {cfg : Config} {imms : Store} {contract : ContractDecl} {evm : EVM.State}
+theorem bodyReverts_nonPayable {cfg : Config} {imms : Store} {contract : ContractDecl} {evm : Evm fork Meter}
     {locals : Store} {rest : List Stmt}
-    (h : evm.executionEnv.weiValue ≠ ⟨0⟩) :
+    (h : evm.message.value ≠ (0 : U256)) :
     ExecTransitionBody fork cfg contract evm locals
       (.require (.binary .eq (.env .callvalue) (.intLit 0)) :: rest) .reverted imms :=
   ExecFuncBody.execBlockRevert (ExecBlock.consRevert (ExecStmt.requireFalse (evalCallvalueEq_false h)))
 
 /-- Block-level form of the non-payable revert: the guard fails under non-zero call value. -/
-theorem blockReverts_nonPayable {cfg : Config} {stele : Frame} {evm : EVM.State}
-    {rest : List Stmt} (h : evm.executionEnv.weiValue ≠ ⟨0⟩) :
+theorem blockReverts_nonPayable {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    {rest : List Stmt} (h : evm.message.value ≠ (0 : U256)) :
     ExecBlock fork cfg stele evm
       (.require (.binary .eq (.env .callvalue) (.intLit 0)) :: rest) .reverted :=
   ExecBlock.consRevert (ExecStmt.requireFalse (evalCallvalueEq_false h))
@@ -59,12 +61,12 @@ theorem blockReverts_nonPayable {cfg : Config} {stele : Frame} {evm : EVM.State}
 /-- The common `require(callvalue == 0); require(guard); storage := rhs` block, all three
     statements succeeding. -/
 theorem nonpayableRequireAssignStorageBlock {cfg : Config} {stele : Frame}
-    {evm evm' : EVM.State} {guard rhs : Expr} {ref : StorageRef} {value : Value}
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
+    {evm evm' : Evm fork Meter} {guard rhs : Expr} {ref : StorageRef} {value : Value}
+    (hwv : evm.message.value = (0 : U256))
     (hguard : evalExpr? cfg stele evm guard = .ok (.bool true))
     (hrhs : evalExpr? cfg stele evm rhs = .ok value)
     (hassign : assignStorageRef? cfg stele evm .storage ref value = .ok (stele, evm'))
-    (hperm : evm.executionEnv.perm = true) :
+    (hperm : evm.message.isStatic = false) :
     ExecBlock fork cfg stele evm
       [ .require (.binary .eq (.env .callvalue) (.intLit 0)),
         .require guard,
@@ -77,13 +79,13 @@ theorem nonpayableRequireAssignStorageBlock {cfg : Config} {stele : Frame}
 /-- Static-call twin of `nonpayableRequireAssignStorageBlock`: both guards pass and the storage
     assignment halts; later statements never run. -/
 theorem nonpayableRequireAssignStorageBlockStatic {cfg : Config} {stele stele' : Frame}
-    {evm evm' : EVM.State} {guard rhs : Expr} {ref : StorageRef} {value : Value}
+    {evm evm' : Evm fork Meter} {guard rhs : Expr} {ref : StorageRef} {value : Value}
     {rest : List Stmt}
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
+    (hwv : evm.message.value = (0 : U256))
     (hguard : evalExpr? cfg stele evm guard = .ok (.bool true))
     (hrhs : evalExpr? cfg stele evm rhs = .ok value)
     (hassign : assignStorageRef? cfg stele evm .storage ref value = .ok (stele', evm'))
-    (hperm : evm.executionEnv.perm = false) :
+    (hperm : evm.message.isStatic = true) :
     ExecBlock fork cfg stele evm
       (.require (.binary .eq (.env .callvalue) (.intLit 0)) ::
         .require guard :: .assign .storage ref rhs :: rest)
@@ -92,38 +94,38 @@ theorem nonpayableRequireAssignStorageBlockStatic {cfg : Config} {stele stele' :
   refine ExecBlock.consNormal (ExecStmt.requireTrue hguard) ?_
   exact ExecBlock.consStatic (ExecStmt.assignStatic hrhs hassign hperm)
 
-/-- A successful storage assignment requires write permission. -/
-theorem execStmt_assign_perm {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
+/-- A successful storage assignment requires a frame that is not static. -/
+theorem execStmt_assign_perm {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {rhs : Expr}
     (h : ExecStmt fork cfg stele evm (.assign .storage slot rhs) (.ok stele' evm')) :
-    evm.executionEnv.perm = true := by
+    evm.message.isStatic = false := by
   cases h with
   | assign hp _ _ => simpa using hp
 
 /-- Evaluating a storage assignment determines both its writable and static outcomes. -/
-theorem execStmt_assign_storage {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
+theorem execStmt_assign_storage {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {rhs : Expr} {value : Value}
     (heval : evalExpr? cfg stele evm rhs = .ok value)
     (hassign : assignStorageRef? cfg stele evm .storage slot value = .ok (stele', evm')) :
     ExecStmt fork cfg stele evm (.assign .storage slot rhs)
-      (if evm.executionEnv.perm then .ok stele' evm' else .staticViolation) := by
-  cases hp : evm.executionEnv.perm with
-  | false => exact ExecStmt.assignStatic heval hassign hp
-  | true => exact ExecStmt.assign (Or.inr hp) heval hassign
+      (if evm.message.isStatic then .staticViolation else .ok stele' evm') := by
+  cases hp : evm.message.isStatic with
+  | true => exact ExecStmt.assignStatic heval hassign hp
+  | false => exact ExecStmt.assign (Or.inr hp) heval hassign
 
 /-- Select the static outcome of a storage assignment without assuming a successful write. -/
-theorem execStmt_assign_static {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
+theorem execStmt_assign_static {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {rhs : Expr}
     (h : ExecStmt fork cfg stele evm (.assign .storage slot rhs)
-      (if evm.executionEnv.perm then .ok stele' evm' else .staticViolation))
-    (hperm : evm.executionEnv.perm = false) :
+      (if evm.message.isStatic then .staticViolation else .ok stele' evm'))
+    (hperm : evm.message.isStatic = true) :
     ExecStmt fork cfg stele evm (.assign .storage slot rhs) .staticViolation := by
-  simpa only [hperm, Bool.false_eq_true, if_false] using h
+  simpa only [hperm, if_true] using h
 
 /-- The non-payable guard passes but the second `require(guard)` fails: the block reverts. -/
 theorem nonpayableSecondRequireReverts {cfg : Config} {stele : Frame}
-    {evm : EVM.State} {guard : Expr} {rest : List Stmt}
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩)
+    {evm : Evm fork Meter} {guard : Expr} {rest : List Stmt}
+    (hwv : evm.message.value = (0 : U256))
     (hguard : evalExpr? cfg stele evm guard = .ok (.bool false)) :
     ExecBlock fork cfg stele evm
       (.require (.binary .eq (.env .callvalue) (.intLit 0)) :: .require guard :: rest)
@@ -132,23 +134,23 @@ theorem nonpayableSecondRequireReverts {cfg : Config} {stele : Frame}
   exact ExecBlock.consRevert (ExecStmt.requireFalse hguard)
 
 /-- A singleton `storage := rhs` block, evaluating and assigning in one step. -/
-theorem assignStorageBlock {cfg : Config} {stele : Frame} {evm evm' : EVM.State}
+theorem assignStorageBlock {cfg : Config} {stele : Frame} {evm evm' : Evm fork Meter}
     {rhs : Expr} {ref : StorageRef} {value : Value}
     (hrhs : evalExpr? cfg stele evm rhs = .ok value)
     (hassign : assignStorageRef? cfg stele evm .storage ref value = .ok (stele, evm'))
-    (hperm : evm.executionEnv.perm = true) :
+    (hperm : evm.message.isStatic = false) :
     ExecBlock fork cfg stele evm [ .assign .storage ref rhs ] (.ok stele evm') := by
   exact ExecBlock.consNormal (ExecStmt.assign (Or.inr hperm) hrhs hassign) ExecBlock.nil
 
 /-- A single-expression `return` evaluates its one operand into a singleton value list. -/
-theorem evalExprs?_singleton {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem evalExprs?_singleton {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {e : Expr} {v : Value} (h : evalExpr? cfg stele evm e = .ok v) :
     evalExprs? cfg stele evm [e] = .ok [v] := by
   simp only [evalExprs?, h, bind, EvalResult.bind, pure]
 
 theorem nonpayableBytesLiteralBodyReturns {cfg : Config} {imms : Store} {contract : ContractDecl}
-    (evm : EVM.State) (locals : Store) (bytes : ByteArray)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+    (evm : Evm fork Meter) (locals : Store) (bytes : ByteArray)
+    (h : evm.message.value = (0 : U256)) :
     ExecTransitionBody fork cfg contract evm locals
       [ .require (.binary .eq (.env .callvalue) (.intLit 0)),
         .return [.bytesLit bytes] ]
@@ -158,8 +160,8 @@ theorem nonpayableBytesLiteralBodyReturns {cfg : Config} {imms : Store} {contrac
       ExecBlock.consReturn (ExecStmt.return (evalExprs?_singleton (by simp [evalExpr?, pure])))
 
 theorem nonpayableReturnExprBodyReturns {cfg : Config} {imms : Store} {contract : ContractDecl}
-    {evm : EVM.State} {locals : Store} {expr : Expr} {value : Value}
-    (h : evm.executionEnv.weiValue = ⟨0⟩)
+    {evm : Evm fork Meter} {locals : Store} {expr : Expr} {value : Value}
+    (h : evm.message.value = (0 : U256))
     (heval : evalExpr? cfg { contract := contract, locals := locals, immutables := imms } evm expr = .ok value) :
     ExecTransitionBody fork cfg contract evm locals
       [ .require (.binary .eq (.env .callvalue) (.intLit 0)),
@@ -170,8 +172,8 @@ theorem nonpayableReturnExprBodyReturns {cfg : Config} {imms : Store} {contract 
       ExecBlock.consReturn (ExecStmt.return (evalExprs?_singleton heval))
 
 theorem nonpayableIntLiteralBodyReturns {cfg : Config} {imms : Store} {contract : ContractDecl}
-    (evm : EVM.State) (locals : Store) (n : Int)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+    (evm : Evm fork Meter) (locals : Store) (n : Int)
+    (h : evm.message.value = (0 : U256)) :
     ExecTransitionBody fork cfg contract evm locals
       [ .require (.binary .eq (.env .callvalue) (.intLit 0)),
         .return [.intLit n] ]
@@ -179,8 +181,8 @@ theorem nonpayableIntLiteralBodyReturns {cfg : Config} {imms : Store} {contract 
   exact nonpayableReturnExprBodyReturns h (by simp [evalExpr?, pure])
 
 theorem nonpayableFixedBytesLiteralBodyReturns {cfg : Config} {imms : Store} {contract : ContractDecl}
-    (evm : EVM.State) (locals : Store) (n : Fin 32) (bytes : List UInt8)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+    (evm : Evm fork Meter) (locals : Store) (n : Fin 32) (bytes : List UInt8)
+    (h : evm.message.value = (0 : U256)) :
     ExecTransitionBody fork cfg contract evm locals
       [ .require (.binary .eq (.env .callvalue) (.intLit 0)),
         .return [.fixedBytesLit n bytes] ]
@@ -189,27 +191,17 @@ theorem nonpayableFixedBytesLiteralBodyReturns {cfg : Config} {imms : Store} {co
 
 /-! ## Source values -/
 
-abbrev uint256Value (w : UInt256) : Value :=
+abbrev uint256Value (w : U256) : Value :=
   .int (Int.ofNat w.toNat)
 
-theorem evalExpr_timestampModUint32 {cfg : Config} {stele : Frame} (evm : EVM.State) :
+theorem evalExpr_timestampModUint32 {cfg : Config} {stele : Frame} (evm : Evm fork Meter) :
     evalExpr? cfg stele evm
       (.inRange (.uint ⟨32, by decide⟩)
         (.binary .mod (.env .timestamp) (.intLit ((2 : Int) ^ 32)))) =
-      .ok (.int (Int.ofNat (UInt256.ofNat evm.executionEnv.header.timestamp).toNat %
+      .ok (.int (Int.ofNat evm.message.blockEnv.timestamp.toNat %
         ((2 : Int) ^ 32))) := by
-  simp only [evalExpr?, envValue, EvalResult.bind, bind, pure, evalBinaryOp?]
+  simp only [evalExpr?, envValue, EvalResult.ofOption, EvalResult.bind, bind, pure, evalBinaryOp?]
   norm_num
-  intro _hbad
-  have hnonneg :
-      0 ≤ Int.ofNat (UInt256.ofNat evm.executionEnv.header.timestamp).toNat %
-        (4294967296 : Int) := by
-    exact Int.emod_nonneg _ (by norm_num)
-  have hlt :
-      Int.ofNat (UInt256.ofNat evm.executionEnv.header.timestamp).toNat %
-          (4294967296 : Int) <
-        4294967296 := by
-    exact Int.emod_lt_of_pos _ (by norm_num)
   omega
 
 /-! ## Internal calls -/
@@ -219,7 +211,7 @@ theorem evalExpr_timestampModUint32 {cfg : Config} {stele : Frame} (evm : EVM.St
 This packages `ExecStmt.internalCallReturn` for the common case where an externally callable
 `TransitionDecl` is also the target of an internal call.  The callee body proof can be reused as an
 `ExecTransitionBody`, while the conclusion exposes the caller-local `retVar` update directly. -/
-theorem internalCallTransitionReturn {cfg : Config} {caller : Frame} {evm calleeEvm : EVM.State}
+theorem internalCallTransitionReturn {cfg : Config} {caller : Frame} {evm calleeEvm : Evm fork Meter}
     {name retVar : Ident} {args : List Expr} {argVals : List Value}
     {callee : TransitionDecl} {locals : Store} {calleeStele : Frame} {value : Value}
     (hargs : evalExprs? cfg caller evm args = .ok argVals)
@@ -229,7 +221,7 @@ theorem internalCallTransitionReturn {cfg : Config} {caller : Frame} {evm callee
       (.returned calleeStele calleeEvm (some [value])) caller.immutables) :
     ExecStmt fork cfg caller evm (.internalCall name args retVar)
       (.ok { caller with locals := caller.locals.insert retVar value } calleeEvm) := by
-  simpa [TransitionDecl.toCallable, ExecTransitionBody, resumeAfterInternalCall] using
+  simpa [TransitionDecl.toCallable, ExecTransitionBody, resumeAfterInternalCall, collapseReturns] using
     ExecStmt.internalCallReturn (cfg := cfg) (stele := caller) (evm := evm) (name := name)
       (args := args) (retVar := retVar) (argVals := argVals) (callee := callee.toCallable)
       (locals := locals) (calleeStele := calleeStele) (calleeEvm := calleeEvm)
@@ -237,7 +229,7 @@ theorem internalCallTransitionReturn {cfg : Config} {caller : Frame} {evm callee
       (by simpa [ExecTransitionBody, TransitionDecl.toCallable] using hbody)
 
 /-- If an internal call's transition body reverts, the internal-call statement reverts. -/
-theorem internalCallTransitionRevert {cfg : Config} {caller : Frame} {evm : EVM.State}
+theorem internalCallTransitionRevert {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
     {name retVar : Ident} {args : List Expr} {argVals : List Value}
     {callee : TransitionDecl} {locals : Store}
     (hargs : evalExprs? cfg caller evm args = .ok argVals)
@@ -253,7 +245,7 @@ theorem internalCallTransitionRevert {cfg : Config} {caller : Frame} {evm : EVM.
 
 /-- `FunctionDecl` analogue of `internalCallTransitionReturn`, for internal/private Solidity
 helper calls. -/
-theorem internalCallFunctionReturn {cfg : Config} {caller : Frame} {evm calleeEvm : EVM.State}
+theorem internalCallFunctionReturn {cfg : Config} {caller : Frame} {evm calleeEvm : Evm fork Meter}
     {name retVar : Ident} {args : List Expr} {argVals : List Value}
     {callee : FunctionDecl} {locals : Store} {calleeStele : Frame} {value : Option (List Value)}
     (hargs : evalExprs? cfg caller evm args = .ok argVals)
@@ -271,7 +263,7 @@ theorem internalCallFunctionReturn {cfg : Config} {caller : Frame} {evm calleeEv
     (by simpa [FunctionDecl.toCallable] using hbody)
 
 /-- If an internal/private Solidity helper's body reverts, the internal-call statement reverts. -/
-theorem internalCallFunctionRevert {cfg : Config} {caller : Frame} {evm : EVM.State}
+theorem internalCallFunctionRevert {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
     {name retVar : Ident} {args : List Expr} {argVals : List Value}
     {callee : FunctionDecl} {locals : Store}
     (hargs : evalExprs? cfg caller evm args = .ok argVals)
@@ -289,16 +281,16 @@ theorem internalCallFunctionRevert {cfg : Config} {caller : Frame} {evm : EVM.St
 
 /-- A one-statement typed external call reverts when the raw call returns `success = false`. -/
 theorem externalCallFailure {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hreceiver :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (false, evm', out) perm)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
       .reverted := by
@@ -307,17 +299,17 @@ theorem externalCallFailure {cfg : Config} {C : ContractDecl} {imms : Store}
 
 /-- A one-statement typed external call succeeds and stores the decoded return value. -/
 theorem externalCallSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool} {value : List Value}
     (hreceiver :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = some value)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
       (.ok { contract := C, locals := locals.insert retVar (collapseReturns value), immutables := imms } evm') := by
@@ -328,17 +320,17 @@ theorem externalCallSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
 /-- If a typed external call succeeds but its return bytes fail ABI decoding, the source statement
 reverts. -/
 theorem externalCallDecodeRevert {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hreceiver :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = none)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
       .reverted := by
@@ -347,8 +339,8 @@ theorem externalCallDecodeRevert {cfg : Config} {C : ContractDecl} {imms : Store
 
 /-- A guarded typed external call reverts when the raw call returns `success = false`. -/
 theorem checkedExternalCallFailure {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -357,9 +349,9 @@ theorem checkedExternalCallFailure {cfg : Config} {C : ContractDecl} {imms : Sto
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (false, evm', out) perm)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize receiver) (.intLit 0)),
         .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
@@ -369,8 +361,8 @@ theorem checkedExternalCallFailure {cfg : Config} {C : ContractDecl} {imms : Sto
 
 /-- A guarded typed external call succeeds and stores the decoded return value. -/
 theorem checkedExternalCallSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool} {value : List Value}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -379,10 +371,10 @@ theorem checkedExternalCallSuccess {cfg : Config} {C : ContractDecl} {imms : Sto
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = some value)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize receiver) (.intLit 0)),
         .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
@@ -393,8 +385,8 @@ theorem checkedExternalCallSuccess {cfg : Config} {C : ContractDecl} {imms : Sto
 /-- A guarded typed external call reverts when the successful subcall's return bytes do not
 decode. -/
 theorem checkedExternalCallDecodeRevert {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver : Expr} {retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver : Expr} {retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -403,10 +395,10 @@ theorem checkedExternalCallDecodeRevert {cfg : Config} {C : ContractDecl} {imms 
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver = .ok (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = none)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize receiver) (.intLit 0)),
         .externalCall receiver name (.intLit sendVal) args retVar (perm := perm) ]
@@ -415,7 +407,7 @@ theorem checkedExternalCallDecodeRevert {cfg : Config} {C : ContractDecl} {imms 
   exact externalCallDecodeRevert (hperm := hperm) hreceiver hargs hcall hdec
 
 /-- A guarded typed external call reverts before the call when the extcodesize guard is false. -/
-theorem checkedExternalCallNoCode {cfg : Config} {C : ContractDecl} {imms : Store} {evm : EVM.State}
+theorem checkedExternalCallNoCode {cfg : Config} {C : ContractDecl} {imms : Store} {evm : Evm fork Meter}
     {locals : Store} {receiver : Expr} {retVar name : Ident} {sendVal : Int}
     {args : List Expr} {perm : Bool}
     (hguard :
@@ -430,16 +422,16 @@ theorem checkedExternalCallNoCode {cfg : Config} {C : ContractDecl} {imms : Stor
 /-- A one-statement typed external call through an address-valued local succeeds and stores the
 decoded return value. -/
 theorem externalCallVarSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool} {value : List Value}
     (hreceiver : locals.get? receiver = some (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = some value)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .externalCall (.var receiver) name (.intLit sendVal) args retVar (perm := perm) ]
       (.ok { contract := C, locals := locals.insert retVar (collapseReturns value), immutables := imms } evm') := by
@@ -451,8 +443,8 @@ theorem externalCallVarSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
 /-- A guarded typed external call through an address-valued local reverts when the raw call
 returns `success = false`. -/
 theorem checkedExternalCallVarFailure {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -460,9 +452,9 @@ theorem checkedExternalCallVarFailure {cfg : Config} {C : ContractDecl} {imms : 
     (hreceiver : locals.get? receiver = some (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (false, evm', out) perm)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize (.var receiver)) (.intLit 0)),
         .externalCall (.var receiver) name (.intLit sendVal) args retVar (perm := perm) ]
@@ -476,8 +468,8 @@ theorem checkedExternalCallVarFailure {cfg : Config} {C : ContractDecl} {imms : 
 /-- A guarded typed external call through an address-valued local succeeds and stores the decoded
 return value. -/
 theorem checkedExternalCallVarSuccess {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool} {value : List Value}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -485,10 +477,10 @@ theorem checkedExternalCallVarSuccess {cfg : Config} {C : ContractDecl} {imms : 
     (hreceiver : locals.get? receiver = some (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = some value)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize (.var receiver)) (.intLit 0)),
         .externalCall (.var receiver) name (.intLit sendVal) args retVar (perm := perm) ]
@@ -502,8 +494,8 @@ theorem checkedExternalCallVarSuccess {cfg : Config} {C : ContractDecl} {imms : 
 /-- A guarded typed external call through an address-valued local reverts when the successful
 subcall's return bytes do not decode. -/
 theorem checkedExternalCallVarDecodeRevert {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
-    {receiver retVar name : Ident} {target : AccountAddress} {sendVal : Int}
+    {evm evm' : Evm fork Meter} {locals : Store}
+    {receiver retVar name : Ident} {target : Address} {sendVal : Int}
     {args : List Expr} {argVals : List Value} {out : ByteArray} {perm : Bool}
     (hguard :
       evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm
@@ -511,10 +503,10 @@ theorem checkedExternalCallVarDecodeRevert {cfg : Config} {C : ContractDecl} {im
     (hreceiver : locals.get? receiver = some (.address target))
     (hargs : evalExprs? cfg { contract := C, locals := locals, immutables := imms } evm args = .ok argVals)
     (hcall :
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+      typedCallViaEVM fork cfg evm target name sendVal argVals
         (true, evm', out) perm)
     (hdec : cfg.externalABI.decode? name out = none)
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .require (.binary .gt (.extCodeSize (.var receiver)) (.intLit 0)),
         .externalCall (.var receiver) name (.intLit sendVal) args retVar (perm := perm) ]
@@ -526,7 +518,7 @@ theorem checkedExternalCallVarDecodeRevert {cfg : Config} {C : ContractDecl} {im
     hargs hcall hdec
 
 /-- A guarded typed external call reverts before the call when the extcodesize guard is false. -/
-theorem checkedExternalCallVarNoCode {cfg : Config} {C : ContractDecl} {imms : Store} {evm : EVM.State}
+theorem checkedExternalCallVarNoCode {cfg : Config} {C : ContractDecl} {imms : Store} {evm : Evm fork Meter}
     {locals : Store} {receiver retVar name : Ident} {sendVal : Int}
     {args : List Expr} {perm : Bool}
     (hguard :
@@ -543,20 +535,20 @@ theorem checkedExternalCallVarNoCode {cfg : Config} {C : ContractDecl} {imms : S
 /-- A low-level call followed by `require cond` succeeds when the call returns `success = true` and
 the post-call condition evaluates to `true` in the frame containing `(okVar, dataVar)`. -/
 theorem lowLevelCallSuccessThenRequireTrue {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
+    {evm evm' : Evm fork Meter} {locals : Store}
     {receiver eth cdata requireCond : Expr} {okVar dataVar : Ident}
-    {target : AccountAddress} {sendVal : Int} {calldata out : ByteArray}
+    {target : Address} {sendVal : Int} {calldata out : ByteArray}
     (hreceiver : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver =
       .ok (.address target))
     (heth : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm eth = .ok (.int sendVal))
     (hdata : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm cdata =
       .ok (.bytes calldata))
-    (hcall : callViaEVM fork evm (EVM.address target) sendVal calldata (true, evm', out))
+    (hcall : callViaEVM fork evm target sendVal calldata (true, evm', out))
     (hrequire :
       evalExpr? cfg
         { contract := C, locals := (locals.insert okVar (.bool true)).insert dataVar (.bytes out), immutables := imms }
         evm' requireCond = .ok (.bool true))
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .lowLevelCall receiver eth cdata okVar dataVar,
         .require requireCond ]
@@ -572,20 +564,20 @@ theorem lowLevelCallSuccessThenRequireTrue {cfg : Config} {C : ContractDecl} {im
 /-- A low-level call followed by `require cond` reverts when the call returns `success = false` and
 the post-call condition evaluates to `false` in the frame containing `(okVar, dataVar)`. -/
 theorem lowLevelCallFailureThenRequireFalse {cfg : Config} {C : ContractDecl} {imms : Store}
-    {evm evm' : EVM.State} {locals : Store}
+    {evm evm' : Evm fork Meter} {locals : Store}
     {receiver eth cdata requireCond : Expr} {okVar dataVar : Ident}
-    {target : AccountAddress} {sendVal : Int} {calldata out : ByteArray}
+    {target : Address} {sendVal : Int} {calldata out : ByteArray}
     (hreceiver : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm receiver =
       .ok (.address target))
     (heth : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm eth = .ok (.int sendVal))
     (hdata : evalExpr? cfg { contract := C, locals := locals, immutables := imms } evm cdata =
       .ok (.bytes calldata))
-    (hcall : callViaEVM fork evm (EVM.address target) sendVal calldata (false, evm', out))
+    (hcall : callViaEVM fork evm target sendVal calldata (false, evm', out))
     (hrequire :
       evalExpr? cfg
         { contract := C, locals := (locals.insert okVar (.bool false)).insert dataVar (.bytes out), immutables := imms }
         evm' requireCond = .ok (.bool false))
-    (hperm : EVM.wordOfInt sendVal = ⟨0⟩ ∨ evm.executionEnv.perm = true) :
+    (hperm : U256.fromSigned sendVal = (0 : U256) ∨ evm.message.isStatic = false) :
     ExecBlock fork cfg { contract := C, locals := locals, immutables := imms } evm
       [ .lowLevelCall receiver eth cdata okVar dataVar,
         .require requireCond ]
@@ -599,7 +591,7 @@ theorem lowLevelCallFailureThenRequireFalse {cfg : Config} {C : ContractDecl} {i
 
 /-- **Hoare while-rule for the Stele semantics** — the loop analog of the EVM `RD.loop`.
 
-    A variant-indexed invariant `P : ℕ → Store → Prop` (`P v L` = "invariant holds with `v`
+    A variant-indexed invariant `P : Nat → Store → Prop` (`P v L` = "invariant holds with `v`
     iterations to go") that
     * makes the loop condition **false** at variant `0` (`hfalse`),
     * makes it **true** at `v+1` (`htrue`), and
@@ -607,8 +599,8 @@ theorem lowLevelCallFailureThenRequireFalse {cfg : Config} {C : ContractDecl} {i
       (`hstep`),
     drives the `while` to a final store satisfying `P 0`, from any starting variant.  The EVM state
     and contract are loop-invariant; only the locals change (an Stele loop touches no EVM state). -/
-theorem execWhile_var {cfg : Config} {C : ContractDecl} {imms : Store} {evm : EVM.State}
-    {cond : Expr} {body : List Stmt} (P : ℕ → Stele.Store → Prop)
+theorem execWhile_var {cfg : Config} {C : ContractDecl} {imms : Store} {evm : Evm fork Meter}
+    {cond : Expr} {body : List Stmt} (P : Nat → Stele.Store → Prop)
     (hfalse : ∀ L, P 0 L →
         evalExpr? cfg { contract := C, locals := L, immutables := imms } evm cond = .ok (.bool false))
     (htrue : ∀ v L, P (v + 1) L →
@@ -634,8 +626,8 @@ theorem execWhile_var {cfg : Config} {C : ContractDecl} {imms : Store} {evm : EV
     (`hstep`), drives the loop to a final store satisfying `P 0`.  Wrap with `ExecStmt.for hinit …`
     (running `init`) to get a full `ExecStmt (.for …)`.  As in `execWhile_var`, the EVM state and
     contract are loop-invariant; only the locals change. -/
-theorem execFor_var {cfg : Config} {C : ContractDecl} {imms : Store} {evm : EVM.State}
-    {condExpr : Expr} {post body : List Stmt} (P : ℕ → Stele.Store → Prop)
+theorem execFor_var {cfg : Config} {C : ContractDecl} {imms : Store} {evm : Evm fork Meter}
+    {condExpr : Expr} {post body : List Stmt} (P : Nat → Stele.Store → Prop)
     (hfalse : ∀ L, P 0 L →
         evalExpr? cfg { contract := C, locals := L, immutables := imms } evm condExpr = .ok (.bool false))
     (htrue : ∀ v L, P (v + 1) L →
@@ -663,7 +655,7 @@ This is the `execFor_var` variant needed by loops whose body may either fall thr
 `continue`, and whose body/post can update the EVM state.  A body `continue` still runs `post`, as
 Solidity `for` loops do. -/
 theorem execFor_var_state_continue {cfg : Config} {C : ContractDecl} {imms : Store}
-    {condExpr : Expr} {post body : List Stmt} (P : ℕ → Stele.Store → EVM.State → Prop)
+    {condExpr : Expr} {post body : List Stmt} (P : Nat → Stele.Store → Evm fork Meter → Prop)
     (hfalse : ∀ L evm, P 0 L evm →
         evalExpr? cfg { contract := C, locals := L, immutables := imms } evm condExpr = .ok (.bool false))
     (htrue : ∀ v L evm, P (v + 1) L evm →
@@ -703,7 +695,7 @@ result.  Every premise of these statements is an equation about a function (`eva
 `assignStorageRef?`), so the successful alternative pins the intermediate values. -/
 
 /-- The EVM state a result carries, if any. Rejections and exceptional outcomes carry none. -/
-def resultState? : ExecResult → Option EVM.State
+def resultState? : ExecResult fork Meter → Option (Evm fork Meter)
   | .returned _ evm _ => some evm
   | .ok _ evm => some evm
   | .break _ evm => some evm
@@ -713,22 +705,22 @@ def resultState? : ExecResult → Option EVM.State
   | .decodingFailed => none
   | .staticViolation => none
 
-@[simp] theorem resultState?_returned (stele : Frame) (evm : EVM.State) (v : Option (List Value)) :
+@[simp] theorem resultState?_returned (stele : Frame) (evm : Evm fork Meter) (v : Option (List Value)) :
     resultState? (.returned stele evm v) = some evm := rfl
-@[simp] theorem resultState?_ok (stele : Frame) (evm : EVM.State) :
+@[simp] theorem resultState?_ok (stele : Frame) (evm : Evm fork Meter) :
     resultState? (.ok stele evm) = some evm := rfl
-@[simp] theorem resultState?_break (stele : Frame) (evm : EVM.State) :
+@[simp] theorem resultState?_break (stele : Frame) (evm : Evm fork Meter) :
     resultState? (.break stele evm) = some evm := rfl
-@[simp] theorem resultState?_continue (stele : Frame) (evm : EVM.State) :
+@[simp] theorem resultState?_continue (stele : Frame) (evm : Evm fork Meter) :
     resultState? (.continue stele evm) = some evm := rfl
-@[simp] theorem resultState?_reverted : resultState? .reverted = none := rfl
-@[simp] theorem resultState?_noMatch : resultState? .noMatch = none := rfl
-@[simp] theorem resultState?_decodingFailed : resultState? .decodingFailed = none := rfl
-@[simp] theorem resultState?_staticViolation : resultState? .staticViolation = none := rfl
+@[simp] theorem resultState?_reverted : resultState? (.reverted : ExecResult fork Meter) = none := rfl
+@[simp] theorem resultState?_noMatch : resultState? (.noMatch : ExecResult fork Meter) = none := rfl
+@[simp] theorem resultState?_decodingFailed : resultState? (.decodingFailed : ExecResult fork Meter) = none := rfl
+@[simp] theorem resultState?_staticViolation : resultState? (.staticViolation : ExecResult fork Meter) = none := rfl
 
 /-- A function body's result carries the state of its block's result. -/
-theorem execFuncBody_block {cfg : Config} {stele : Frame} {evm : EVM.State} {body : List Stmt}
-    {r : ExecResult} (h : ExecFuncBody fork cfg stele evm body r) :
+theorem execFuncBody_block {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {body : List Stmt}
+    {r : ExecResult fork Meter} (h : ExecFuncBody fork cfg stele evm body r) :
     ∃ r', ExecBlock fork cfg stele evm body r' ∧ resultState? r' = resultState? r := by
   cases h with
   | execBlockOK hb => exact ⟨_, hb, rfl⟩
@@ -739,8 +731,8 @@ theorem execFuncBody_block {cfg : Config} {stele : Frame} {evm : EVM.State} {bod
   | execBlockStatic hb => exact ⟨_, hb, rfl⟩
 
 /-- A block opening with `require c` either reverted or passed the check unchanged. -/
-theorem execBlock_require_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {c : Expr}
-    {rest : List Stmt} {r : ExecResult} (h : ExecBlock fork cfg stele evm (.require c :: rest) r) :
+theorem execBlock_require_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {c : Expr}
+    {rest : List Stmt} {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm (.require c :: rest) r) :
     r = .reverted ∨ (evalExpr? cfg stele evm c = .ok (.bool true) ∧ ExecBlock fork cfg stele evm rest r) := by
   cases h with
   | consNormal hst hrest => cases hst with | requireTrue hc => exact Or.inr ⟨hc, hrest⟩
@@ -751,8 +743,8 @@ theorem execBlock_require_cons {cfg : Config} {stele : Frame} {evm : EVM.State} 
   | consStatic hst => cases hst
 
 /-- A block opening with a `let` either reverted or bound the evaluated value. -/
-theorem execBlock_letDecl_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {name : Ident}
-    {ty : Option ABIType} {e : Expr} {rest : List Stmt} {r : ExecResult}
+theorem execBlock_letDecl_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {name : Ident}
+    {ty : Option ABIType} {e : Expr} {rest : List Stmt} {r : ExecResult fork Meter}
     (h : ExecBlock fork cfg stele evm (.letDecl name ty e :: rest) r) :
     r = .reverted ∨ ∃ v, evalExpr? cfg stele evm e = .ok v ∧
       ExecBlock fork cfg { stele with locals := stele.locals.insert name v } evm rest r := by
@@ -766,8 +758,8 @@ theorem execBlock_letDecl_cons {cfg : Config} {stele : Frame} {evm : EVM.State} 
 
 /-- A block opening with an assignment either reverted, halted in static mode, or performed the
     write. -/
-theorem execBlock_assign_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {origin : VarOrigin}
-    {ref : StorageRef} {e : Expr} {rest : List Stmt} {r : ExecResult}
+theorem execBlock_assign_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {origin : VarOrigin}
+    {ref : StorageRef} {e : Expr} {rest : List Stmt} {r : ExecResult fork Meter}
     (h : ExecBlock fork cfg stele evm (.assign origin ref e :: rest) r) :
     r = .reverted ∨ r = .staticViolation ∨
       ∃ v stele' evm', evalExpr? cfg stele evm e = .ok v ∧
@@ -783,8 +775,8 @@ theorem execBlock_assign_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {
   | consStatic _ => exact Or.inr (Or.inl rfl)
 
 /-- A block opening with `emit` either reverted, halted in static mode, or continued unchanged. -/
-theorem execBlock_emit_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {name : Ident}
-    {args : List Expr} {rest : List Stmt} {r : ExecResult}
+theorem execBlock_emit_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {name : Ident}
+    {args : List Expr} {rest : List Stmt} {r : ExecResult fork Meter}
     (h : ExecBlock fork cfg stele evm (.emit name args :: rest) r) :
     r = .reverted ∨ r = .staticViolation ∨ ExecBlock fork cfg stele evm rest r := by
   cases h with
@@ -797,8 +789,8 @@ theorem execBlock_emit_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {na
 
 /-- A block opening with `return` either reverted or returned the evaluated values from the
     current state. -/
-theorem execBlock_return_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {es : List Expr}
-    {rest : List Stmt} {r : ExecResult} (h : ExecBlock fork cfg stele evm (.return es :: rest) r) :
+theorem execBlock_return_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {es : List Expr}
+    {rest : List Stmt} {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm (.return es :: rest) r) :
     r = .reverted ∨ ∃ vs, evalExprs? cfg stele evm es = .ok vs ∧ r = .returned stele evm (some vs) := by
   cases h with
   | consNormal hst _ => cases hst
@@ -812,7 +804,7 @@ theorem execBlock_return_cons {cfg : Config} {stele : Frame} {evm : EVM.State} {
 
 /-- Append helper: if `s1` falls through to `(f1, e1)`, running `s2` from there is running `s1 ++ s2`. -/
 theorem execBlock_append {cfg : Config} {s2 : List Stmt} :
-    ∀ {s1 : List Stmt} {f e f1 e1 r}, ExecBlock fork cfg f e s1 (.ok f1 e1) → ExecBlock fork cfg f1 e1 s2 r →
+    ∀ {s1 : List Stmt} {f} {e : Evm fork Meter} {f1 e1 r}, ExecBlock fork cfg f e s1 (.ok f1 e1) → ExecBlock fork cfg f1 e1 s2 r →
       ExecBlock fork cfg f e (s1 ++ s2) r := by
   intro s1
   induction s1 with
@@ -825,7 +817,7 @@ theorem execBlock_append {cfg : Config} {s2 : List Stmt} :
 /-- Append helper: if `s1` *terminates* (any non-`.ok` result), `s1 ++ s2` terminates the same way —
     `s2` never runs. -/
 theorem execBlock_append_term {cfg : Config} {s2 : List Stmt} :
-    ∀ {s1 : List Stmt} {f e r}, ExecBlock fork cfg f e s1 r → (∀ f' e', r ≠ .ok f' e') →
+    ∀ {s1 : List Stmt} {f} {e : Evm fork Meter} {r}, ExecBlock fork cfg f e s1 r → (∀ f' e', r ≠ .ok f' e') →
       ExecBlock fork cfg f e (s1 ++ s2) r := by
   intro s1
   induction s1 with
@@ -841,8 +833,8 @@ theorem execBlock_append_term {cfg : Config} {s2 : List Stmt} :
       | consStatic hstmt => exact ExecBlock.consStatic hstmt
 
 /-- A one-statement block ends as its statement does. -/
-theorem execBlock_singleton {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt}
-    {r : ExecResult} (h : ExecStmt fork cfg stele evm stmt r) : ExecBlock fork cfg stele evm [stmt] r := by
+theorem execBlock_singleton {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt}
+    {r : ExecResult fork Meter} (h : ExecStmt fork cfg stele evm stmt r) : ExecBlock fork cfg stele evm [stmt] r := by
   cases r with
   | ok => exact ExecBlock.consNormal h ExecBlock.nil
   | returned => exact ExecBlock.consReturn h
@@ -864,38 +856,38 @@ result with `ExecFuncBody.execBlockRet` / `.execBlockRevert` to get an `ExecTran
 
 /-- A straight-line `ExecBlock` builder, cursor `(stele, stmts)` over fixed entry `(stele₀, stmts₀)`.
     (A one-field structure so the combinators chain by dot-notation.) -/
-structure ABlock (fork : Ethereum.Fork) (cfg : Config) (evm : EVM.State) (stele₀ : Frame) (stmts₀ : List Stmt)
+structure ABlock (fork : Fork) (cfg : Config) (evm : Evm fork Meter) (stele₀ : Frame) (stmts₀ : List Stmt)
     (stele : Frame) (stmts : List Stmt) : Prop where
   run : ∀ {result}, ExecBlock fork cfg stele evm stmts result → ExecBlock fork cfg stele₀ evm stmts₀ result
 
 /-- Open a builder at the entry frame. -/
-theorem ABlock.start {cfg evm stele stmts} : ABlock fork cfg evm stele stmts stele stmts := ⟨fun h => h⟩
+theorem ABlock.start {cfg} {evm : Evm fork Meter} {stele stmts} : ABlock fork cfg evm stele stmts stele stmts := ⟨fun h => h⟩
 
 /-- A passing `require` (frame unchanged). -/
-theorem ABlock.requireStep {cfg evm stele₀ stmts₀ stele rest} {cond : Expr}
+theorem ABlock.requireStep {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele rest} {cond : Expr}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.require cond :: rest))
     (heval : evalExpr? cfg stele evm cond = .ok (.bool true)) :
     ABlock fork cfg evm stele₀ stmts₀ stele rest :=
   ⟨fun h => prev.run (ExecBlock.consNormal (ExecStmt.requireTrue heval) h)⟩
 
 /-- A `let` binding (advances the cursor's locals). -/
-theorem ABlock.letStep {cfg evm stele₀ stmts₀ stele rest} {name ty expr value}
+theorem ABlock.letStep {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele rest} {name ty expr value}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.letDecl name ty expr :: rest))
     (heval : evalExpr? cfg stele evm expr = .ok value) :
     ABlock fork cfg evm stele₀ stmts₀ { stele with locals := stele.locals.insert name value } rest :=
   ⟨fun h => prev.run (ExecBlock.consNormal (ExecStmt.letDecl heval) h)⟩
 
 /-- An `emit` (frame unchanged; the arguments evaluate). -/
-theorem ABlock.emitStep {cfg evm stele₀ stmts₀ stele rest} {name : Ident} {args : List Expr}
+theorem ABlock.emitStep {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele rest} {name : Ident} {args : List Expr}
     {vals : List Value}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.emit name args :: rest))
     (heval : evalExprs? cfg stele evm args = .ok vals)
-    (hperm : evm.executionEnv.perm = true) :
+    (hperm : evm.message.isStatic = false) :
     ABlock fork cfg evm stele₀ stmts₀ stele rest :=
   ⟨fun h => prev.run (ExecBlock.consNormal (ExecStmt.emit hperm heval) h)⟩
 
 /-- A `while` loop that runs to `.ok` at frame `stele'` (supply the loop fact, e.g. `execWhile_var`). -/
-theorem ABlock.whileStep {cfg evm stele₀ stmts₀ stele stele' rest} {cond body}
+theorem ABlock.whileStep {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele stele' rest} {cond body}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.while cond body :: rest))
     (hwhile : ExecStmt fork cfg stele evm (.while cond body) (.ok stele' evm)) :
     ABlock fork cfg evm stele₀ stmts₀ stele' rest :=
@@ -903,21 +895,21 @@ theorem ABlock.whileStep {cfg evm stele₀ stmts₀ stele stele' rest} {cond bod
 
 /-- A `for` loop that runs to `.ok` at frame `stele'` (supply the loop fact, e.g. `ExecStmt.for`
     composing `init` with `execFor_var`).  The `for` analog of `ABlock.whileStep`. -/
-theorem ABlock.forStep {cfg evm stele₀ stmts₀ stele stele' rest} {init cond post body}
+theorem ABlock.forStep {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele stele' rest} {init cond post body}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.for init cond post body :: rest))
     (hfor : ExecStmt fork cfg stele evm (.for init cond post body) (.ok stele' evm)) :
     ABlock fork cfg evm stele₀ stmts₀ stele' rest :=
   ⟨fun h => prev.run (ExecBlock.consNormal hfor h)⟩
 
 /-- Close with a `return` ⇒ the block returns `value`. -/
-theorem ABlock.returns {cfg evm stele₀ stmts₀ stele rest} {expr value}
+theorem ABlock.returns {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele rest} {expr value}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.return [expr] :: rest))
     (heval : evalExpr? cfg stele evm expr = .ok value) :
     ExecBlock fork cfg stele₀ evm stmts₀ (.returned stele evm (some [value])) :=
   prev.run (ExecBlock.consReturn (ExecStmt.return (evalExprs?_singleton heval)))
 
 /-- Close with a failing `require` ⇒ the block reverts. -/
-theorem ABlock.requireRevert {cfg evm stele₀ stmts₀ stele rest} {cond : Expr}
+theorem ABlock.requireRevert {cfg} {evm : Evm fork Meter} {stele₀ stmts₀ stele rest} {cond : Expr}
     (prev : ABlock fork cfg evm stele₀ stmts₀ stele (.require cond :: rest))
     (heval : evalExpr? cfg stele evm cond = .ok (.bool false)) :
     ExecBlock fork cfg stele₀ evm stmts₀ .reverted :=
@@ -973,11 +965,12 @@ theorem store_get_ne5 (L : Stele.Store) {k1 k2 k3 k4 k5 a : Ident}
 After native storage pointers, `evalExpr? (.storage …)` and `assignStorageRef? .storage` route
 through `resolveStorageRef?` and then through the configured storage backend. The generic lemmas
 use a backend read/write fact; the Solidity-layout specializations collapse scalar leaves to
-`storageLocLoad` and `storageLocStore`. -/
+`storageLocLoad` and `storageLocStore` on the executing account's storage (`ownStorage`), a
+write's result being stored back with `setOwnStorage`. -/
 
 /-- `resolveStorageRef?` for a base that is not a local storage pointer: just `evalStorageRef`
     paired with the declared type from `storageTypeAt?`. -/
-theorem resolveStorageRef?_ok {cfg : Config} {stele : Frame} {evm : EVM.State} {slot : StorageRef}
+theorem resolveStorageRef?_ok {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {slot : StorageRef}
     {er : EvaledStorageRef} {ty : StorageType}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
@@ -988,52 +981,54 @@ theorem resolveStorageRef?_ok {cfg : Config} {stele : Frame} {evm : EVM.State} {
 
 /-- Read a scalar storage reference using a result from any configured backend. -/
 theorem evalExpr_storage_scalar_of_read {cfg : Config}
-    {stele : Frame} {evm : EVM.State} {slot : StorageRef}
+    {stele : Frame} {evm : Evm fork Meter} {slot : StorageRef}
     {er : EvaledStorageRef} {t : ABI.ElemType} {value : Value}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
     (hty : storageTypeAt? stele.contract.storage er = some (.elem t))
-    (hread : cfg.storageBackend.read er (.elem t) evm = .ok value) :
+    (hread : cfg.storageBackend.read er (.elem t) (ownStorage evm) = .ok value) :
     evalExpr? cfg stele evm (.storage slot) = .ok value := by
   rw [evalExpr?]
   simp only [resolveStorageRef?_ok hbase her hty, bind, EvalResult.bind, hread]
 
-/-- Write a storage reference through any configured backend. -/
+/-- Write a storage reference through any configured backend: the backend's result becomes the
+    executing account's storage. -/
 theorem assignStorageRef_storage_of_write {cfg : Config}
-    {stele : Frame} {evm evm' : EVM.State}
+    {stele : Frame} {evm : Evm fork Meter} {s' : SlotMap}
     {slot : StorageRef} {er : EvaledStorageRef} {ty : StorageType} {value : Value}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
     (hty : storageTypeAt? stele.contract.storage er = some ty)
-    (hwrite : cfg.storageBackend.write er ty value evm = .ok evm') :
-    assignStorageRef? cfg stele evm .storage slot value = .ok (stele, evm') := by
+    (hwrite : cfg.storageBackend.write er ty value (ownStorage evm) = .ok s') :
+    assignStorageRef? cfg stele evm .storage slot value =
+      .ok (stele, setOwnStorage evm s') := by
   simp only [assignStorageRef?, resolveStorageRef?_ok hbase her hty,
     hwrite, bind, EvalResult.bind, pure]
 
 /-- A Solidity backend reads an elementary leaf through its physical location. -/
-theorem readStorage?_elem {cfg : Config} {layout : StorageLayout} {evm : EVM.State}
+theorem readStorage?_elem {cfg : Config} {layout : StorageLayout} {s : SlotMap}
     {er : EvaledStorageRef} {t : ABI.ElemType} {loc : StorageLoc}
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc)) :
-    cfg.storageBackend.read er (.elem t) evm = .ok (storageLocLoad evm loc) := by
+    cfg.storageBackend.read er (.elem t) s = .ok (storageLocLoad s loc) := by
   rw [hbackend]
-  exact solidityStorageBackend_read_elem layout er t evm loc hloc
+  exact solidityStorageBackend_read_elem layout er t s loc hloc
 
 /-- A scalar storage read collapses to a single `storageLocLoad`. -/
 theorem evalExpr_storage_scalar {cfg : Config} {layout : StorageLayout}
-    {stele : Frame} {evm : EVM.State} {slot : StorageRef}
+    {stele : Frame} {evm : Evm fork Meter} {slot : StorageRef}
     {er : EvaledStorageRef} {t : ABI.ElemType} {loc : StorageLoc}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
     (hty : storageTypeAt? stele.contract.storage er = some (.elem t))
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc)) :
-    evalExpr? cfg stele evm (.storage slot) = .ok (storageLocLoad evm loc) := by
+    evalExpr? cfg stele evm (.storage slot) = .ok (storageLocLoad (ownStorage evm) loc) := by
    exact evalExpr_storage_scalar_of_read hbase her hty (readStorage?_elem hbackend hloc)
 
 /-- A scalar storage read with an already-normalized `storageLocLoad` value. -/
 theorem evalExpr_storage_scalar_value {cfg : Config} {layout : StorageLayout}
-    {stele : Frame} {evm : EVM.State}
+    {stele : Frame} {evm : Evm fork Meter}
     {slot : StorageRef} {er : EvaledStorageRef} {t : ABI.ElemType} {loc : StorageLoc}
     {value : Value}
     (hbase : stele.locals.get? slot.base = none)
@@ -1041,14 +1036,14 @@ theorem evalExpr_storage_scalar_value {cfg : Config} {layout : StorageLayout}
     (hty : storageTypeAt? stele.contract.storage er = some (.elem t))
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc))
-    (hload : storageLocLoad evm loc = value) :
+    (hload : storageLocLoad (ownStorage evm) loc = value) :
     evalExpr? cfg stele evm (.storage slot) = .ok value := by
   rw [evalExpr_storage_scalar hbase her hty hbackend hloc]
   exact congrArg EvalResult.ok hload
 
 /-- A scalar storage write collapses to a single `storageLocStore`. -/
 theorem assignStorageRef_storage_scalar_value {cfg : Config} {layout : StorageLayout}
-    {stele : Frame} {evm evm' : EVM.State}
+    {stele : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {er : EvaledStorageRef} {ty : StorageType} {loc : StorageLoc} {value : Value}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
@@ -1056,19 +1051,24 @@ theorem assignStorageRef_storage_scalar_value {cfg : Config} {layout : StorageLa
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc))
     (hleaf : (∃ t, ty = .elem t) ∨ (∃ name, ty = .contract name))
-    (hstore : storageLocStore evm loc value = some evm') :
+    (hstore : (storageLocStore (ownStorage evm) loc value).map (setOwnStorage evm) = some evm') :
     assignStorageRef? cfg stele evm .storage slot value = .ok (stele, evm') := by
-  rcases hleaf with ⟨t, rfl⟩ | ⟨name, rfl⟩
-  · simp [assignStorageRef?, resolveStorageRef?_ok hbase her hty, hbackend,
-      solidityStorageBackend, solidityWriteStorage?, solidityLeafLoc?_of_leaf hloc, hstore,
-      EvalResult.ofOption, EvalResult.bind, bind, pure]
-  · simp [assignStorageRef?, resolveStorageRef?_ok hbase her hty, hbackend,
-      solidityStorageBackend, solidityWriteStorage?, solidityLeafLoc?_of_leaf hloc, hstore,
-      EvalResult.ofOption, EvalResult.bind, bind, pure]
+  cases hs : storageLocStore (ownStorage evm) loc value with
+  | none => rw [hs] at hstore; cases hstore
+  | some s' =>
+      rw [hs] at hstore
+      cases hstore
+      rcases hleaf with ⟨t, rfl⟩ | ⟨name, rfl⟩
+      · simp [assignStorageRef?, resolveStorageRef?_ok hbase her hty, hbackend,
+          solidityStorageBackend, solidityWriteStorage?, solidityLeafLoc?_of_leaf hloc, hs,
+          EvalResult.ofOption, EvalResult.bind, bind, pure]
+      · simp [assignStorageRef?, resolveStorageRef?_ok hbase her hty, hbackend,
+          solidityStorageBackend, solidityWriteStorage?, solidityLeafLoc?_of_leaf hloc, hs,
+          EvalResult.ofOption, EvalResult.bind, bind, pure]
 
 /-- A scalar integer storage write collapses to a single `storageLocStore`. -/
 theorem assignStorageRef_storage_scalar {cfg : Config} {layout : StorageLayout}
-    {stele : Frame} {evm evm' : EVM.State}
+    {stele : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {er : EvaledStorageRef} {ty : StorageType} {loc : StorageLoc} {n : Int}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
@@ -1076,12 +1076,12 @@ theorem assignStorageRef_storage_scalar {cfg : Config} {layout : StorageLayout}
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc))
     (hleaf : (∃ t, ty = .elem t) ∨ (∃ name, ty = .contract name))
-    (hstore : storageLocStore evm loc (.int n) = some evm') :
+    (hstore : (storageLocStore (ownStorage evm) loc (.int n)).map (setOwnStorage evm) = some evm') :
     assignStorageRef? cfg stele evm .storage slot (.int n) = .ok (stele, evm') := by
   exact assignStorageRef_storage_scalar_value hbase her hty hbackend hloc hleaf hstore
 
-theorem evalExpr_uint256_vars_positiveOr {cfg : Config} {caller : Frame} (evm : EVM.State)
-    (var0 var1 : Ident) (word0 word1 : UInt256)
+theorem evalExpr_uint256_vars_positiveOr {cfg : Config} {caller : Frame} (evm : Evm fork Meter)
+    (var0 var1 : Ident) (word0 word1 : U256)
     (h0 : caller.locals.get? var0 = some (uint256Value word0))
     (h1 : caller.locals.get? var1 = some (uint256Value word1)) :
     evalExpr? cfg caller evm
@@ -1090,57 +1090,56 @@ theorem evalExpr_uint256_vars_positiveOr {cfg : Config} {caller : Frame} (evm : 
   simp only [evalExpr?, EvalResult.ofOption, h0, h1, EvalResult.bind, bind, pure]
   by_cases hp0 : 0 < word0.toNat <;> simp [evalBinaryOp?, hp0]
 
-theorem evalExpr_uint256_inRange {cfg : Config} {caller : Frame} {evm : EVM.State}
-    {e : Expr} {word : UInt256} (he : evalExpr? cfg caller evm e = .ok (uint256Value word)) :
+theorem evalExpr_uint256_inRange {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
+    {e : Expr} {word : U256} (he : evalExpr? cfg caller evm e = .ok (uint256Value word)) :
     evalExpr? cfg caller evm (.inRange (.uint ⟨256, by decide⟩) e) = .ok (uint256Value word) := by
   simp only [evalExpr?, he, EvalResult.bind, bind, uint256Value]
-  have hbound := word.val.isLt
+  have hbound := word.isLt
   change word.toNat < 2 ^ 256 at hbound
   have hn : ¬ Int.ofNat word.toNat < 0 := by simp only [Int.ofNat_eq_natCast]; omega
   have hh : ¬ Int.ofNat word.toNat ≥ 2 ^ 256 := by simp only [Int.ofNat_eq_natCast]; omega
   simp only [hn, hh, decide_false, Bool.false_or, Bool.false_eq_true, if_false, pure]
 
-theorem evalExpr_uint256_mul {cfg : Config} {caller : Frame} {evm : EVM.State}
-    {lhs rhs : Expr} {a b : UInt256}
+theorem evalExpr_uint256_mul {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
+    {lhs rhs : Expr} {a b : U256}
     (ha : evalExpr? cfg caller evm lhs = .ok (uint256Value a))
     (hb : evalExpr? cfg caller evm rhs = .ok (uint256Value b))
-    (hfit : a.toNat * b.toNat < UInt256.size) :
+    (hfit : a.toNat * b.toNat < 2 ^ 256) :
     evalExpr? cfg caller evm (.inRange (.uint ⟨256, by decide⟩) (.binary .mul lhs rhs)) =
-      .ok (uint256Value (UInt256.mul a b)) := by
+      .ok (uint256Value (mul a b)) := by
   apply evalExpr_uint256_inRange
   simp only [evalExpr?, ha, hb, EvalResult.bind, bind, uint256Value, evalBinaryOp?]
-  rw [u256_mul_toNat, Nat.mod_eq_of_lt hfit]
+  rw [mul_eq_mul, BitVec.toNat_mul, Nat.mod_eq_of_lt hfit]
   simp only [Int.ofNat_eq_natCast, Nat.cast_mul]
 
-theorem evalExpr_uint256_mul_overflow {cfg : Config} {caller : Frame} {evm : EVM.State}
-    {lhs rhs : Expr} {a b : UInt256}
+theorem evalExpr_uint256_mul_overflow {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
+    {lhs rhs : Expr} {a b : U256}
     (ha : evalExpr? cfg caller evm lhs = .ok (uint256Value a))
     (hb : evalExpr? cfg caller evm rhs = .ok (uint256Value b))
-    (hover : UInt256.size ≤ a.toNat * b.toNat) :
+    (hover : 2 ^ 256 ≤ a.toNat * b.toNat) :
     evalExpr? cfg caller evm (.inRange (.uint ⟨256, by
       decide⟩) (.binary .mul lhs rhs)) = .revert := by
   have hge : Int.ofNat (a.toNat * b.toNat) ≥ (2 : Int) ^ 256 := by
-    rw [UInt256.size] at hover
     exact Int.ofNat_le.mpr hover
   simp only [evalExpr?, ha, hb, EvalResult.bind, bind, uint256Value, evalBinaryOp?]
   rw [if_pos]
   simp only [Bool.or_eq_true, decide_eq_true_eq]
   exact Or.inr (by simpa [Nat.cast_mul] using hge)
 
-theorem evalExpr_uint256_sub {cfg : Config} {caller : Frame} {evm : EVM.State}
-    {lhs rhs : Expr} {a b : UInt256}
+theorem evalExpr_uint256_sub {cfg : Config} {caller : Frame} {evm : Evm fork Meter}
+    {lhs rhs : Expr} {a b : U256}
     (ha : evalExpr? cfg caller evm lhs = .ok (uint256Value a))
     (hb : evalExpr? cfg caller evm rhs = .ok (uint256Value b))
     (hle : b.toNat ≤ a.toNat) :
     evalExpr? cfg caller evm (.inRange (.uint ⟨256, by decide⟩) (.binary .sub lhs rhs)) =
-      .ok (uint256Value (UInt256.sub a b)) := by
+      .ok (uint256Value (sub a b)) := by
   apply evalExpr_uint256_inRange
   simp only [evalExpr?, ha, hb, EvalResult.bind, bind, uint256Value, evalBinaryOp?]
-  rw [usub_toNat hle]
+  rw [sub_eq_sub, usub_toNat hle]
   simp only [Int.ofNat_eq_natCast, Int.ofNat_sub hle]
 
-theorem evalExpr_uint256_var_positive {cfg : Config} {frame : Frame} (evm : EVM.State)
-    (name : Ident) (word : UInt256)
+theorem evalExpr_uint256_var_positive {cfg : Config} {frame : Frame} (evm : Evm fork Meter)
+    (name : Ident) (word : U256)
     (hget : frame.locals.get? name = some (.int (Int.ofNat word.toNat))) :
     evalExpr? cfg frame evm (.binary .gt (.var name) (.intLit 0)) =
       .ok (.bool (decide (0 < word.toNat))) := by
@@ -1156,7 +1155,7 @@ theorem frame_eq_of_contract {caller : Frame} {decl : ContractDecl} (h : caller.
   cases himm
   rfl
 
-theorem evalPackedArgs_cons {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem evalPackedArgs_cons {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {ty : ABIType} {e : Expr} {v : Value} {head tailBytes : List UInt8}
     {rest : List (ABIType × Expr)}
     (he : evalExpr? cfg stele evm e = .ok v)
@@ -1166,34 +1165,34 @@ theorem evalPackedArgs_cons {cfg : Config} {stele : Frame} {evm : EVM.State}
   rw [evalPackedArgs?]
   simp only [he, henc, htail, EvalResult.bind, EvalResult.ofOption, bind, pure]
 
-theorem evalPackedArgs_single {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem evalPackedArgs_single {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {ty : ABIType} {e : Expr} {v : Value} {head : List UInt8}
     (he : evalExpr? cfg stele evm e = .ok v)
     (henc : encodePackedValue? ty v = some head) :
     evalPackedArgs? cfg stele evm [(ty, e)] = .ok head := by
   simp [evalPackedArgs?, he, henc, EvalResult.bind, EvalResult.ofOption, bind, pure]
 
-theorem execBlockAppendRevert {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
+theorem execBlockAppendRevert {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {pref suff : List Stmt}
     (hp : ExecBlock fork cfg stele evm pref (.ok stele' evm'))
     (hs : ExecBlock fork cfg stele' evm' suff .reverted) :
     ExecBlock fork cfg stele evm (pref ++ suff) .reverted := by
   exact execBlock_append hp hs
 
-theorem execBlockAppendOk {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
-    {pref suff : List Stmt} {res : ExecResult}
+theorem execBlockAppendOk {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
+    {pref suff : List Stmt} {res : ExecResult fork Meter}
     (hp : ExecBlock fork cfg stele evm pref (.ok stele' evm'))
     (hs : ExecBlock fork cfg stele' evm' suff res) :
     ExecBlock fork cfg stele evm (pref ++ suff) res := by
   exact execBlock_append hp hs
 
-theorem execBlockAppendReverted {cfg : Config} {stele : Frame} {evm : EVM.State}
+theorem execBlockAppendReverted {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
     {pref suff : List Stmt}
     (hp : ExecBlock fork cfg stele evm pref .reverted) :
     ExecBlock fork cfg stele evm (pref ++ suff) .reverted := by
   exact execBlock_append_term hp (by intro _ _ h; cases h)
 
-theorem execBlock_append_ok {cfg : Config} {stele evm stele' evm' result}
+theorem execBlock_append_ok {cfg : Config} {stele} {evm : Evm fork Meter} {stele' evm' result}
     {xs ys : List Stmt}
     (hxs : ExecBlock fork cfg stele evm xs (.ok stele' evm'))
     (hys : ExecBlock fork cfg stele' evm' ys result) :
@@ -1206,37 +1205,37 @@ theorem sliceBytes_nat {out : ByteArray} {start finish : Nat}
       .ok (.bytes (out.extract start finish)) := by
   simp [sliceBytes?, Int.ofNat_eq_natCast, Nat.not_lt.mpr hs, Nat.not_lt.mpr he]
 
-theorem naturalAddSource {cfg frame evm lhs rhs} {a b : Nat}
+theorem naturalAddSource {cfg frame} {evm : Evm fork Meter} {lhs rhs} {a b : Nat}
     (ha : evalExpr? cfg frame evm lhs = .ok (.int (Int.ofNat a)))
     (hb : evalExpr? cfg frame evm rhs = .ok (.int (Int.ofNat b))) :
     evalExpr? cfg frame evm (.binary .add lhs rhs) = .ok (.int (Int.ofNat (a + b))) := by
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?]
   rfl
 
-theorem naturalLeSource {cfg frame evm lhs rhs} {a b : Nat}
+theorem naturalLeSource {cfg frame} {evm : Evm fork Meter} {lhs rhs} {a b : Nat}
     (ha : evalExpr? cfg frame evm lhs = .ok (.int (Int.ofNat a)))
     (hb : evalExpr? cfg frame evm rhs = .ok (.int (Int.ofNat b))) :
     evalExpr? cfg frame evm (.binary .le lhs rhs) = .ok (.bool (decide (a ≤ b))) := by
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?, Int.ofNat_eq_natCast,
     Nat.cast_le]
 
-theorem naturalGeSource {cfg frame evm lhs rhs} {a b : Nat}
+theorem naturalGeSource {cfg frame} {evm : Evm fork Meter} {lhs rhs} {a b : Nat}
     (ha : evalExpr? cfg frame evm lhs = .ok (.int (Int.ofNat a)))
     (hb : evalExpr? cfg frame evm rhs = .ok (.int (Int.ofNat b))) :
     evalExpr? cfg frame evm (.binary .ge lhs rhs) = .ok (.bool (decide (b ≤ a))) := by
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?, Int.ofNat_eq_natCast,
     Nat.cast_le]
 
-theorem localNatSource {cfg : Config} {contract : ContractDecl} {evm : EVM.State}
+theorem localNatSource {cfg : Config} {contract : ContractDecl} {evm : Evm fork Meter}
     {locals : Store} {name : Ident} {n : Nat}
     (hn : locals.get? name = some (.int (Int.ofNat n))) :
     evalExpr? cfg { contract := contract, locals := locals } evm (.var name) =
       .ok (.int (Int.ofNat n)) := by
   simp only [evalExpr?, hn, EvalResult.ofOption]
 
-theorem uint256RangeSourceOk {cfg stele evm expr} {n : Nat}
+theorem uint256RangeSourceOk {cfg stele} {evm : Evm fork Meter} {expr} {n : Nat}
     (he : evalExpr? cfg stele evm expr = .ok (.int (Int.ofNat n)))
-    (hn : n < UInt256.size) :
+    (hn : n < 2 ^ 256) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) expr) =
       .ok (.int (Int.ofNat n)) := by
   have hi0 : ¬ Int.ofNat n < 0 := by simp only [Int.ofNat_eq_natCast]; omega
@@ -1247,9 +1246,9 @@ theorem uint256RangeSourceOk {cfg stele evm expr} {n : Nat}
   simp only [evalExpr?, he, bind, EvalResult.bind, hi0, hi, decide_false, Bool.or_self,
     Bool.false_eq_true, if_false, pure]
 
-theorem uint256RangeSourceOverflow {cfg stele evm expr} {n : Nat}
+theorem uint256RangeSourceOverflow {cfg stele} {evm : Evm fork Meter} {expr} {n : Nat}
     (he : evalExpr? cfg stele evm expr = .ok (.int (Int.ofNat n)))
-    (hn : UInt256.size ≤ n) :
+    (hn : 2 ^ 256 ≤ n) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) expr) = .revert := by
   have hi : Int.ofNat n ≥ 2 ^ 256 := by
     change 2 ^ 256 ≤ n at hn
@@ -1257,73 +1256,73 @@ theorem uint256RangeSourceOverflow {cfg stele evm expr} {n : Nat}
     omega
   simp only [evalExpr?, he, bind, EvalResult.bind, hi, decide_true, Bool.or_true, if_true]
 
-theorem checkedAddSourceOk {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
-    (hno : a.toNat + b.toNat < UInt256.size) :
+theorem checkedAddSourceOk {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
+    (hno : a.toNat + b.toNat < 2 ^ 256) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) (.binary .add lhs rhs)) =
       .ok (.int (Int.ofNat (a + b).toNat)) := by
-  have hw : (a + b).toNat = a.toNat + b.toNat := addWord_toNat a b hno
+  have hw : (a + b).toNat = a.toNat + b.toNat := BitVec.toNat_add_of_lt hno
   rw [hw]
   apply uint256RangeSourceOk ?_ hno
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?]
   rfl
 
-theorem checkedAddSourceOverflow {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
-    (hover : UInt256.size ≤ a.toNat + b.toNat) :
+theorem checkedAddSourceOverflow {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
+    (hover : 2 ^ 256 ≤ a.toNat + b.toNat) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) (.binary .add lhs rhs)) =
       .revert := by
   apply uint256RangeSourceOverflow ?_ hover
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?]
   rfl
 
-theorem checkedMulSourceOk {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
-    (hno : a.toNat * b.toNat < UInt256.size) :
+theorem checkedMulSourceOk {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
+    (hno : a.toNat * b.toNat < 2 ^ 256) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) (.binary .mul lhs rhs)) =
-      .ok (.int (Int.ofNat (UInt256.mul a b).toNat)) := by
-  rw [u256_mul_toNat, Nat.mod_eq_of_lt hno]
+      .ok (.int (Int.ofNat (mul a b).toNat)) := by
+  rw [mul_eq_mul, BitVec.toNat_mul, Nat.mod_eq_of_lt hno]
   apply uint256RangeSourceOk ?_ hno
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?]
   rfl
 
-theorem checkedMulSourceOverflow {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
-    (hover : UInt256.size ≤ a.toNat * b.toNat) :
+theorem checkedMulSourceOverflow {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
+    (hover : 2 ^ 256 ≤ a.toNat * b.toNat) :
     evalExpr? cfg stele evm (.inRange (.uint ⟨256, by decide⟩) (.binary .mul lhs rhs)) =
       .revert := by
   apply uint256RangeSourceOverflow ?_ hover
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?]
   rfl
 
-theorem divSourceOk {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
-    (hn : b ≠ ⟨0⟩) :
+theorem divSourceOk {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
+    (hn : b ≠ (0 : U256)) :
     evalExpr? cfg stele evm (.binary .div lhs rhs) =
-      .ok (.int (Int.ofNat (UInt256.div a b).toNat)) := by
+      .ok (.int (Int.ofNat (div a b).toNat)) := by
   have hz : (b.toNat : Int) ≠ 0 := by
     intro he
     exact hn (uint256_toNat_eq_zero (by omega))
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?,
     udiv_toNat, Int.ofNat_eq_natCast, hz, if_false, Int.natCast_ediv]
 
-theorem subSourceOk {cfg stele evm lhs rhs a b}
-    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (UInt256.toNat a))))
-    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (UInt256.toNat b))))
+theorem subSourceOk {cfg stele} {evm : Evm fork Meter} {lhs rhs} {a b : U256}
+    (ha : evalExpr? cfg stele evm lhs = .ok (.int (Int.ofNat (BitVec.toNat a))))
+    (hb : evalExpr? cfg stele evm rhs = .ok (.int (Int.ofNat (BitVec.toNat b))))
     (hn : b.toNat ≤ a.toNat) :
     evalExpr? cfg stele evm (.binary .sub lhs rhs) =
-      .ok (.int (Int.ofNat (UInt256.sub a b).toNat)) := by
+      .ok (.int (Int.ofNat (sub a b).toNat)) := by
   simp only [evalExpr?, ha, hb, bind, EvalResult.bind, evalBinaryOp?,
-    usub_toNat hn, Int.ofNat_eq_natCast, Int.natCast_sub hn]
+    sub_eq_sub, usub_toNat hn, Int.ofNat_eq_natCast, Int.natCast_sub hn]
 
 theorem execFor_var_state {cfg : Config} {C : ContractDecl}
     {condExpr : Expr} {post body : List Stmt}
-    (P : ℕ → Stele.Store → EVM.State → Prop)
+    (P : Nat → Stele.Store → Evm fork Meter → Prop)
     (hfalse : ∀ L evm, P 0 L evm →
         evalExpr? cfg { contract := C, locals := L } evm condExpr = .ok (.bool false))
     (htrue : ∀ v L evm, P (v + 1) L evm →
@@ -1342,18 +1341,17 @@ theorem execFor_var_state {cfg : Config} {C : ContractDecl}
       exact ⟨L1, evm1, Or.inl hbody, L2, evm2, hpost, hP1⟩)
 
 /-- An address value as an `Expr` literal. -/
-def addressLiteral (a : EVM.Address) : Expr :=
-  .cast (.intLit (Int.ofNat a.toNat)) (.elem .address)
+def addressLiteral (a : Address) : Expr :=
+  .cast (.intLit (Int.ofNat a.toU256.toNat)) (.elem .address)
 
-theorem evalAddressLiteral (cfg : Config) (frame : Frame) (evm : EVM.State) (a : AccountAddress) :
+theorem evalAddressLiteral (cfg : Config) (frame : Frame) (evm : Evm fork Meter) (a : Address) :
     evalExpr? cfg frame evm (addressLiteral a) = .ok (.address a) := by
-  simp only [addressLiteral, evalExpr?, EvalResult.bind, bind, pure, castValue?]
-  erw [if_neg]
-  · simp [EvalResult.ofOption, AccountAddress.ofNat]
-  · exact not_lt.mpr (Int.natCast_nonneg (↑a : Nat))
+  simp [addressLiteral, evalExpr?, EvalResult.bind, bind, pure, castValue?, EvalResult.ofOption,
+    Address.toNat_toU256]
+  rw [if_neg (by omega)]
 
 theorem execBlock_reverted_append {cfg : Config} {s2 : List Stmt} :
-    ∀ {f e s1}, ExecBlock fork cfg f e s1 .reverted →
+    ∀ {f} {e : Evm fork Meter} {s1}, ExecBlock fork cfg f e s1 .reverted →
       ExecBlock fork cfg f e (s1 ++ s2) .reverted := by
   intro f e s1
   induction s1 generalizing f e with
@@ -1374,7 +1372,7 @@ end Reasoning.Theory
 
 namespace Reasoning.Theory
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+open Stele ABI EthLib.Base Reasoning.Theory
 
 set_option autoImplicit false
 set_option maxRecDepth 2000000
@@ -1384,12 +1382,12 @@ theorem evalBinaryOpGtInt (x y : Int) :
     evalBinaryOp? .gt (.int x) (.int y) = .ok (.bool (x > y)) := by
   rfl
 
-theorem evalBinaryOpNeAddress (a b : AccountAddress) :
+theorem evalBinaryOpNeAddress (a b : Address) :
     evalBinaryOp? .ne (.address a) (.address b) =
       .ok (.bool (!(Value.address a == Value.address b))) := by
   rfl
 
-theorem evalExpr_binary_nonshort {cfg stele evm op lhs rhs}
+theorem evalExpr_binary_nonshort {cfg stele} {evm : Evm fork Meter} {op lhs rhs}
     (hand : op ≠ BinaryOp.and) (hor : op ≠ BinaryOp.or) :
     evalExpr? cfg stele evm (.binary op lhs rhs) =
       (do
@@ -1416,26 +1414,26 @@ theorem getElem?_insert_self (locals : Store) (k : Ident) (value : Value) :
   simp
 
 theorem normalizeRawBoolWord_false_of_u256 {word : Nat}
-    (hword : (UInt256.ofNat word).toNat = word) (hzero : UInt256.ofNat word = ⟨0⟩) :
+    (hword : (BitVec.ofNat 256 word).toNat = word) (hzero : BitVec.ofNat 256 word = (0 : U256)) :
     normalizeRawBoolWord? (rawBoolWordValue word) = .ok (.bool false) := by
   have hword0 : word = 0 := by
-    have h := congrArg UInt256.toNat hzero
+    have h := congrArg BitVec.toNat hzero
     simpa [hword] using h
   subst word
   rfl
 
 theorem normalizeRawBoolWord_true_of_u256 {word : Nat}
-    (hword : (UInt256.ofNat word).toNat = word) (hone : UInt256.ofNat word = ⟨1⟩) :
+    (hword : (BitVec.ofNat 256 word).toNat = word) (hone : BitVec.ofNat 256 word = (1 : U256)) :
     normalizeRawBoolWord? (rawBoolWordValue word) = .ok (.bool true) := by
   have hword1 : word = 1 := by
-    have h := congrArg UInt256.toNat hone
+    have h := congrArg BitVec.toNat hone
     simpa [hword] using h
   subst word
   rfl
 
 theorem normalizeRawBoolWord_revert_of_u256 {word : Nat}
-    (hword : (UInt256.ofNat word).toNat = word)
-    (hzero : UInt256.ofNat word ≠ ⟨0⟩) (hone : UInt256.ofNat word ≠ ⟨1⟩) :
+    (hword : (BitVec.ofNat 256 word).toNat = word)
+    (hzero : BitVec.ofNat 256 word ≠ (0 : U256)) (hone : BitVec.ofNat 256 word ≠ (1 : U256)) :
     normalizeRawBoolWord? (rawBoolWordValue word) = .revert := by
   have hword0 : word ≠ 0 := by
     intro h0
@@ -1456,7 +1454,7 @@ theorem evalBinaryOp_eq_int_ok (x y : Int) :
 
 theorem store_get_empty (k : Ident) : (∅ : Stele.Store).get? k = none := by simp
 
-theorem wordToElem_bool_scalar (word : UInt256) :
+theorem wordToElem_bool_scalar (word : U256) :
     match wordToElem .bool word with
     | .struct _ _ => False
     | .array _ => False
@@ -1464,7 +1462,7 @@ theorem wordToElem_bool_scalar (word : UInt256) :
     | _ => True := by
   change
     match
-        (if (word.val == 0) = true then
+        (if (word == 0) = true then
           Value.bool false
         else
           Value.bool true) with
@@ -1472,7 +1470,7 @@ theorem wordToElem_bool_scalar (word : UInt256) :
     | .array _ => False
     | .bytes _ => False
     | _ => True
-  by_cases h : (word.val == 0) = true <;> simp [h]
+  split <;> (try trivial) <;> split at * <;> simp_all
 
 theorem evalBinaryOp_ne_int_ok (x y : Int) :
     evalBinaryOp? .ne (.int x) (.int y) =
@@ -1487,15 +1485,16 @@ theorem valueInt_beq_false_of_ne {x y : Int} (h : x ≠ y) :
   exact h rfl
 
 theorem assignStorageRef_storage_bool_word {cfg : Config} {layout : StorageLayout} {stele : Frame}
-    {evm evm' : EVM.State} {slot : StorageRef} {er : EvaledStorageRef}
-    {ty : StorageType} {loc : StorageLoc} {word : UInt256}
+    {evm evm' : Evm fork Meter} {slot : StorageRef} {er : EvaledStorageRef}
+    {ty : StorageType} {loc : StorageLoc} {word : U256}
     (hbase : stele.locals.get? slot.base = none)
     (her : evalStorageRef cfg stele evm slot = .ok er)
     (hty : storageTypeAt? stele.contract.storage er = some ty)
     (hbackend : cfg.storageBackend = solidityStorageBackend layout)
     (hloc : layout er = some (.leaf loc))
     (hleaf : (∃ t, ty = .elem t) ∨ (∃ name, ty = .contract name))
-    (hstore : storageLocStore evm loc (wordToElem .bool word) = some evm') :
+    (hstore : (storageLocStore (ownStorage evm) loc (wordToElem .bool word)).map
+      (setOwnStorage evm) = some evm') :
     assignStorageRef? cfg stele evm .storage slot (wordToElem .bool word) =
       .ok (stele, evm') := by
   exact assignStorageRef_storage_scalar_value hbase her hty hbackend hloc hleaf hstore

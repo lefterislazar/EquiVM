@@ -16,13 +16,14 @@ Two facts used to take a Stele body apart at a chosen statement:
 
 namespace Reasoning.Theory
 
-open Stele
+open Stele EthLib.Base
+open EthLib.Execution.Evm (Evm GasMeter LawfulGasMeter)
 
-variable {fork : Ethereum.Fork}
+variable {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 /-- A run of `s₁ ++ s₂`: `s₁` falls through and `s₂` runs from there, or `s₁` ends the block. -/
 theorem execBlock_append_inv {cfg : Config} {s₂ : List Stmt} :
-    ∀ {s₁ : List Stmt} {f : Frame} {e : EVM.State} {r : ExecResult},
+    ∀ {s₁ : List Stmt} {f : Frame} {e : Evm fork Meter} {r : ExecResult fork Meter},
       ExecBlock fork cfg f e (s₁ ++ s₂) r →
       (∃ f₁ e₁, ExecBlock fork cfg f e s₁ (.ok f₁ e₁) ∧ ExecBlock fork cfg f₁ e₁ s₂ r) ∨
         (ExecBlock fork cfg f e s₁ r ∧ ∀ f' e', r ≠ .ok f' e') := by
@@ -70,11 +71,11 @@ inductive StraightBlock : List Stmt → Prop where
 end
 
 /-- The result falls through, reverts, or halts in static mode. -/
-def Falls (r : ExecResult) : Prop :=
+def Falls (r : ExecResult fork Meter) : Prop :=
   (∃ f e, r = .ok f e) ∨ r = .reverted ∨ r = .staticViolation
 
 /-- A result that falls through and carries a state is `.ok`. -/
-theorem Falls.ok_of_state {r : ExecResult} (h : Falls r) {evm : EVM.State}
+theorem Falls.ok_of_state {r : ExecResult fork Meter} (h : Falls r) {evm : Evm fork Meter}
     (hr : resultState? r = some evm) : ∃ f, r = .ok f evm := by
   rcases h with ⟨f, e, rfl⟩ | rfl | rfl
   · simp only [resultState?_ok, Option.some.injEq] at hr
@@ -84,8 +85,8 @@ theorem Falls.ok_of_state {r : ExecResult} (h : Falls r) {evm : EVM.State}
   · simp at hr
 
 /-- **A straight statement falls through, reverts, or halts in static mode.** -/
-theorem ExecStmt.falls {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt}
-    {r : ExecResult} (h : ExecStmt fork cfg stele evm stmt r) : Straight stmt → Falls r := by
+theorem ExecStmt.falls {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt}
+    {r : ExecResult fork Meter} (h : ExecStmt fork cfg stele evm stmt r) : Straight stmt → Falls r := by
   induction h using ExecStmt.rec
     (motive_2 := fun _ _ _ _ _ _ _ => True)
     (motive_3 := fun _ _ body r _ => StraightBlock body → Falls r)
@@ -135,8 +136,8 @@ theorem ExecStmt.falls {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : 
     | cons h₁ h₂ => exact ih h₁
 
 /-- **A straight block falls through, reverts, or halts in static mode.** -/
-theorem ExecBlock.falls {cfg : Config} {stele : Frame} {evm : EVM.State} {body : List Stmt}
-    {r : ExecResult} (h : ExecBlock fork cfg stele evm body r) (hs : StraightBlock body) :
+theorem ExecBlock.falls {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {body : List Stmt}
+    {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm body r) (hs : StraightBlock body) :
     Falls r :=
   ExecStmt.falls
     (ExecStmt.iteTrue (condExpr := .boolLit true) (elseB := []) (by rw [evalExpr?]; rfl) h)
@@ -149,8 +150,8 @@ first statement of such a block apart; `evm'` is the state the block ends with. 
 
 section State
 
-variable {cfg : Config} {stele : Frame} {evm evm' : EVM.State} {rest : List Stmt}
-  {r : ExecResult}
+variable {cfg : Config} {stele : Frame} {evm evm' : Evm fork Meter} {rest : List Stmt}
+  {r : ExecResult fork Meter}
 
 theorem execBlock_nil_state (h : ExecBlock fork cfg stele evm [] r) : r = .ok stele evm := by
   cases h
@@ -192,7 +193,7 @@ theorem execBlock_ite_cons_state {c : Expr} {t e : List Stmt}
         ∃ f₁ e₁, ExecBlock fork cfg stele evm t (.ok f₁ e₁) ∧ ExecBlock fork cfg f₁ e₁ rest r) ∨
       (evalExpr? cfg stele evm c = .ok (.bool false) ∧
         ∃ f₁ e₁, ExecBlock fork cfg stele evm e (.ok f₁ e₁) ∧ ExecBlock fork cfg f₁ e₁ rest r) := by
-  have hfalls : ∀ {r' : ExecResult}, ExecStmt fork cfg stele evm (.ite c t e) r' → Falls r' :=
+  have hfalls : ∀ {r' : ExecResult fork Meter}, ExecStmt fork cfg stele evm (.ite c t e) r' → Falls r' :=
     fun h' => ExecStmt.falls h' (.ite ht he)
   cases h with
   | consNormal hst hrest =>
@@ -235,7 +236,7 @@ theorem execBlock_lowLevelCall_cons_state {receiver eth cdata : Expr} {okVar dat
       evalExpr? cfg stele evm receiver = .ok (.address target) ∧
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ∧
       evalExpr? cfg stele evm cdata = .ok (.bytes calldata) ∧
-      callViaEVM fork evm (EVM.address target) sendVal calldata (z, evm₁, out) perm ∧
+      callViaEVM fork evm target sendVal calldata (z, evm₁, out) perm ∧
       ExecBlock fork cfg
         { stele with
           locals := (stele.locals.insert okVar (.bool z)).insert dataVar (.bytes out) }
@@ -262,7 +263,7 @@ theorem execBlock_externalCall_cons_state {receiver : Expr} {name : Ident} {eth 
       evalExpr? cfg stele evm receiver = .ok (.address target) ∧
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ∧
       evalExprs? cfg stele evm args = .ok argVals ∧
-      typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals (true, evm₁, out)
+      typedCallViaEVM fork cfg evm target name sendVal argVals (true, evm₁, out)
         perm ∧
       cfg.externalABI.decode? name out = some value ∧
       ExecBlock fork cfg
@@ -290,7 +291,7 @@ theorem execBlock_checkedCall_cons_state {receiver : Expr} {name : Ident} {eth :
       evalExpr? cfg stele evm eth = .ok (.int sendVal) ∧
       evalExprs? cfg stele evm args = .ok argVals ∧
       ((∃ evm₁ out value f₁ e₁,
-          typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+          typedCallViaEVM fork cfg evm target name sendVal argVals
             (true, evm₁, out) perm ∧
           cfg.externalABI.decode? name out = some value ∧
           ExecBlock fork cfg
@@ -298,12 +299,12 @@ theorem execBlock_checkedCall_cons_state {receiver : Expr} {name : Ident} {eth :
             onSuccess (.ok f₁ e₁) ∧
           ExecBlock fork cfg f₁ e₁ rest r) ∨
         (∃ evm₁ out f₁ e₁,
-          typedCallViaEVM fork cfg evm (EVM.address target) name sendVal argVals
+          typedCallViaEVM fork cfg evm target name sendVal argVals
             (false, evm₁, out) perm ∧
           ExecBlock fork cfg { stele with locals := stele.locals.insert errVar (.bytes out) }
             evm₁ onFail (.ok f₁ e₁) ∧
           ExecBlock fork cfg f₁ e₁ rest r)) := by
-  have hfalls : ∀ {r' : ExecResult},
+  have hfalls : ∀ {r' : ExecResult fork Meter},
       ExecStmt fork cfg stele evm
         (.checkedCall receiver name eth args retVar onSuccess errVar onFail perm) r' →
       Falls r' := fun h' => ExecStmt.falls h' (.checkedCall hs hf)
@@ -367,7 +368,7 @@ theorem FrameAgrees.insert {N : List Ident} (stele : Frame) {name : Ident} (h : 
 
 /-- What a quiet statement leaves: the same EVM state, and a frame that agrees with the initial
 one outside `N`. -/
-def QuietPost (N : List Ident) (stele : Frame) (evm : EVM.State) : ExecResult → Prop
+def QuietPost (N : List Ident) (stele : Frame) (evm : Evm fork Meter) : ExecResult fork Meter → Prop
   | .ok s e => FrameAgrees N stele s ∧ e = evm
   | .returned s e _ => FrameAgrees N stele s ∧ e = evm
   | .break s e => FrameAgrees N stele s ∧ e = evm
@@ -377,12 +378,12 @@ def QuietPost (N : List Ident) (stele : Frame) (evm : EVM.State) : ExecResult �
   | .decodingFailed => True
   | .staticViolation => True
 
-theorem QuietPost.trans {N : List Ident} {f₁ f₂ : Frame} {evm : EVM.State} {r : ExecResult}
+theorem QuietPost.trans {N : List Ident} {f₁ f₂ : Frame} {evm : Evm fork Meter} {r : ExecResult fork Meter}
     (h₁ : FrameAgrees N f₁ f₂) (h₂ : QuietPost N f₂ evm r) : QuietPost N f₁ evm r := by
   cases r <;> first | exact True.intro | exact ⟨h₁.trans h₂.1, h₂.2⟩
 
 /-- An assignment to a local changes that local only, and no EVM state. -/
-theorem assignLocal_inv {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.State}
+theorem assignLocal_inv {cfg : Config} {stele stele' : Frame} {evm evm' : Evm fork Meter}
     {slot : StorageRef} {value : Value}
     (h : assignStorageRef? cfg stele evm .localVar slot value = .ok (stele', evm')) :
     evm' = evm ∧ ∃ root', stele' = { stele with locals := stele.locals.insert slot.base root' } := by
@@ -399,8 +400,8 @@ theorem assignLocal_inv {cfg : Config} {stele stele' : Frame} {evm evm' : EVM.St
   · simp at h
 
 /-- **A quiet statement changes no EVM state.** -/
-theorem ExecStmt.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : EVM.State}
-    {stmt : Stmt} {r : ExecResult} (h : ExecStmt fork cfg stele evm stmt r) :
+theorem ExecStmt.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    {stmt : Stmt} {r : ExecResult fork Meter} (h : ExecStmt fork cfg stele evm stmt r) :
     Quiet N stmt → QuietPost N stele evm r := by
   induction h using ExecStmt.rec
     (motive_2 := fun _ _ _ _ _ _ _ => True)
@@ -453,8 +454,8 @@ theorem ExecStmt.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : EV
     | cons h₁ h₂ => exact ih h₁
 
 /-- **A quiet block changes no EVM state.** -/
-theorem ExecBlock.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : EVM.State}
-    {body : List Stmt} {r : ExecResult} (h : ExecBlock fork cfg stele evm body r)
+theorem ExecBlock.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : Evm fork Meter}
+    {body : List Stmt} {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm body r)
     (hq : QuietBlock N body) : QuietPost N stele evm r :=
   ExecStmt.quiet
     (ExecStmt.iteTrue (condExpr := .boolLit true) (elseB := []) (by rw [evalExpr?]; rfl) h)
@@ -462,7 +463,7 @@ theorem ExecBlock.quiet {N : List Ident} {cfg : Config} {stele : Frame} {evm : E
 
 /-- A quiet block that ends with a state ends in the state it started in. -/
 theorem ExecBlock.quiet_state {N : List Ident} {cfg : Config} {stele : Frame}
-    {evm evm' : EVM.State} {body : List Stmt} {r : ExecResult}
+    {evm evm' : Evm fork Meter} {body : List Stmt} {r : ExecResult fork Meter}
     (h : ExecBlock fork cfg stele evm body r) (hq : QuietBlock N body)
     (hr : resultState? r = some evm') : evm' = evm := by
   have hpost := ExecBlock.quiet h hq
@@ -471,8 +472,8 @@ theorem ExecBlock.quiet_state {N : List Ident} {cfg : Config} {stele : Frame}
 
 /-- A block that starts with quiet statements: they fall through without changing the state, and
 the rest runs from a frame that differs only in the locals named in `N`. -/
-theorem quiet_prefix {N : List Ident} {cfg : Config} {stele : Frame} {evm evm' : EVM.State}
-    {pre rest : List Stmt} {r : ExecResult} (hq : QuietBlock N pre) (hs : StraightBlock pre)
+theorem quiet_prefix {N : List Ident} {cfg : Config} {stele : Frame} {evm evm' : Evm fork Meter}
+    {pre rest : List Stmt} {r : ExecResult fork Meter} (hq : QuietBlock N pre) (hs : StraightBlock pre)
     (h : ExecBlock fork cfg stele evm (pre ++ rest) r) (hr : resultState? r = some evm') :
     ∃ f₁, FrameAgrees N stele f₁ ∧ ExecBlock fork cfg f₁ evm rest r := by
   rcases execBlock_append_inv h with ⟨f₁, e₁, h₁, h₂⟩ | ⟨h₁, hterm⟩

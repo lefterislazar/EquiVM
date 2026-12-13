@@ -1475,4 +1475,147 @@ theorem RD.solcAddressAddressUint256ExternalMaskAndJump {code : ByteArray} {g : 
 
 
 
+/-! ## Solc getter thunks and simple getter routines -/
+
+@[reducible] def solcAddressSlotGetterWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (slot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p4 := p3 + 1
+  let p6 := p4 + 2
+  let p8 := p6 + 2
+  let p10 := p8 + 2
+  let p11 := p10 + 1
+  let p12 := p11 + 1
+  let p13 := p12 + 1
+  let p14 := p13 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = slot
+  ∧ opAt fork code p3 = some .sload
+  ∧ opAt fork code p4 = some (.push 1)
+  ∧ pushData code p4 1 = 1
+  ∧ opAt fork code p6 = some (.push 1)
+  ∧ pushData code p6 1 = 1
+  ∧ opAt fork code p8 = some (.push 1)
+  ∧ pushData code p8 1 = 160
+  ∧ opAt fork code p10 = some .shl
+  ∧ opAt fork code p11 = some .sub
+  ∧ opAt fork code p12 = some .and
+  ∧ opAt fork code p13 = some (.dup 1)
+  ∧ opAt fork code p14 = some .jump
+
+@[reducible] def solcGetterEntryWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (returnPc routine : U256) : Prop :=
+  let p1 := pc + 1
+  let p4 := p1 + 3
+  let p7 := p4 + 3
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 2)
+  ∧ pushData code p1 2 = returnPc
+  ∧ opAt fork code p4 = some (.push 2)
+  ∧ pushData code p4 2 = routine
+  ∧ opAt fork code p7 = some .jump
+
+@[reducible] def solcWordSlotGetterWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (slot : U256) : Prop :=
+  let p1 := pc + 1
+  let p3 := p1 + 2
+  let p4 := p3 + 1
+  let p5 := p4 + 1
+  opAt fork code pc = some .jumpdest
+  ∧ opAt fork code p1 = some (.push 1)
+  ∧ pushData code p1 1 = slot
+  ∧ opAt fork code p3 = some .sload
+  ∧ opAt fork code p4 = some (.dup 1)
+  ∧ opAt fork code p5 = some .jump
+
+@[reducible] def solcConstGetterWf
+    (fork : Fork) (code : ByteArray) (pc : Nat) (val : U256) (n : Fin 33) : Prop :=
+  let p1 := pc + 1
+  let pNext := p1 + (1 + n.val)
+  opAt fork code pc = some .jumpdest
+  ∧ n.val ≠ 0
+  ∧ opAt fork code p1 = some (.push n)
+  ∧ pushData code p1 n = val
+  ∧ opAt fork code pNext = some (.dup 1)
+  ∧ opAt fork code (pNext + 1) = some .jump
+
+theorem RD.solcGetterThunk {code : ByteArray} {σ : TransactionState} {A : Substate} {I : Message fork} {g : Nat}
+    {sel : U256} {entry : Nat} {returnPc routine : U256}
+    (hreach : ∃ C, RD fork code I g (startFrame I σ A g) entry [sel] solcFreePtrMem ByteArray.empty σ C)
+    (hentry : solcGetterEntryWf fork code entry returnPc routine)
+    (hroutine : isValidJumpDest (validJumpDestinations code) routine.toNat = true) :
+    ∃ C, RD fork code I g (startFrame I σ A g) routine.toNat (returnPc :: [sel]) solcFreePtrMem ByteArray.empty σ C := by
+  obtain ⟨_, rdEntry⟩ := hreach
+  rcases hentry with ⟨hd0, hd1, ha1, hd4, ha4, hd7⟩
+  have rd1 := rdEntry.jumpdest hd0
+  have rd4 := rd1.push2 returnPc hd1 ha1 (by rd_ov)
+  have rd7 := rd4.push2 routine hd4 ha4 (by rd_ov)
+  have rdRoutine := rd7.jump hd7 hroutine
+  exact ⟨_, rdRoutine⟩
+
+theorem RD.solcAddressSlotGetter {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {slot ret : U256} {R : List U256}
+    {mem : ByteArray} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (ret :: R) mem rdata σ C)
+    (hwf : solcAddressSlotGetterWf fork code pc slot)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 6 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat (bitwiseAnd solcAddrMask
+        (σ.getStorage ee.currentTarget (U256.toBeBytes slot)) ::
+        ret :: R) mem rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd2, hd3, ha3, hd4, ha4, hd5, ha5, hd6, hd7, hd8, hd9, hd10⟩
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 slot hd1 ha1 (by rd_ov)
+  obtain ⟨_, _, rd4⟩ := rd3.sload hd2 (by rd_ov)
+  have rd6 := rd4.push1 1 hd3 ha3 (by rd_ov)
+  have rd8 := rd6.push1 1 hd4 ha4 (by rd_ov)
+  have rd10 := rd8.push1 160 hd5 ha5 (by rd_ov)
+  have rd11 := rd10.shl hd6
+  have rd12 := rd11.sub hd7
+  have rd13 := rd12.and hd8
+  have rd14 := rd13.dup2 hd9 (by rd_ov)
+  have rdRet := rd14.jump hd10 hret
+  have hmask :
+      ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) = solcAddrMask := by
+    decide
+  exact ⟨_, by simpa [hmask] using rdRet⟩
+
+theorem RD.solcWordSlotGetter {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {slot ret : U256} {R : List U256}
+    {mem : ByteArray} {rdata : ByteArray}
+    {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (ret :: R) mem rdata σ C)
+    (hwf : solcWordSlotGetterWf fork code pc slot)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat ((σ.getStorage ee.currentTarget (U256.toBeBytes slot)) ::
+        ret :: R) mem rdata σ C' := by
+  rcases hwf with ⟨hd0, hd1, ha1, hd2, hd3, hd4⟩
+  have rd1 := h.jumpdest hd0
+  have rd3 := rd1.push1 slot hd1 ha1 (by rd_ov)
+  obtain ⟨_, _, rd4⟩ := rd3.sload hd2 (by rd_ov)
+  have rd5 := rd4.dup2 hd3 (by rd_ov)
+  have rdRet := rd5.jump hd4 hret
+  exact ⟨_, rdRet⟩
+
+theorem RD.solcConstGetter {code : ByteArray} {g : Nat} {s0 : Evm fork Nat}
+    {ee : Message fork} {C : Nat} {pc : Nat} {val ret : U256} {n : Fin 33} {R : List U256} {mem : ByteArray}
+    {rdata : ByteArray} {σ : TransactionState}
+    (h : RD fork code ee g s0 pc (ret :: R) mem rdata σ C)
+    (hwf : solcConstGetterWf fork code pc val n)
+    (hret : isValidJumpDest (validJumpDestinations code) ret.toNat = true)
+    (hov : R.length + 3 ≤ 1024) :
+    ∃ C', RD fork code ee g s0 ret.toNat (val :: ret :: R) mem rdata σ C' := by
+  rcases hwf with ⟨hd0, hn, hd1, ha1, hdNext, hdJump⟩
+  have rd1 := h.jumpdest hd0
+  have rdNext := rd1.pushConst val hd1 hn ha1 (by rd_ov)
+  have rdDup := rdNext.dup2 hdNext (by rd_ov)
+  have rdRet := rdDup.jump hdJump hret
+  exact ⟨_, rdRet⟩
+
+
+
 end Reasoning.Reach
