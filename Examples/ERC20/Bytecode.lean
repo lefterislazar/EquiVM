@@ -183,7 +183,7 @@ def erc20Bytecode : ByteArray := ⟨#[
 
 namespace Examples.ERC20.Bytecode
 
-open Ethereum Ethereum.EVM EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
+open EthLib.Base EthLib.Execution.Evm EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
 
 /-- The sections as a search tree, computed when this file is elaborated. -/
 noncomputable def tree : EVM.Disassembly.Tree :=
@@ -194,28 +194,32 @@ def bytes : List UInt8 := erc20Bytecode.data.toList
 /-- The sections with their offsets. -/
 noncomputable def sections : List (Nat × List Instr) := tree.flat []
 
+-- `cut` recurses once per instruction, which the kernel counts against `maxRecDepth`.
+set_option maxRecDepth 100000 in
 /-- The sections are the disassembly of the bytes. -/
 theorem check : Checked bytes sections := by decide +kernel
 
-/-- Membership in `D_J` as a lookup in `tree`, for the `jump_dest` tactic. -/
-@[valid_jumps] theorem _root_.erc20ValidJumps (t : UInt256) :
-    (D_J erc20Bytecode 0).contains t =
-      ((tree.get? t.toNat).map startsJD).getD false :=
-  contains_eq_tree check t
+/-- The valid jump destinations as a lookup in `tree`, for the `jump_dest` tactic. -/
+@[valid_jumps] theorem _root_.erc20ValidJumps (t : Nat) :
+    isValidJumpDest (validJumpDestinations erc20Bytecode) t =
+      ((tree.get? t).map startsJD).getD false :=
+  isValidJumpDest_tree check t
 
 /-- The bytecode has no immutables to fill in. -/
-theorem code_eq : erc20Bytecode = filled bytes (fun _ => ⟨0⟩) sections :=
+theorem code_eq : erc20Bytecode = filled bytes (fun _ => 0) sections :=
   eq_filled (by decide +kernel) _
 
-/-- A section found in the tree decodes at its offset. -/
-theorem decodes_code {t : Nat} {s : List Instr} (h : tree.get? t = some s) :
-    Decodes erc20Bytecode (fun _ => ⟨0⟩) (UInt256.ofNat t) s :=
-  decodes_tree check code_eq h
+/-- A section found in the tree decodes at its offset, at every fork from `F` on if its
+instructions exist at `F`. -/
+theorem decodes_code {F fork : Fork} (hF : F ≤ fork) {t : Nat}
+    {s : List Instr} (h : tree.get? t = some s) (hs : sinceLe F s = true := by decide) :
+    Decodes fork erc20Bytecode (fun _ => 0) t s :=
+  decodes_tree check code_eq hF h hs
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination. -/
-theorem jumpdest_code {t : Nat} {s : List Instr} (h : tree.get? t = some s)
-    (hjd : startsJD s = true) (ht : t < 2 ^ 256 := by decide) :
-    (D_J erc20Bytecode 0).contains (UInt256.ofNat t) = true :=
-  jumpdest_tree check code_eq h hjd ht
+theorem jumpdest_code {t : Nat} {s : List Instr}
+    (h : tree.get? t = some s) (hjd : startsJD s = true) :
+    isValidJumpDest (validJumpDestinations erc20Bytecode) t = true :=
+  jumpdest_tree check code_eq h hjd
 
 end Examples.ERC20.Bytecode

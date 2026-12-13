@@ -119,7 +119,7 @@ def Tests.Pipeline.VyperRegistry.registryCreationBytecode : ByteArray := ⟨#[
 
 namespace Tests.Pipeline.VyperRegistry.CreationBytecode
 
-open Ethereum Ethereum.EVM EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
+open EthLib.Base EthLib.Execution.Evm EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
 
 /-- The sections as a search tree, computed when this file is elaborated. -/
 noncomputable def tree : EVM.Disassembly.Tree :=
@@ -130,29 +130,33 @@ def bytes : List UInt8 := registryCreationBytecode.data.toList
 /-- The sections with their offsets. -/
 noncomputable def sections : List (Nat × List Instr) := tree.flat []
 
+-- `cut` recurses once per instruction, which the kernel counts against `maxRecDepth`.
+set_option maxRecDepth 100000 in
 /-- The sections are the disassembly of the bytes. -/
 theorem check : Checked bytes sections := by decide +kernel
 
 /-- The bytecode has no immutables to fill in. -/
-theorem code_eq : registryCreationBytecode = filled bytes (fun _ => ⟨0⟩) sections :=
+theorem code_eq : registryCreationBytecode = filled bytes (fun _ => 0) sections :=
   eq_filled (by decide +kernel) _
 
 /-- Sections before this offset end inside the code. -/
 def lim : Nat := eval% limOf (sectionsOf registryCreationBytecode []) registryCreationBytecode.size
 
-theorem inside : tailCheck sections bytes.length lim = true := by decide +kernel
+theorem inside : insideCheck sections bytes.length lim = true := by decide +kernel
 
-/-- A section found in the tree decodes in the code followed by any `tail`. -/
-theorem decodes_code (tail : ByteArray) {t : Nat} {s : List Instr} (h : tree.get? t = some s)
-    (ht : t < lim := by decide) :
-    Decodes (registryCreationBytecode ++ tail) (fun _ => ⟨0⟩) (UInt256.ofNat t) s :=
-  decodes_appended_tree check code_eq inside tail h ht
+/-- A section found in the tree decodes in the code followed by any `tail`, at every fork
+from `F` on if its instructions exist at `F`. -/
+theorem decodes_code (tail : ByteArray) {F fork : Fork} (hF : F ≤ fork) {t : Nat}
+    {s : List Instr} (h : tree.get? t = some s) (ht : t < lim := by decide)
+    (hs : sinceLe F s = true := by decide) :
+    Decodes fork (registryCreationBytecode ++ tail) (fun _ => 0) t s :=
+  decodes_appended_tree check code_eq inside tail hF h ht hs
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination of the
 code followed by any `tail`. -/
 theorem jumpdest_code (tail : ByteArray) {t : Nat} {s : List Instr} (h : tree.get? t = some s)
-    (hjd : startsJD s = true) (ht : t < 2 ^ 256 := by decide) :
-    (D_J (registryCreationBytecode ++ tail) 0).contains (UInt256.ofNat t) = true :=
-  jumpdest_appended_tree check code_eq tail h hjd ht
+    (hjd : startsJD s = true) :
+    isValidJumpDest (validJumpDestinations (registryCreationBytecode ++ tail)) t = true :=
+  jumpdest_appended_tree check code_eq tail h hjd
 
 end Tests.Pipeline.VyperRegistry.CreationBytecode
