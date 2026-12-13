@@ -1,5 +1,6 @@
 import Stele.SolidityLayout
 import Stele.Semantics.ValueOps
+import EthLib.Execution.Proofs.Evm.Instructions.MemoryData
 
 /-!
 # Solidity storage backend
@@ -19,6 +20,9 @@ from the symbolic `StorageAddr.byte` the locator returns.
 namespace Stele
 
 open EthLib.Base
+open EthLib.Execution.Evm (loadWord wordBytes size_wordBytes)
+
+attribute [simp] EthLib.Execution.Evm.size_wordBytes
 open ABI
 
 inductive StorageReadResult (α : Type) where
@@ -117,13 +121,13 @@ def solidityBytesDataWordCount (len : Nat) : Nat :=
   (len + 31) / 32
 
 def solidityShortBytesWord (bytes : ByteArray) : U256 :=
-  wordAt bytes 0 ||| BitVec.ofNat 256 (bytes.size * 2)
+  loadWord bytes 0 32 ||| BitVec.ofNat 256 (bytes.size * 2)
 
 def writeSolidityBytesDataWordsFrom (evm : SlotMap) (baseSlot : U256)
     (bytes : ByteArray) (idx : Nat) : Nat -> SlotMap
   | 0 => evm
   | n+1 =>
-      let word := wordAt bytes (idx * 32)
+      let word := loadWord bytes (idx * 32) 32
       let evm1 := evm.store
         (solidityBytesDataSlot baseSlot idx) word
       writeSolidityBytesDataWordsFrom evm1 baseSlot bytes (idx + 1) n
@@ -135,10 +139,6 @@ def readSolidityBytesDataWordsFrom (evm : SlotMap) (baseSlot : U256)
       let wordBytes :=
         wordBytes (evm.load (solidityBytesDataSlot baseSlot idx))
       wordBytes ++ readSolidityBytesDataWordsFrom evm baseSlot (idx + 1) n
-
-@[simp] theorem wordBytes_size (word : U256) : (wordBytes word).size = 32 := by
-  show (U256.toBeBytes word).toArray.size = 32
-  simp
 
 @[simp] theorem readSolidityBytesDataWordsFrom_size
     (evm : SlotMap) (baseSlot : U256) (idx n : Nat) :

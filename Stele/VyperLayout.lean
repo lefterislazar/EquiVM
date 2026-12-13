@@ -3,6 +3,7 @@ import Stele.Storage
 namespace Stele
 
 open EthLib.Base
+open EthLib.Execution.Evm (wordBytes)
 
 open ABI
 

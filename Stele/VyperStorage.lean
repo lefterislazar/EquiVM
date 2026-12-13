@@ -15,6 +15,7 @@ changes its length; data beyond the new length can remain in storage.
 namespace Stele
 
 open EthLib.Base
+open EthLib.Execution.Evm (loadWord wordBytes)
 open ABI
 
 /-- A Vyper byte at index `i` is in the `(i / 32)`-th data word after the
@@ -87,7 +88,7 @@ def vyperWriteDataWords (evm : SlotMap) (header : U256)
   | 0 => evm
   | n + 1 =>
       let slot := header + BitVec.ofNat 256 (1 + index)
-      let word := wordAt bytes (index * 32)
+      let word := loadWord bytes (index * 32) 32
       let evm' := evm.store slot word
       vyperWriteDataWords evm' header bytes (index + 1) n
 

@@ -7,6 +7,7 @@ import Stele.Storage
 namespace Stele
 
 open EthLib.Base
+open EthLib.Execution.Evm (wordBytes)
 open ABI
 
 /-! Shared Solidity storage-layout primitives. Compile-time layout generation lives in `Stele.MetaSolidityLayout`. -/

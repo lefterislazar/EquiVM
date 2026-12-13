@@ -3,6 +3,7 @@ import Stele.Value
 import Stele.Result
 import EthLib.Execution.State.Tracker
 import EthLib.Execution.Evm.Instructions.Keccak
+import EthLib.Execution.Evm.Instructions.MemoryData
 
 /-!
 # The storage that Stele reads and writes
@@ -78,13 +79,6 @@ def setOwnTransient (tx : TransactionState) (address : Address) (storage : SlotM
   { tx with transientStorage := tx.transientStorage.insert address storage }
 
 end OwnStorage
-
-/-- The word that the 32 bytes of `bytes` from `start` write big-endian, with zeros past its end. -/
-def wordAt (bytes : ByteArray) (start : Nat) : U256 :=
-  BitVec.ofNat 256 (ByteOrder.ofBE ((bytes.toList.drop start ++ List.replicate 32 0).take 32))
-
-/-- The 32 big-endian bytes of a word. -/
-def wordBytes (w : U256) : ByteArray := bytesOfVector (U256.toBeBytes w)
 
 structure StorageLoc where
   slot    : U256      -- storage slot in which item is stored

@@ -14,6 +14,7 @@ slot arithmetic; it does not traverse the declaration list or generate a layout 
 
 namespace Stele
 open ABI
+open EthLib.Execution.Evm (wordBytes)
 open Lean Elab Term Meta
 
 namespace MetaSolidityLayout
