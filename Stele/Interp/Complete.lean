@@ -15,20 +15,24 @@ derivation's own result.  The relational semantics is the specification; nothing
 
 namespace Stele.Interp
 
-open ABI Ethereum Ethereum.EVM
+open ABI EthLib.Base
+open EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
+
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 /-! ## The script oracle -/
 
-/-- A witness for one existential of the relation: a call's `Θ` result, a creation's `Lambda`
-    result, or the word of `letGas`. -/
+/-- A witness for one existential of the relation: the gas, reservoir and starting substate of a
+    call's or a creation's message, or the word of `letGas`. -/
 inductive Witness where
-  | call : CallResult → Witness
-  | create : CreateResult → Witness
+  | call : MessageWitness → Witness
+  | create : MessageWitness → Witness
   | gas : U256 → Witness
 
 /-- The oracle that answers from a script of witnesses, one per consultation.  A missing or
     mismatched witness is an error (the interpreter reports `stuck`), or zero for `gasleft()`. -/
-def scriptOracle : Oracle (List Witness) where
+def scriptOracle : Oracle fork Meter (List Witness) where
   call := fun ω _ _ =>
     match ω with
     | .call res :: ω' => .ok (res, ω')
@@ -40,17 +44,17 @@ def scriptOracle : Oracle (List Witness) where
   gasLeft := fun ω _ =>
     match ω with
     | .gas w :: ω' => (w, ω')
-    | _ => (⟨0⟩, ω)
+    | _ => (0, ω)
 
 /-! ## Reaching a result -/
 
 /-- The run `p` reached `r` with its script consumed down to `rest`, or stopped short at an
     allocation beyond `allocationCap` (no result). -/
-inductive Reaches : Outcome × List Witness → ExecResult → List Witness → Prop
+inductive Reaches : Outcome fork Meter × List Witness → ExecResult fork Meter → List Witness → Prop
   | hit : Reaches (.result r, rest) r rest
   | unsupported (why : String) (ω : List Witness) : Reaches (.unsupported why, ω) r rest
 
-theorem Reaches.hit_or_short {p : Outcome × List Witness} {r : ExecResult} {rest : List Witness}
+theorem Reaches.hit_or_short {p : Outcome fork Meter × List Witness} {r : ExecResult fork Meter} {rest : List Witness}
     (h : Reaches p r rest) :
     p = (.result r, rest) ∨ ∃ why ω, p = (.unsupported why, ω) := by
   cases h with
@@ -61,7 +65,7 @@ theorem succ_of_le {n fuel : Nat} (h : n + 1 ≤ fuel) : ∃ k, fuel = k + 1 ∧
   ⟨fuel - 1, by omega, by omega⟩
 
 /-- A judgment is complete once one more unit of fuel than the bound `n` runs its step. -/
-theorem complete_of_succ {run : Nat → List Witness → Outcome × List Witness} {r : ExecResult}
+theorem complete_of_succ {run : Nat → List Witness → Outcome fork Meter × List Witness} {r : ExecResult fork Meter}
     (ω : List Witness) (n : Nat)
     (h : ∀ fuel, n ≤ fuel → ∀ rest, Reaches (run (fuel + 1) (ω ++ rest)) r rest) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest, Reaches (run fuel (ω ++ rest)) r rest := by
@@ -70,49 +74,49 @@ theorem complete_of_succ {run : Nat → List Witness → Outcome × List Witness
   exact h fuel hn rest
 
 /-- A statement step past the allocation guard: an oversized allocation stops short. -/
-theorem execStmt_guard {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt}
-    {r : ExecResult} {fuel : Nat} {ω rest : List Witness}
+theorem execStmt_guard {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt}
+    {r : ExecResult fork Meter} {fuel : Nat} {ω rest : List Witness}
     (h : oversizedAllocation cfg stele evm stmt = none →
-      Reaches (execStmt fork (fuel + 1) scriptOracle ω cfg stele evm stmt) r rest) :
-    Reaches (execStmt fork (fuel + 1) scriptOracle ω cfg stele evm stmt) r rest := by
+      Reaches (execStmt (fuel + 1) scriptOracle ω cfg stele evm stmt) r rest) :
+    Reaches (execStmt (fuel + 1) scriptOracle ω cfg stele evm stmt) r rest := by
   rcases hover : oversizedAllocation cfg stele evm stmt with _ | why
   · exact h hover
   · rw [execStmt]; simp only [hover]; exact .unsupported why ω
 
-theorem stmt_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt}
-    {r : ExecResult} (ω : List Witness) (n : Nat)
+theorem stmt_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt}
+    {r : ExecResult fork Meter} (ω : List Witness) (n : Nat)
     (h : ∀ fuel, n ≤ fuel → ∀ rest, oversizedAllocation cfg stele evm stmt = none →
-      Reaches (execStmt fork (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm stmt) r rest) :
+      Reaches (execStmt (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm stmt) r rest) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execStmt fork fuel scriptOracle (ω ++ rest) cfg stele evm stmt) r rest :=
-  complete_of_succ (run := fun fuel ω => execStmt fork fuel scriptOracle ω cfg stele evm stmt) ω n
+      Reaches (execStmt fuel scriptOracle (ω ++ rest) cfg stele evm stmt) r rest :=
+  complete_of_succ (run := fun fuel ω => execStmt fuel scriptOracle ω cfg stele evm stmt) ω n
     fun fuel hn rest => execStmt_guard (h fuel hn rest)
 
-theorem loop_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {cond : Expr}
-    {post body : List Stmt} {r : ExecResult} (ω : List Witness) (n : Nat)
+theorem loop_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {cond : Expr}
+    {post body : List Stmt} {r : ExecResult fork Meter} (ω : List Witness) (n : Nat)
     (h : ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execForLoop fork (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm cond post body)
+      Reaches (execForLoop (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm cond post body)
         r rest) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execForLoop fork fuel scriptOracle (ω ++ rest) cfg stele evm cond post body) r rest :=
+      Reaches (execForLoop fuel scriptOracle (ω ++ rest) cfg stele evm cond post body) r rest :=
   complete_of_succ
-    (run := fun fuel ω => execForLoop fork fuel scriptOracle ω cfg stele evm cond post body) ω n h
+    (run := fun fuel ω => execForLoop fuel scriptOracle ω cfg stele evm cond post body) ω n h
 
-theorem block_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stmts : List Stmt}
-    {r : ExecResult} (ω : List Witness) (n : Nat)
+theorem block_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmts : List Stmt}
+    {r : ExecResult fork Meter} (ω : List Witness) (n : Nat)
     (h : ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execBlock fork (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm stmts) r rest) :
+      Reaches (execBlock (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm stmts) r rest) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execBlock fork fuel scriptOracle (ω ++ rest) cfg stele evm stmts) r rest :=
-  complete_of_succ (run := fun fuel ω => execBlock fork fuel scriptOracle ω cfg stele evm stmts) ω n h
+      Reaches (execBlock fuel scriptOracle (ω ++ rest) cfg stele evm stmts) r rest :=
+  complete_of_succ (run := fun fuel ω => execBlock fuel scriptOracle ω cfg stele evm stmts) ω n h
 
-theorem body_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {body : List Stmt}
-    {r : ExecResult} (ω : List Witness) (n : Nat)
+theorem body_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {body : List Stmt}
+    {r : ExecResult fork Meter} (ω : List Witness) (n : Nat)
     (h : ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execFuncBody fork (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm body) r rest) :
+      Reaches (execFuncBody (fuel + 1) scriptOracle (ω ++ rest) cfg stele evm body) r rest) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execFuncBody fork fuel scriptOracle (ω ++ rest) cfg stele evm body) r rest :=
-  complete_of_succ (run := fun fuel ω => execFuncBody fork fuel scriptOracle ω cfg stele evm body)
+      Reaches (execFuncBody fuel scriptOracle (ω ++ rest) cfg stele evm body) r rest :=
+  complete_of_succ (run := fun fuel ω => execFuncBody fuel scriptOracle ω cfg stele evm body)
     ω n h
 
 /-- Unfold one step of the interpreter `f` and reduce it with the derivation's hypotheses.
@@ -132,94 +136,87 @@ scoped macro "follow" h:term : tactic =>
 
 /-! ## Call bridges -/
 
-theorem callViaEVMRun_complete {evm : EVM.State} {target : Address} {value : Int}
-    {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray} {perm : Bool}
+theorem messageCallRun_complete {kind : CallKind} {evm : Evm fork Meter} {target : Address}
+    {value : U256} {calldata : ByteArray} {z : Bool} {evm' : Evm fork Meter} {out : ByteArray}
+    (h : messageCall fork kind evm target value calldata (z, evm', out)) :
+    ∃ ω₀ : List Witness, ∀ ω,
+      messageCallRun scriptOracle (ω₀ ++ ω) kind evm target value calldata =
+        .ok ((z, evm', out), ω) := by
+  cases h with
+  | callMade gas reservoir substate child hruns hrun =>
+    refine ⟨[.call ⟨gas, reservoir, substate⟩], fun ω => ?_⟩
+    simp [messageCallRun, hruns, scriptOracle, hrun]
+  | callNotMade hruns =>
+    refine ⟨[], fun ω => ?_⟩
+    simp [messageCallRun, hruns, scriptOracle]
+
+theorem callViaEVMRun_complete {evm : Evm fork Meter} {target : Address} {value : Int}
+    {calldata : ByteArray} {z : Bool} {evm' : Evm fork Meter} {out : ByteArray} {perm : Bool}
     (h : callViaEVM fork evm target value calldata (z, evm', out) perm) :
     ∃ ω₀ : List Witness, ∀ ω,
-      callViaEVMRun fork scriptOracle (ω₀ ++ ω) evm target value calldata perm =
-        .ok ((z, evm', out), ω) := by
-  rcases h with ⟨hvw, -, hevm', hle, hd⟩ | ⟨hA, hevm', hng⟩
-  · rename_i valueWord σ' g' A'
-    refine ⟨[.call ⟨z, σ', A', out⟩], fun ω => ?_⟩
-    have hg : callMadeGuard evm value = true := by
-      subst hvw
-      simp only [callMadeGuard, decide_eq_true_eq]
-      exact ⟨hle, hd⟩
-    subst hevm'
-    simp [callViaEVMRun, hg, scriptOracle]
-  · refine ⟨[], fun ω => ?_⟩
-    have hg : callMadeGuard evm value = false := by
-      simp only [callMadeGuard, decide_eq_false_iff_not]
-      exact hng
-    subst hA hevm'
-    simp [callViaEVMRun, hg, scriptOracle]
+      callViaEVMRun scriptOracle (ω₀ ++ ω) evm target value calldata perm =
+        .ok ((z, evm', out), ω) :=
+  messageCallRun_complete h
 
-theorem delegateCallViaEVMRun_complete {evm : EVM.State} {target : Address}
-    {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray}
+theorem delegateCallViaEVMRun_complete {evm : Evm fork Meter} {target : Address}
+    {calldata : ByteArray} {z : Bool} {evm' : Evm fork Meter} {out : ByteArray}
     (h : delegateCallViaEVM fork evm target calldata (z, evm', out)) :
     ∃ ω₀ : List Witness, ∀ ω,
-      delegateCallViaEVMRun fork scriptOracle (ω₀ ++ ω) evm target calldata =
-        .ok ((z, evm', out), ω) := by
-  rcases h with ⟨-, hevm', hd⟩ | ⟨hA, hevm', hd⟩
-  · rename_i σ' g' A'
-    refine ⟨[.call ⟨z, σ', A', out⟩], fun ω => ?_⟩
-    subst hevm'
-    simp [delegateCallViaEVMRun, hd, scriptOracle]
-  · refine ⟨[], fun ω => ?_⟩
-    subst hA hevm'
-    simp [delegateCallViaEVMRun, hd, scriptOracle]
+      delegateCallViaEVMRun scriptOracle (ω₀ ++ ω) evm target calldata =
+        .ok ((z, evm', out), ω) :=
+  messageCallRun_complete h
 
-theorem typedCallViaEVMRun_complete {cfg : Config} {evm : EVM.State} {target : Address}
-    {name : Ident} {value : Int} {args : List Value} {z : Bool} {evm' : EVM.State}
+theorem typedCallViaEVMRun_complete {cfg : Config} {evm : Evm fork Meter} {target : Address}
+    {name : Ident} {value : Int} {args : List Value} {z : Bool} {evm' : Evm fork Meter}
     {out : ByteArray} {perm : Bool}
     (h : typedCallViaEVM fork cfg evm target name value args (z, evm', out) perm) :
     ∃ ω₀ : List Witness, ∀ ω,
-      typedCallViaEVMRun fork scriptOracle (ω₀ ++ ω) cfg evm target name value args perm =
+      typedCallViaEVMRun scriptOracle (ω₀ ++ ω) cfg evm target name value args perm =
         .ok ((z, evm', out), ω) := by
   obtain ⟨calldata, henc, hcall⟩ := h
   obtain ⟨ω₀, hrun⟩ := callViaEVMRun_complete hcall
   exact ⟨ω₀, fun ω => by simp [typedCallViaEVMRun, henc, hrun ω]⟩
 
-theorem newViaEVMRun_complete {cfg : Config} {evm : EVM.State} {name : Ident} {value : Int}
-    {args : List Value} {salt : Option ByteArray} {addr : Address} {evm' : EVM.State}
+theorem newViaEVMRun_complete {cfg : Config} {evm : Evm fork Meter} {name : Ident} {value : Int}
+    {args : List Value} {salt : Option ByteArray} {addr : Address} {evm' : Evm fork Meter}
     {z : Bool} (h : newViaEVM fork cfg evm name value args salt (addr, evm', z)) :
     ∃ ω₀ : List Witness, ∀ ω,
       newViaEVMRun scriptOracle (ω₀ ++ ω) cfg evm name value args salt =
         .ok ((addr, evm', z), ω) := by
-  rcases h with ⟨hcode, hcan, -, -, hevm'⟩ | ⟨hcode, hcan⟩
-  · rename_i initCode valueWord σ' A'
-    refine ⟨[.create ⟨addr, σ', A', z⟩], fun ω => ?_⟩
-    subst hevm'
-    simp [newViaEVMRun, hcode, (newCanCreateB_iff _ _ _).2 hcan, scriptOracle]
-  · rename_i initCode
+  cases h with
+  | created gas reservoir substate child hcode hsize hruns haddr hdep hbump hrun =>
+    refine ⟨[.create ⟨gas, reservoir, substate⟩], fun ω => ?_⟩
+    simp [newViaEVMRun, hcode, hsize, hruns, haddr, hbump, hdep, scriptOracle, hrun]
+  | collision hcode hsize hruns haddr hdep hbump =>
     refine ⟨[], fun ω => ?_⟩
-    have hg : ¬ newCanCreateB evm value initCode = true :=
-      fun hb => hcan ((newCanCreateB_iff _ _ _).1 hb)
-    simp [newViaEVMRun, hcode, hg, scriptOracle]
+    simp [newViaEVMRun, hcode, hsize, hruns, haddr, hbump, hdep]
+  | notCreated hcode hsize hruns =>
+    refine ⟨[], fun ω => ?_⟩
+    simp [newViaEVMRun, hcode, hsize, hruns, scriptOracle]
 
 /-! ## Permission guards
 
 The ordinary rule's permission hypothesis is the negation of the interpreter's static test. -/
 
-theorem not_assignStatic {origin : VarOrigin} {perm : Bool}
-    (h : origin = .localVar ∨ perm = true) :
-    ¬ ((origin = .storage ∨ origin = .transient) ∧ perm = false) := by
+theorem not_assignStatic {origin : VarOrigin} {static : Bool}
+    (h : origin = .localVar ∨ static = false) :
+    ¬ ((origin = .storage ∨ origin = .transient) ∧ static = true) := by
   rcases h with rfl | rfl <;> simp
 
-theorem not_static {perm : Bool} (h : perm = true) : ¬ perm = false := by simp [h]
+theorem not_static {static : Bool} (h : static = false) : ¬ static = true := by simp [h]
 
-theorem not_callStatic {w : U256} {perm : Bool} (h : w = ⟨0⟩ ∨ perm = true) :
-    ¬ (w ≠ ⟨0⟩ ∧ perm = false) := by
+theorem not_callStatic {w : U256} {static : Bool} (h : w = 0 ∨ static = false) :
+    ¬ (w ≠ 0 ∧ static = true) := by
   rcases h with rfl | rfl <;> simp
 
 /-! ## Statements -/
 
 mutual
 
-theorem execStmt_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt}
-    {r : ExecResult} (h : ExecStmt fork cfg stele evm stmt r) :
+theorem execStmt_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt}
+    {r : ExecResult fork Meter} (h : ExecStmt fork cfg stele evm stmt r) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execStmt fork fuel scriptOracle (ω ++ rest) cfg stele evm stmt) r rest := by
+      Reaches (execStmt fuel scriptOracle (ω ++ rest) cfg stele evm stmt) r rest := by
   match h with
   | .letDecl hv =>
     exact stmt_complete [] 0 fun _ _ _ hover => by step execStmt [hover, hv]; constructor
@@ -499,10 +496,10 @@ theorem execStmt_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt
     exact stmt_complete [] 0 fun _ _ _ hover => by
       step execStmt [hover, hargs]; rw [if_pos hp]; constructor
 
-theorem execForLoop_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {cond : Expr}
-    {post body : List Stmt} {r : ExecResult} (h : ExecForLoop fork cfg stele evm cond post body r) :
+theorem execForLoop_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {cond : Expr}
+    {post body : List Stmt} {r : ExecResult fork Meter} (h : ExecForLoop fork cfg stele evm cond post body r) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execForLoop fork fuel scriptOracle (ω ++ rest) cfg stele evm cond post body) r rest := by
+      Reaches (execForLoop fuel scriptOracle (ω ++ rest) cfg stele evm cond post body) r rest := by
   match h with
   | .falseDone hc =>
     exact loop_complete [] 0 fun _ _ _ => by step execForLoop [hc]; constructor
@@ -575,10 +572,10 @@ theorem execForLoop_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {c
     follow (h₁ fuel (by omega) (ω₂ ++ rest))
     follow (h₂ fuel (by omega) rest)
 
-theorem execBlock_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stmts : List Stmt}
-    {r : ExecResult} (h : ExecBlock fork cfg stele evm stmts r) :
+theorem execBlock_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmts : List Stmt}
+    {r : ExecResult fork Meter} (h : ExecBlock fork cfg stele evm stmts r) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execBlock fork fuel scriptOracle (ω ++ rest) cfg stele evm stmts) r rest := by
+      Reaches (execBlock fuel scriptOracle (ω ++ rest) cfg stele evm stmts) r rest := by
   match h with
   | .nil => exact block_complete [] 0 fun _ _ _ => by step execBlock []; constructor
   | .consNormal hs hb =>
@@ -614,10 +611,10 @@ theorem execBlock_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {stm
     step execBlock []
     follow (h₁ fuel hf rest)
 
-theorem execFuncBody_complete {cfg : Config} {stele : Frame} {evm : EVM.State} {body : List Stmt}
-    {r : ExecResult} (h : ExecFuncBody fork cfg stele evm body r) :
+theorem execFuncBody_complete {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {body : List Stmt}
+    {r : ExecResult fork Meter} (h : ExecFuncBody fork cfg stele evm body r) :
     ∃ ω n, ∀ fuel, n ≤ fuel → ∀ rest,
-      Reaches (execFuncBody fork fuel scriptOracle (ω ++ rest) cfg stele evm body) r rest := by
+      Reaches (execFuncBody fuel scriptOracle (ω ++ rest) cfg stele evm body) r rest := by
   match h with
   | .execBlockOK hb =>
     obtain ⟨ω₁, n₁, h₁⟩ := execBlock_complete hb
@@ -657,8 +654,13 @@ end
 /-- Equal `ByteArray`s under `==` have equal size (the twin of `Reasoning/Stepping.lean`, which
     cannot be imported here). -/
 theorem size_eq_of_beq {a b : ByteArray} (h : (a == b) = true) : a.size = b.size :=
-  congrArg ByteArray.size
-    (ByteArray.ext (eq_of_beq (by simpa [BEq.beq, ByteArray.instBEq] using h)))
+  congrArg ByteArray.size (eq_of_beq h)
+
+/-- A Keccak-256 digest has 32 bytes. -/
+theorem keccak256_size (data : ByteArray) :
+    (EthLib.Cryptography.Hash.Exports.keccak256 data).size = 32 := by
+  simp [EthLib.Cryptography.Hash.Exports.keccak256, ByteArray.size,
+    EthLib.Cryptography.Hash.Keccak.DIGEST_LEN_256]
 
 /-- Empty calldata matches no selector: a selector has four bytes. -/
 theorem selectorDispatchMsg_eq_none_of_size {contract : ContractDecl} {calldata : ByteArray}
@@ -669,18 +671,18 @@ theorem selectorDispatchMsg_eq_none_of_size {contract : ContractDecl} {calldata 
   intro x hx
   simp only [List.mem_map] at hx
   obtain ⟨t, -, rfl⟩ := hx
-  show ¬ ((KEC (transitionSigStr t).toByteArray).extract 0 4 == calldata.extract 0 4) = true
+  show ¬ ((EthLib.Cryptography.Hash.Exports.keccak256 (transitionSigStr t).toByteArray).extract 0 4 == calldata.extract 0 4) = true
   intro heq
   have hs := size_eq_of_beq heq
-  have h32 : (KEC (transitionSigStr t).toByteArray).size = 32 := Crypto.Keccak256.hash_size_eq_32 _
+  have h32 : (EthLib.Cryptography.Hash.Exports.keccak256 (transitionSigStr t).toByteArray).size = 32 := keccak256_size _
   rw [ByteArray.size_extract, ByteArray.size_extract, h, h32] at hs
   exact absurd hs (by decide)
 
 theorem steleExecRun_complete {cfg : Config} {contract : ContractDecl} {immutables : Store}
-    {σ σ₀ : AccountMap} {g : UInt256} {A : Substate} {I : ExecutionEnv} {r : ExecResult}
-    {rc : ReturnConvention} (h : steleExec fork cfg contract immutables σ σ₀ g A I r rc) :
+    {evm : Evm fork Meter} {r : ExecResult fork Meter}
+    {rc : ReturnConvention} (h : steleExec fork cfg contract immutables evm r rc) :
     ∃ fuel ω p,
-      steleExecRun fork fuel scriptOracle ω cfg contract immutables σ σ₀ g A I =
+      steleExecRun fuel scriptOracle ω cfg contract immutables evm =
         (.ran p.1 rc, p.2) ∧ Reaches p r [] := by
   cases h with
   | noMatch hd =>
@@ -696,44 +698,38 @@ theorem steleExecRun_complete {cfg : Config} {contract : ContractDecl} {immutabl
   | decodingFailed hsel hdec =>
     refine ⟨0, [], (.result .decodingFailed, []), ?_, .hit⟩
     simp only [steleExecRun, hsel, hdec]
-  | intro hsel hsig hdec hevm hbody =>
-    subst hsig hevm
+  | intro hsel hsig hdec hbody =>
+    subst hsig
     obtain ⟨ω, n, hn⟩ := execFuncBody_complete hbody
-    refine ⟨n, ω, _, ?_, by simpa using hn n le_rfl []⟩
+    refine ⟨n, ω, _, ?_, by simpa using hn n (Nat.le_refl n) []⟩
     simp only [steleExecRun, hsel, hdec, execTransitionBody]
-    rfl
-  | receive hrecv hp hr hevm hbody =>
-    subst hevm
-    have hsel : selectorDispatchMsg contract I.calldata = none := by
+  | receive hrecv hp hr hbody =>
+    have hsel : selectorDispatchMsg contract evm.message.data = none := by
       apply selectorDispatchMsg_eq_none_of_size
       unfold receiveDispatchMsg at hrecv
       split at hrecv
       · assumption
       · cases hrecv
     obtain ⟨ω, n, hn⟩ := execFuncBody_complete hbody
-    refine ⟨n, ω, _, ?_, by simpa using hn n le_rfl []⟩
+    refine ⟨n, ω, _, ?_, by simpa using hn n (Nat.le_refl n) []⟩
     simp only [steleExecRun, hsel, hrecv, execTransitionBody]
     rw [if_pos (by simp [hp, hr])]
-    rfl
-  | fallback hsel hrecv hfb hargs hrc hevm hbody =>
-    subst hevm
+  | fallback hsel hrecv hfb hargs hrc hbody =>
     obtain ⟨ω, n, hn⟩ := execFuncBody_complete hbody
-    refine ⟨n, ω, _, ?_, by simpa using hn n le_rfl []⟩
+    refine ⟨n, ω, _, ?_, by simpa using hn n (Nat.le_refl n) []⟩
     simp only [steleExecRun, hsel, hrecv, hfb, hargs, hrc, execTransitionBody]
-    rfl
 
 theorem steleCtorExecRun_complete {cfg : Config} {contract : ContractDecl} {args : List Value}
-    {σ σ₀ : AccountMap} {g : UInt256} {A : Substate} {I : ExecutionEnv} {r : ExecResult}
-    (h : steleCtorExec fork cfg contract args σ σ₀ g A I r) :
+    {evm : Evm fork Meter} {r : ExecResult fork Meter}
+    (h : steleCtorExec fork cfg contract args evm r) :
     ∃ fuel ω p,
-      steleCtorExecRun fork fuel scriptOracle ω cfg contract args σ σ₀ g A I = some p ∧
+      steleCtorExecRun fuel scriptOracle ω cfg contract args evm = some p ∧
         Reaches p r [] := by
   cases h with
-  | intro hevm hlen hstore hbody =>
-    subst hevm hstore
+  | intro hlen hstore hbody =>
+    subst hstore
     obtain ⟨ω, n, hn⟩ := execFuncBody_complete hbody
-    refine ⟨n, ω, _, ?_, by simpa using hn n le_rfl []⟩
-    simp only [steleCtorExecRun, hlen, if_true, execTransitionBody]
-    rfl
+    refine ⟨n, ω, _, ?_, by simpa using hn n (Nat.le_refl n) []⟩
+    simp only [steleCtorExecRun, hlen, ite_true, execTransitionBody]
 
 end Stele.Interp

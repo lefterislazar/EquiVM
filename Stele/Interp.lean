@@ -1,8 +1,5 @@
 import Stele.Semantics
 
-/- The fork is fixed for an execution. Every function that runs calls takes it as its
-   first argument. -/
-variable (fork : Fork)
 
 /-!
 # Executable Stele semantics
@@ -24,117 +21,79 @@ applies: an ill-formed program or configuration).  The intended statements are
 * completeness up to the oracle: every derivation is reached by some fuel and some oracle.
 
 **Nondeterminism.**  The relation leaves three things open, and the interpreter resolves them
-through an `Oracle`: the call gas and input substate of `callViaEVM.callMade` (the oracle
-returns the call's result, which must be a `Θ` result for *some* gas and substate), the same
-for `newViaEVM.created`, and the word of `letGas`. Static mode (`perm = false`) takes the
-`*Static` rule at the first forbidden operation. The ordinary rules require write permission
-for storage writes, events, value-transferring calls, and contract creation.
+through an `Oracle`: the gas, reservoir and starting substate of the message of
+`messageCall.callMade`, the same for `newViaEVM.created`, and the word of `letGas`.  The
+interpreter runs the message itself, with EthLib's `processMessage`/`processCreateMessage`.  In a
+static message, the `*Static` rule applies at the first forbidden operation. The ordinary rules
+require a message that is not static for storage writes, events, value-transferring calls, and
+contract creation.
 -/
 
 namespace Stele.Interp
 
-open ABI Ethereum Ethereum.EVM
+open ABI EthLib.Base
+open EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork} {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
 /-! ## Oracles for the existentials of the relation -/
 
-inductive CallKind where
-  | call | staticcall | delegatecall
-  deriving Repr, BEq, Inhabited, DecidableEq
-
-/-- The arguments a message call is made with, in `callViaEVM` / `delegateCallViaEVM` terms. -/
+/-- The arguments a message call is made with. -/
 structure CallRequest where
   kind : CallKind
   target : Address
   /-- transferred value (`0` for delegatecall) -/
-  value : Int
+  value : U256
   calldata : ByteArray
-  /-- the permission bit the callee runs with -/
-  calleePerm : Bool
-
-/-- A call's result as the relation observes it: the success flag `z`, the final accounts `σ'`
-    and substate `A'`, and the output `o` of `Θ`. -/
-structure CallResult where
-  success : Bool
-  accounts : AccountMap
-  substate : Substate
-  output : ByteArray
 
 structure CreateRequest where
   value : Int
   initCode : ByteArray
   salt : Option ByteArray
 
-structure CreateResult where
-  address : Address
-  accounts : AccountMap
+/-- The witness of a message that the relation quantifies: the gas and the reservoir that the
+    message starts with, and its starting substate. -/
+structure MessageWitness where
+  gas : Nat
+  reservoir : Nat
   substate : Substate
-  success : Bool
 
 /-- Witnesses for the relation's existentials.  `Ω` is the oracle's own state, for instance a
     cursor into a recorded EVM trace.  `call`/`create` are consulted only when the relational
-    guard admits the call (`callMade` / `created`); `callNotMade`/`createNotMade` let a replaying
-    oracle consume the corresponding EVM boundary.  An `.error` is a missing witness: the interpreter
-    reports it as `stuck`. -/
-structure Oracle (Ω : Type) where
-  call : Ω → CallRequest → EVM.State → Except String (CallResult × Ω)
+    guard admits the message (`callMade` / `created`); `callNotMade`/`createNotMade` let a
+    replaying oracle consume the corresponding EVM boundary.  An `.error` is a missing witness:
+    the interpreter reports it as `stuck`. -/
+structure Oracle (fork : Fork) (Meter : Type) (Ω : Type) where
+  call : Ω → CallRequest → Evm fork Meter → Except String (MessageWitness × Ω)
   callNotMade : Ω → CallRequest → Ω := fun ω _ => ω
-  create : Ω → CreateRequest → EVM.State → Except String (CreateResult × Ω)
+  create : Ω → CreateRequest → Evm fork Meter → Except String (MessageWitness × Ω)
   createNotMade : Ω → CreateRequest → Ω := fun ω _ => ω
   /-- the word bound by `letGas` (`ExecStmt.letGas w`) -/
-  gasLeft : Ω → EVM.State → U256 × Ω
+  gasLeft : Ω → Evm fork Meter → U256 × Ω
 
-/-- The `Θ` invocation of `callViaEVM.callMade` / `delegateCallViaEVM.callMade` at a chosen call
-    gas and input substate. -/
-def thetaCall (gas : UInt256) (substate : Substate) (req : CallRequest) (evm : EVM.State) :
-    CallResult :=
-  let env := evm.executionEnv
-  match req.kind with
-  | .delegatecall =>
-      let (σ', _, A', z, o) := Θ fork evm.accountMap evm.σ₀ substate env.source env.sender env.codeOwner
-        (toExecute fork evm.accountMap req.target) gas (.ofNat env.gasPrice) ⟨0⟩ env.weiValue
-        req.calldata (env.depth + 1) env.header env.blobVersionedHashes env.blocks env.perm
-      ⟨z, σ', A', o⟩
-  | _ =>
-      let valueWord := U256.fromSigned req.value
-      let (σ', _, A', z, o) := Θ fork evm.accountMap evm.σ₀ substate env.codeOwner env.sender req.target
-        (toExecute fork evm.accountMap req.target) gas (.ofNat env.gasPrice) valueWord valueWord
-        req.calldata (env.depth + 1) env.header env.blobVersionedHashes env.blocks req.calleePerm
-      ⟨z, σ', A', o⟩
-
-/-- The `Lambda` invocation of `newViaEVM.created` at a chosen gas and input substate (the
-    creator's nonce is bumped first, as the `CREATE` opcode does). -/
-def lambdaCreate (gas : UInt256) (substate : Substate) (req : CreateRequest) (evm : EVM.State) :
-    CreateResult :=
-  let env := evm.executionEnv
-  let creator := evm.accountMap.get? env.codeOwner |>.getD default
-  let σStar := evm.accountMap.insert env.codeOwner { creator with nonce := creator.nonce + ⟨1⟩ }
-  let (addr, σ', _, A', z, _) := Lambda fork σStar evm.σ₀ substate env.codeOwner env.sender gas
-    (.ofNat env.gasPrice) (U256.fromSigned req.value) req.initCode (env.depth + 1) req.salt
-    env.header env.blobVersionedHashes env.blocks env.perm
-  ⟨addr, σ', A', z⟩
-
-/-- The stateless oracle: every call runs `Θ` with the fixed `gas` and the caller's current
-    substate; `gasleft()` is the caller's gas counter.  Adequate for callees that do not inspect
-    their gas. -/
-def thetaOracle (gas : UInt256 := .ofNat 10000000) : Oracle Unit where
-  call := fun _ req evm => .ok (thetaCall fork gas evm.substate req evm, ())
-  create := fun _ req evm => .ok (lambdaCreate fork gas evm.substate req evm, ())
-  gasLeft := fun _ evm => (evm.machineState.gasAvailable.toUInt256, ())
+/-- The stateless oracle: every message starts with `gas`, no reservoir, and a child of the
+    caller's substate, as a call instruction passes it; `gasleft()` is the gas left of the
+    caller's meter.  Adequate for callees that do not inspect their gas. -/
+def fixedOracle (gas : Nat := 10000000) : Oracle fork Meter Unit where
+  call := fun _ _ evm => .ok (⟨gas, 0, evm.substate.child⟩, ())
+  create := fun _ _ evm => .ok (⟨gas, 0, evm.substate.child⟩, ())
+  gasLeft := fun _ evm => (BitVec.ofNat 256 (GasMeter.gasLeft evm.gas), ())
 
 /-! ## Outcomes -/
 
 /-- The interpreter's answer: a result of the relation, or one of the two ways the executable
     semantics can fail to produce one. -/
-inductive Outcome where
-  | result : ExecResult → Outcome
-  | outOfFuel : Outcome
+inductive Outcome (fork : Fork) (Meter : Type) where
+  | result : ExecResult fork Meter → Outcome fork Meter
+  | outOfFuel : Outcome fork Meter
   /-- no rule of the relation applies (ill-formed program/configuration, or no oracle witness) -/
-  | stuck : String → Outcome
+  | stuck : String → Outcome fork Meter
   /-- the case needs a memory allocation beyond `allocationCap`, which the executable semantics
       does not materialise (the relation still defines the result) -/
-  | unsupported : String → Outcome
+  | unsupported : String → Outcome fork Meter
 
-def Outcome.describe : Outcome → String
+def Outcome.describe : Outcome fork Meter → String
   | .result (.returned _ _ none) => "returned (fallthrough)"
   | .result (.returned _ _ (some vs)) => s!"returned {vs.length} value(s)"
   | .result (.ok _ _) => "ok"
@@ -148,87 +107,97 @@ def Outcome.describe : Outcome → String
   | .stuck why => s!"stuck: {why}"
   | .unsupported why => s!"unsupported: {why}"
 
-def stuckEval (what : String) : EvalError → Outcome
+def stuckEval (what : String) : EvalError → Outcome fork Meter
   | .unboundVariable => .stuck s!"{what}: unbound variable"
   | .typeError => .stuck s!"{what}: type error"
   | .storageError => .stuck s!"{what}: storage error"
+  | .notAtFork => .stuck s!"{what}: not at this fork"
 
 /-! ## Call bridges (`Stele/Semantics/Calls.lean`, executable) -/
 
-/-- The guard of `callViaEVM.callMade`: the sender can pay and the depth limit is not reached. -/
-def callMadeGuard (evm : EVM.State) (value : Int) : Bool :=
-  decide (U256.fromSigned value ≤ (evm.accountMap.get? evm.executionEnv.codeOwner |>.elim ⟨0⟩ (·.balance))
-    ∧ evm.executionEnv.depth ≠ 1024)
-
-/-- `callViaEVM evm target value calldata (z, evm', o) perm`, with the oracle choosing the
-    `callMade` witness.  `none`: the oracle has no witness. -/
-def callViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : Address) (value : Int)
-    (calldata : ByteArray) (perm : Bool) : Except String ((Bool × EVM.State × ByteArray) × Ω) :=
-  let req : CallRequest :=
-    { kind := if perm then .call else .staticcall, target, value, calldata,
-      calleePerm := perm && evm.executionEnv.perm }
-  if callMadeGuard evm value then
-    -- callViaEVM.callMade
+/-- `messageCall kind evm target value calldata (z, evm', o)`, with the oracle choosing the
+    `callMade` witness.  `.error`: the oracle has no witness, or the message aborts. -/
+def messageCallRun (o : Oracle fork Meter Ω) (ω : Ω) (kind : CallKind) (evm : Evm fork Meter)
+    (target : Address) (value : U256) (calldata : ByteArray) :
+    Except String ((Bool × Evm fork Meter × ByteArray) × Ω) :=
+  let req : CallRequest := { kind, target, value, calldata }
+  if decide (callRuns evm kind value) then
+    -- messageCall.callMade
     match o.call ω req evm with
-    | .ok (r, ω') => .ok ((r.success, { evm with accountMap := r.accounts, substate := r.substate }, r.output), ω')
+    | .ok (w, ω') =>
+        match Subtype.val <$> processMessage (Meter := Meter) fork
+            (callMessageOf evm kind target value calldata w.gas w.reservoir) evm.state w.substate with
+        | .ok child =>
+            .ok ((child.error.isNone, { evm with state := child.state, substate := child.substate },
+              child.output), ω')
+        | .error e => .error s!"the message aborts: {repr e}"
     | .error e => .error e
   else
-    -- callViaEVM.callNotMade
-    let substate := callSubstate fork evm.accountMap target evm.substate
-    .ok ((false, { evm with substate }, ByteArray.empty),
-      o.callNotMade ω req)
+    -- messageCall.callNotMade
+    .ok ((false, (accessAddress evm target).2, ByteArray.empty), o.callNotMade ω req)
 
-/-- `delegateCallViaEVM evm target calldata (z, evm', o)`. -/
-def delegateCallViaEVMRun (o : Oracle Ω) (ω : Ω) (evm : EVM.State) (target : Address)
-    (calldata : ByteArray) : Except String ((Bool × EVM.State × ByteArray) × Ω) :=
-  let req : CallRequest :=
-    { kind := .delegatecall, target, value := 0, calldata, calleePerm := evm.executionEnv.perm }
-  if evm.executionEnv.depth ≠ 1024 then
-    -- delegateCallViaEVM.callMade
-    match o.call ω req evm with
-    | .ok (r, ω') => .ok ((r.success, { evm with accountMap := r.accounts, substate := r.substate }, r.output), ω')
-    | .error e => .error e
-  else
-    -- delegateCallViaEVM.callNotMade
-    let substate := callSubstate fork evm.accountMap target evm.substate
-    .ok ((false, { evm with substate }, ByteArray.empty),
-      o.callNotMade ω req)
+/-- `callViaEVM evm target value calldata result perm`. -/
+def callViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (evm : Evm fork Meter) (target : Address)
+    (value : Int) (calldata : ByteArray) (perm : Bool) :
+    Except String ((Bool × Evm fork Meter × ByteArray) × Ω) :=
+  messageCallRun o ω (if perm then .call else .staticcall) evm target (U256.fromSigned value)
+    calldata
 
-/-- `typedCallViaEVM`: ABI-encode, then `callViaEVM`.  `none` when the ABI table has no encoding
+/-- `delegateCallViaEVM evm target calldata result`. -/
+def delegateCallViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (evm : Evm fork Meter)
+    (target : Address) (calldata : ByteArray) :
+    Except String ((Bool × Evm fork Meter × ByteArray) × Ω) :=
+  messageCallRun o ω .delegatecall evm target 0 calldata
+
+/-- `typedCallViaEVM`: ABI-encode, then `callViaEVM`.  `.error` when the ABI table has no encoding
     (no rule applies) or the oracle has no witness. -/
-def typedCallViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State) (target : Address)
-    (name : Ident) (value : Int) (args : List Value) (perm : Bool) :
-    Except String ((Bool × EVM.State × ByteArray) × Ω) :=
+def typedCallViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (evm : Evm fork Meter)
+    (target : Address) (name : Ident) (value : Int) (args : List Value) (perm : Bool) :
+    Except String ((Bool × Evm fork Meter × ByteArray) × Ω) :=
   match cfg.externalABI.encode? name args with
   | none => .error s!"the external-call ABI has no encoding for {name}"
-  | some calldata => callViaEVMRun fork o ω evm target value calldata perm
-
-/-- The guard `newCanCreate`. -/
-def newCanCreateB (evm : EVM.State) (value : Int) (initCode : ByteArray) : Bool :=
-  let creator := evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default
-  decide (U256.fromSigned value ≤ creator.balance) && decide (evm.executionEnv.depth ≠ 1024)
-    && decide (creator.nonce.toNat < 2 ^ 64 - 1) && decide (initCode.size ≤ 49152)
+  | some calldata => callViaEVMRun o ω evm target value calldata perm
 
 /-- `newViaEVM cfg evm name value args salt (addr, evm', z)`. -/
-def newViaEVMRun (o : Oracle Ω) (ω : Ω) (cfg : Config) (evm : EVM.State) (name : Ident) (value : Int)
-    (args : List Value) (salt : Option ByteArray) : Except String ((Address × EVM.State × Bool) × Ω) :=
+def newViaEVMRun (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (evm : Evm fork Meter)
+    (name : Ident) (value : Int) (args : List Value) (salt : Option ByteArray) :
+    Except String ((Address × Evm fork Meter × Bool) × Ω) :=
   match cfg.creationCode name args with
   | none => .error s!"the configuration has no creation code for {name}"
   | some initCode =>
     let req : CreateRequest := { value, initCode, salt }
-    if newCanCreateB evm value initCode then
-      -- newViaEVM.created
-      match o.create ω req evm with
-      | .ok (r, ω') => .ok ((r.address, { evm with accountMap := r.accounts, substate := r.substate }, r.success), ω')
-      | .error e => .error e
+    let word := U256.fromSigned value
+    if fork ≥ .shapella ∧ maxInitCodeSize fork < initCode.size then
+      .error "init code over the limit of EIP-3860 halts the creating frame (no rule)"
+    else if decide (createRuns evm word) then
+      let current := evm.message.currentTarget
+      match creationAddress current (evm.state.getAccount current).nonce
+          (salt.map fun (s : ByteArray) => BitVec.ofNat 256 (ByteOrder.ofBE s.toList)) initCode,
+        evm.state.incrementNonce fork current with
+      | .ok addr, .ok bumped =>
+          if evm.state.accountDeployable addr then
+            -- newViaEVM.created
+            match o.create ω req evm with
+            | .ok (w, ω') =>
+                match Subtype.val <$> processCreateMessage (Meter := Meter) fork
+                    (createMessageOf evm addr word initCode w.gas w.reservoir) bumped w.substate with
+                | .ok child =>
+                    .ok ((addr, { evm with state := child.state, substate := child.substate },
+                      child.error.isNone), ω')
+                | .error e => .error s!"the creation aborts: {repr e}"
+            | .error e => .error e
+          else
+            -- newViaEVM.collision
+            .ok ((addr, { (accessAddress evm addr).2 with state := bumped }, false), ω)
+      | _, _ => .error "the creation aborts before its message"
     else
       -- newViaEVM.notCreated
-      .ok ((EVM.address 0, evm, false), o.createNotMade ω req)
+      .ok ((ByteOrder.toBE 20 0, evm, false), o.createNotMade ω req)
 
 /-! ## Statements -/
 
 /-- The result of a block that ends a function body (`ExecFuncBody`). -/
-def funcBodyResult : ExecResult → ExecResult
+def funcBodyResult : ExecResult fork Meter → ExecResult fork Meter
   | .ok stele evm => .returned stele evm none           -- ExecFuncBody.execBlockOK
   | .break stele evm => .returned stele evm none        -- ExecFuncBody.execBlockBreak
   | .continue stele evm => .returned stele evm none     -- ExecFuncBody.execBlockContinue
@@ -276,7 +245,7 @@ def stmtExprs : Stmt → List Expr
   | .letGas _ | .break | .continue => []
 
 /-- The first allocation of the statement whose size evaluates beyond `allocationCap`. -/
-def oversizedAllocation (cfg : Config) (stele : Frame) (evm : EVM.State) (stmt : Stmt) : Option String :=
+def oversizedAllocation (cfg : Config) (stele : Frame) (evm : Evm fork Meter) (stmt : Stmt) : Option String :=
   (stmtExprs stmt).flatMap allocationSizes |>.findSome? fun n =>
     match evalExpr? cfg stele evm n with
     | .ok (.int k) => if k > allocationCap then some s!"allocation of {k} elements" else none
@@ -285,8 +254,8 @@ def oversizedAllocation (cfg : Config) (stele : Frame) (evm : EVM.State) (stmt :
 mutual
 
 /-- `ExecStmt cfg stele evm stmt result`, with `fuel` bounding the derivation height. -/
-def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : EVM.State) :
-    Stmt → Outcome × Ω
+def execStmt (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
+    Stmt → Outcome fork Meter × Ω
   | stmt =>
   match fuel with
   | 0 => (.outOfFuel, ω)
@@ -294,7 +263,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
   match oversizedAllocation cfg stele evm stmt with
   | some why => (.unsupported why, ω)
   | none =>
-  let perm := evm.executionEnv.perm
+  let static := evm.message.isStatic
   match stmt with
   | .letDecl name _ expr =>
       match evalExpr? cfg stele evm expr with
@@ -318,7 +287,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
           | .revert => (.result .reverted, ω)                                                       -- assignStoreRevert
           | .error e => (stuckEval "assign (store)" e, ω)
           | .ok (stele', evm') =>
-              if (origin = .storage ∨ origin = .transient) ∧ perm = false then
+              if (origin = .storage ∨ origin = .transient) ∧ static = true then
                 (.result .staticViolation, ω)                                                     -- assignStatic / assignTransientStatic
               else (.result (.ok stele' evm'), ω)                                                   -- assign
   | .push ref (some expr) =>
@@ -330,28 +299,28 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
           | .revert => (.result .reverted, ω)                                                       -- pushValStoreRevert
           | .error e => (stuckEval "push (store)" e, ω)
           | .ok evm' =>
-              if perm = false then (.result .staticViolation, ω)                                   -- pushValStatic
+              if static = true then (.result .staticViolation, ω)                                   -- pushValStatic
               else (.result (.ok stele evm'), ω)                                                    -- pushVal
   | .push ref none =>
       match pushArray? cfg stele evm ref none with
       | .revert => (.result .reverted, ω)                                                           -- pushGrowRevert
       | .error e => (stuckEval "push" e, ω)
       | .ok evm' =>
-          if perm = false then (.result .staticViolation, ω)                                       -- pushGrowStatic
+          if static = true then (.result .staticViolation, ω)                                       -- pushGrowStatic
           else (.result (.ok stele evm'), ω)                                                        -- pushGrow
   | .pop ref =>
       match popArray? cfg stele evm ref with
       | .revert => (.result .reverted, ω)                                                           -- popRevert
       | .error e => (stuckEval "pop" e, ω)
       | .ok evm' =>
-          if perm = false then (.result .staticViolation, ω)                                       -- popStatic
+          if static = true then (.result .staticViolation, ω)                                       -- popStatic
           else (.result (.ok stele evm'), ω)                                                        -- pop
   | .delete ref =>
       match deleteStorage? cfg stele evm ref with
       | .revert => (.result .reverted, ω)                                                           -- deleteRevert
       | .error e => (stuckEval "delete" e, ω)
       | .ok evm' =>
-          if perm = false then (.result .staticViolation, ω)                                       -- deleteStatic
+          if static = true then (.result .staticViolation, ω)                                       -- deleteStatic
           else (.result (.ok stele evm'), ω)                                                        -- delete
   | .require cond =>
       match evalExpr? cfg stele evm cond with
@@ -421,9 +390,9 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- externalCallArgsRevert
               | .error e => (stuckEval "external call arguments" e, ω)
               | .ok argVals =>
-                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- externalCallStatic
+                  if U256.fromSigned sendVal ≠ 0 ∧ static = true then (.result .staticViolation, ω)  -- externalCallStatic
                   else
-                    match typedCallViaEVMRun fork o ω cfg evm (EVM.address target) name sendVal argVals perm' with
+                    match typedCallViaEVMRun o ω cfg evm target name sendVal argVals perm' with
                     | .error e => (.stuck s!"external call {name}: {e}", ω)
                     | .ok ((false, _, _), ω') => (.result .reverted, ω')                             -- externalCallFailure
                     | .ok ((true, evm', out), ω') =>
@@ -446,9 +415,9 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- lowLevelCallDataRevert
               | .error e => (stuckEval "call data" e, ω)
               | .ok (.bytes calldata) =>
-                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- lowLevelCallStatic
+                  if U256.fromSigned sendVal ≠ 0 ∧ static = true then (.result .staticViolation, ω)  -- lowLevelCallStatic
                   else
-                    match callViaEVMRun fork o ω evm (EVM.address target) sendVal calldata perm' with
+                    match callViaEVMRun o ω evm target sendVal calldata perm' with
                     | .error e => (.stuck s!"call: {e}", ω)
                     | .ok ((z, evm', out), ω') =>                                                   -- lowLevelCallSuccess / lowLevelCallFailure
                         (.result (.ok { stele with locals := (stele.locals.insert okVar (.bool z)).insert dataVar (.bytes out) } evm'), ω')
@@ -464,7 +433,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
           | .revert => (.result .reverted, ω)                                                       -- delegateCallDataRevert
           | .error e => (stuckEval "delegatecall data" e, ω)
           | .ok (.bytes calldata) =>
-              match delegateCallViaEVMRun fork o ω evm (EVM.address target) calldata with
+              match delegateCallViaEVMRun o ω evm target calldata with
               | .error e => (.stuck s!"delegatecall: {e}", ω)
               | .ok ((z, evm', out), ω') =>                                                       -- delegateCallSuccess / delegateCallFailure
                   (.result (.ok { stele with locals := (stele.locals.insert okVar (.bool z)).insert dataVar (.bytes out) } evm'), ω')
@@ -483,9 +452,9 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .revert => (.result .reverted, ω)                                                   -- checkedCallArgsRevert
               | .error e => (stuckEval "try arguments" e, ω)
               | .ok argVals =>
-                  if U256.fromSigned sendVal ≠ ⟨0⟩ ∧ perm = false then (.result .staticViolation, ω)  -- checkedCallStatic
+                  if U256.fromSigned sendVal ≠ 0 ∧ static = true then (.result .staticViolation, ω)  -- checkedCallStatic
                   else
-                    match typedCallViaEVMRun fork o ω cfg evm (EVM.address target) name sendVal argVals perm' with
+                    match typedCallViaEVMRun o ω cfg evm target name sendVal argVals perm' with
                     | .error e => (.stuck s!"try {name}: {e}", ω)
                     | .ok ((false, evm', out), ω') =>                                                -- checkedCallFail
                         execBlock fuel o ω' cfg { stele with locals := stele.locals.insert errVar (.bytes out) } evm' onFail
@@ -510,7 +479,7 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
               | .error e => (stuckEval "new salt" e, ω)
               | .revert => (.stuck "new: salt reverted (no rule)", ω)
               | .ok saltBytes =>
-                  if perm = false then (.result .staticViolation, ω)                               -- newStatic
+                  if static = true then (.result .staticViolation, ω)                               -- newStatic
                   else
                     match newViaEVMRun o ω cfg evm name sendVal argVals saltBytes with
                     | .error e => (.stuck s!"new {name}: {e}", ω)
@@ -541,12 +510,12 @@ def execStmt (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fram
       | .revert => (.result .reverted, ω)                                                           -- emitArgsRevert
       | .error e => (stuckEval "emit" e, ω)
       | .ok _ =>
-          if perm = false then (.result .staticViolation, ω)                                       -- emitStatic
+          if static = true then (.result .staticViolation, ω)                                       -- emitStatic
           else (.result (.ok stele evm), ω)                                                          -- emit
 
 /-- `ExecForLoop cfg stele evm cond post body result`. -/
-def execForLoop (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : EVM.State)
-    (cond : Expr) (post body : List Stmt) : Outcome × Ω :=
+def execForLoop (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
+    (cond : Expr) (post body : List Stmt) : Outcome fork Meter × Ω :=
   match fuel with
   | 0 => (.outOfFuel, ω)
   | fuel + 1 =>
@@ -571,8 +540,8 @@ def execForLoop (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : F
   | .error e => (stuckEval "for" e, ω)
 
 /-- `ExecBlock cfg stele evm stmts result`. -/
-def execBlock (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : EVM.State) :
-    List Stmt → Outcome × Ω
+def execBlock (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : Evm fork Meter) :
+    List Stmt → Outcome fork Meter × Ω
   | stmts =>
   match fuel with
   | 0 => (.outOfFuel, ω)
@@ -586,8 +555,8 @@ def execBlock (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Fra
       | other => other
 
 /-- `ExecFuncBody cfg stele evm body result`. -/
-def execFuncBody (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : EVM.State)
-    (body : List Stmt) : Outcome × Ω :=
+def execFuncBody (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (stele : Frame) (evm : Evm fork Meter)
+    (body : List Stmt) : Outcome fork Meter × Ω :=
   match fuel with
   | 0 => (.outOfFuel, ω)
   | fuel + 1 =>
@@ -599,63 +568,53 @@ end
 
 /-! ## Message-level judgments -/
 
-/-- The EVM state `steleExec`/`steleCtorExec` start from. -/
-def initialState (σ σ₀ : AccountMap) (g : UInt256) (A : Substate) (I : ExecutionEnv) : EVM.State :=
-  { (default : EVM.State) with
-      accountMap := σ, σ₀ := σ₀, executionEnv := I, substate := A,
-      machineState.gasAvailable := .ofUInt256 g }
-
 /-- The outcome of message execution, mirroring `steleExec`. Dispatch and calldata-decoding
     failures are carried by `ran` as `ExecResult.noMatch` and `ExecResult.decodingFailed`. -/
-inductive DispatchOutcome where
-  | ran : Outcome → ReturnConvention → DispatchOutcome
+inductive DispatchOutcome (fork : Fork) (Meter : Type) where
+  | ran : Outcome fork Meter → ReturnConvention → DispatchOutcome fork Meter
   /-- a receive/fallback with a shape `steleExec` has no rule for -/
-  | malformed : String → DispatchOutcome
+  | malformed : String → DispatchOutcome fork Meter
 
 /-- `ExecTransitionBody`, executable. -/
-def execTransitionBody (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
-    (evm : EVM.State) (locals : Store) (body : Body) (immutables : Store) : Outcome × Ω :=
-  execFuncBody fork fuel o ω cfg { contract := contract, locals := locals, immutables := immutables } evm body
+def execTransitionBody (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
+    (evm : Evm fork Meter) (locals : Store) (body : Body) (immutables : Store) : Outcome fork Meter × Ω :=
+  execFuncBody fuel o ω cfg { contract := contract, locals := locals, immutables := immutables } evm body
 
 /-- `steleExec`, executable: dispatch, decode, run. -/
-def steleExecRun (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
-    (immutables : Store) (σ σ₀ : AccountMap) (g : UInt256) (A : Substate) (I : ExecutionEnv) :
-    DispatchOutcome × Ω :=
-  let evm := initialState σ σ₀ g A I
-  match selectorDispatchMsg contract I.calldata with
+def steleExecRun (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
+    (immutables : Store) (evm : Evm fork Meter) : DispatchOutcome fork Meter × Ω :=
+  match selectorDispatchMsg contract evm.message.data with
   | some transition =>                                                                               -- steleExec.intro
       match cfg.externalABI.decodeCalldata? (transition.params.map Param.name)
-          (transitionSignature transition).paramTypes I.calldata with
+          (transitionSignature transition).paramTypes evm.message.data with
       | some callargs =>
-          let (r, ω') := execTransitionBody fork fuel o ω cfg contract evm callargs transition.body immutables
+          let (r, ω') := execTransitionBody fuel o ω cfg contract evm callargs transition.body immutables
           (.ran r (.abi transition.returnType), ω')
       | none =>                                                                                      -- steleExec.decodingFailed
           (.ran (.result .decodingFailed) (.abi transition.returnType), ω)
   | none =>
-      match receiveDispatchMsg contract I.calldata with
+      match receiveDispatchMsg contract evm.message.data with
       | some transition =>                                                                           -- steleExec.receive
           if transition.params.isEmpty && transition.returnType.isEmpty then
-            let (r, ω') := execTransitionBody fork fuel o ω cfg contract evm ∅ transition.body immutables
+            let (r, ω') := execTransitionBody fuel o ω cfg contract evm ∅ transition.body immutables
             (.ran r (.abi []), ω')
           else (.malformed "receive with parameters or return values", ω)
       | none =>
           match contract.fallback with
           | some transition =>                                                                       -- steleExec.fallback
-              match fallbackCallargs I.calldata transition.params, fallbackReturnConvention transition with
+              match fallbackCallargs evm.message.data transition.params, fallbackReturnConvention transition with
               | some callargs, some rc =>
-                  let (r, ω') := execTransitionBody fork fuel o ω cfg contract evm callargs transition.body immutables
+                  let (r, ω') := execTransitionBody fuel o ω cfg contract evm callargs transition.body immutables
                   (.ran r rc, ω')
               | _, _ => (.malformed "fallback with an unsupported signature", ω)
           | none => (.ran (.result .noMatch) (.abi []), ω)                                            -- steleExec.noMatch
 
 /-- `steleCtorExec`, executable.  `none` when the argument count does not match. -/
-def steleCtorExecRun (fuel : Nat) (o : Oracle Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
-    (args : List Value) (σ σ₀ : AccountMap) (g : UInt256) (A : Substate) (I : ExecutionEnv) :
-    Option (Outcome × Ω) :=
+def steleCtorExecRun (fuel : Nat) (o : Oracle fork Meter Ω) (ω : Ω) (cfg : Config) (contract : ContractDecl)
+    (args : List Value) (evm : Evm fork Meter) : Option (Outcome fork Meter × Ω) :=
   if args.length = contract.ctor.params.length then
-    let evm := initialState σ σ₀ g A I
     let argsStore : Store := Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name) args)
-    some (execTransitionBody fork fuel o ω cfg contract evm argsStore contract.ctor.body (initialImmutables contract))
+    some (execTransitionBody fuel o ω cfg contract evm argsStore contract.ctor.body (initialImmutables contract))
   else none
 
 end Stele.Interp

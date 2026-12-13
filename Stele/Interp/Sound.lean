@@ -6,156 +6,69 @@ variable {fork : Fork}
 # Soundness of the executable semantics
 
 Every result the interpreter of `Stele/Interp.lean` produces is a derivation of the relational
-semantics of `Stele/Semantics/Exec.lean`, provided the oracle's witnesses are the relation's: each
-call result is a `Θ` result for some call gas and input substate, each creation result a `Lambda`
-result (`Oracle.Sound`).  The relational semantics is the specification; nothing here changes it.
+semantics of `Stele/Semantics/Exec.lean`, for every oracle: the oracle chooses only the gas, the
+reservoir and the starting substate of each message, and the interpreter runs the message with
+EthLib.  The relational semantics is the specification; nothing here changes it.
 -/
 
 namespace Stele.Interp
 
-open ABI Ethereum Ethereum.EVM
+open ABI EthLib.Base
+open EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
 
-/-- An oracle whose witnesses are the relation's existentials. -/
-structure Oracle.Sound (fork : Fork) (o : Oracle Ω) : Prop where
-  call : ∀ ω req evm res ω', o.call ω req evm = .ok (res, ω') →
-    ∃ gas A_in, res = thetaCall fork gas A_in req evm
-  create : ∀ ω req evm res ω', o.create ω req evm = .ok (res, ω') →
-    ∃ gas A_in, res = lambdaCreate fork gas A_in req evm
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
-theorem thetaOracle_sound (gas : UInt256) : (thetaOracle fork gas).Sound fork where
-  call := fun _ _ evm _ _ h => by
-    simp only [thetaOracle, Except.ok.injEq, Prod.mk.injEq] at h
-    exact ⟨gas, evm.substate, h.1.symm⟩
-  create := fun _ _ evm _ _ h => by
-    simp only [thetaOracle, Except.ok.injEq, Prod.mk.injEq] at h
-    exact ⟨gas, evm.substate, h.1.symm⟩
+theorem messageCallRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {kind : CallKind}
+    {evm : Evm fork Meter} {target : Address} {value : U256} {calldata : ByteArray} {z : Bool}
+    {evm' : Evm fork Meter} {out : ByteArray}
+    (h : messageCallRun o ω kind evm target value calldata = .ok ((z, evm', out), ω')) :
+    messageCall fork kind evm target value calldata (z, evm', out) := by
+  unfold messageCallRun at h
+  dsimp only at h
+  split at h
+  · next hg =>
+    split at h
+    · next w ω'' hcall =>
+      split at h
+      · next child hrun =>
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+        exact messageCall.callMade w.gas w.reservoir w.substate child (of_decide_eq_true hg) hrun
+      · cases h
+    · cases h
+  · next hg =>
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+    exact messageCall.callNotMade (of_decide_eq_false (Bool.not_eq_true _ ▸ hg))
 
-/-! ## Call bridges -/
+theorem callViaEVMRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {evm : Evm fork Meter}
+    {target : Address} {value : Int} {calldata : ByteArray} {perm z : Bool}
+    {evm' : Evm fork Meter} {out : ByteArray}
+    (h : callViaEVMRun o ω evm target value calldata perm = .ok ((z, evm', out), ω')) :
+    callViaEVM fork evm target value calldata (z, evm', out) perm :=
+  messageCallRun_sound h
 
-/-- The `Θ` result behind `thetaCall` for a `CALL`/`STATICCALL` request. -/
-theorem thetaCall_call (gas : UInt256) (A_in : Substate) (kind : CallKind)
-    (hk : kind ≠ .delegatecall) (target : Address) (value : Int) (calldata : ByteArray)
-    (calleePerm : Bool) (evm : EVM.State) :
-    ∃ σ' g' A' z o,
-      thetaCall fork gas A_in ⟨kind, target, value, calldata, calleePerm⟩ evm = ⟨z, σ', A', o⟩ ∧
-      (σ', g', A', z, o) = Θ fork evm.accountMap evm.σ₀ A_in
-        evm.executionEnv.codeOwner evm.executionEnv.sender target
-        (toExecute fork evm.accountMap target) gas
-        (.ofNat evm.executionEnv.gasPrice) (U256.fromSigned value) (U256.fromSigned value) calldata
-        (evm.executionEnv.depth + 1) evm.executionEnv.header evm.executionEnv.blobVersionedHashes
-        evm.executionEnv.blocks calleePerm := by
-  cases kind
-  case delegatecall => exact absurd rfl hk
-  all_goals
-    unfold thetaCall
-    dsimp only
-    exact ⟨_, _, _, _, _, rfl, rfl⟩
-
-/-- The `Θ` result behind `thetaCall` for a `DELEGATECALL` request. -/
-theorem thetaCall_delegatecall (gas : UInt256) (A_in : Substate) (target : Address)
-    (calldata : ByteArray) (calleePerm : Bool) (evm : EVM.State) :
-    ∃ σ' g' A' z o,
-      thetaCall fork gas A_in ⟨.delegatecall, target, 0, calldata, calleePerm⟩ evm = ⟨z, σ', A', o⟩ ∧
-      (σ', g', A', z, o) = Θ fork evm.accountMap evm.σ₀ A_in
-        evm.executionEnv.source evm.executionEnv.sender evm.executionEnv.codeOwner
-        (toExecute fork evm.accountMap target) gas
-        (.ofNat evm.executionEnv.gasPrice) ⟨0⟩ evm.executionEnv.weiValue calldata
-        (evm.executionEnv.depth + 1) evm.executionEnv.header evm.executionEnv.blobVersionedHashes
-        evm.executionEnv.blocks evm.executionEnv.perm := by
-  unfold thetaCall
-  dsimp only
-  exact ⟨_, _, _, _, _, rfl, rfl⟩
-
-/-- The `Lambda` result behind `lambdaCreate`, in the shape of `newViaEVM.created`. -/
-theorem lambdaCreate_spec (gas : UInt256) (A_in : Substate) (value : Int) (initCode : ByteArray)
-    (salt : Option ByteArray) (evm : EVM.State) :
-    ∃ addr σ' g' A' z o,
-      lambdaCreate fork gas A_in ⟨value, initCode, salt⟩ evm = ⟨addr, σ', A', z⟩ ∧
-      (addr, σ', g', A', z, o) = Lambda fork
-        (evm.accountMap.insert evm.executionEnv.codeOwner
-          { (evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default) with
-              nonce := (evm.accountMap.get? evm.executionEnv.codeOwner |>.getD default).nonce + ⟨1⟩ })
-        evm.σ₀ A_in evm.executionEnv.codeOwner evm.executionEnv.sender gas
-        (.ofNat evm.executionEnv.gasPrice) (U256.fromSigned value) initCode
-        (evm.executionEnv.depth + 1) salt evm.executionEnv.header
-        evm.executionEnv.blobVersionedHashes evm.executionEnv.blocks evm.executionEnv.perm := by
-  unfold lambdaCreate
-  dsimp only
-  exact ⟨_, _, _, _, _, _, rfl, rfl⟩
-
-theorem newCanCreateB_iff (evm : EVM.State) (value : Int) (initCode : ByteArray) :
-    newCanCreateB evm value initCode = true ↔ newCanCreate evm value initCode := by
-  simp only [newCanCreateB, newCanCreate, Bool.and_eq_true, decide_eq_true_eq, and_assoc]
-
-theorem callViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {evm : EVM.State}
-    {target : Address} {value : Int} {calldata : ByteArray} {perm z : Bool} {evm' : EVM.State}
+theorem delegateCallViaEVMRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {evm : Evm fork Meter}
+    {target : Address} {calldata : ByteArray} {z : Bool} {evm' : Evm fork Meter}
     {out : ByteArray}
-    (h : callViaEVMRun fork o ω evm target value calldata perm = .ok ((z, evm', out), ω')) :
-    callViaEVM fork evm target value calldata (z, evm', out) perm := by
-  unfold callViaEVMRun at h
-  dsimp only at h
-  split at h
-  · next hg =>
-    simp only [callMadeGuard, decide_eq_true_eq] at hg
-    split at h
-    · next r ω'' hcall =>
-      obtain ⟨gas, A_in, hr⟩ := hs.call _ _ _ _ _ hcall
-      subst hr
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨⟨hz, hevm, hout⟩, -⟩ := h
-      subst hz hevm hout
-      obtain ⟨σ', g', A', z', o', hr, hΘ⟩ := thetaCall_call gas A_in
-        (if perm then .call else .staticcall) (by cases perm <;> decide) target value calldata
-        (perm && evm.executionEnv.perm) evm
-      rw [hr]
-      exact callViaEVM.callMade rfl ⟨gas, A_in, hΘ⟩ rfl hg.1 hg.2
-    · cases h
-  · next hg =>
-    simp only [callMadeGuard, decide_eq_true_eq] at hg
-    simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨⟨hz, hevm, hout⟩, -⟩ := h
-    subst hz hevm hout
-    exact callViaEVM.callNotMade rfl rfl hg
+    (h : delegateCallViaEVMRun o ω evm target calldata = .ok ((z, evm', out), ω')) :
+    delegateCallViaEVM fork evm target calldata (z, evm', out) :=
+  messageCallRun_sound h
 
-theorem delegateCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {evm : EVM.State}
-    {target : Address} {calldata : ByteArray} {z : Bool} {evm' : EVM.State} {out : ByteArray}
-    (h : delegateCallViaEVMRun fork o ω evm target calldata = .ok ((z, evm', out), ω')) :
-    delegateCallViaEVM fork evm target calldata (z, evm', out) := by
-  unfold delegateCallViaEVMRun at h
-  dsimp only at h
-  split at h
-  · next hd =>
-    split at h
-    · next r ω'' hcall =>
-      obtain ⟨gas, A_in, hr⟩ := hs.call _ _ _ _ _ hcall
-      subst hr
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨⟨hz, hevm, hout⟩, -⟩ := h
-      subst hz hevm hout
-      obtain ⟨σ', g', A', z', o', hr, hΘ⟩ :=
-        thetaCall_delegatecall gas A_in target calldata evm.executionEnv.perm evm
-      rw [hr]
-      exact delegateCallViaEVM.callMade ⟨gas, A_in, hΘ⟩ rfl hd
-    · cases h
-  · next hd =>
-    simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨⟨hz, hevm, hout⟩, -⟩ := h
-    subst hz hevm hout
-    exact delegateCallViaEVM.callNotMade rfl rfl (not_ne_iff.1 hd)
-
-theorem typedCallViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {cfg : Config}
-    {evm : EVM.State} {target : Address} {name : Ident} {value : Int} {args : List Value}
-    {perm z : Bool} {evm' : EVM.State} {out : ByteArray}
-    (h : typedCallViaEVMRun fork o ω cfg evm target name value args perm = .ok ((z, evm', out), ω')) :
+theorem typedCallViaEVMRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {cfg : Config}
+    {evm : Evm fork Meter} {target : Address} {name : Ident} {value : Int} {args : List Value}
+    {perm z : Bool} {evm' : Evm fork Meter} {out : ByteArray}
+    (h : typedCallViaEVMRun o ω cfg evm target name value args perm = .ok ((z, evm', out), ω')) :
     typedCallViaEVM fork cfg evm target name value args (z, evm', out) perm := by
   unfold typedCallViaEVMRun at h
   split at h
   · cases h
-  · next calldata henc => exact ⟨calldata, henc, callViaEVMRun_sound hs h⟩
+  · next calldata henc => exact ⟨calldata, henc, callViaEVMRun_sound h⟩
 
-theorem newViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {cfg : Config}
-    {evm : EVM.State} {name : Ident} {value : Int} {args : List Value} {salt : Option ByteArray}
-    {addr : Address} {evm' : EVM.State} {z : Bool}
+theorem newViaEVMRun_sound {o : Oracle fork Meter Ω} {ω ω' : Ω} {cfg : Config}
+    {evm : Evm fork Meter} {name : Ident} {value : Int} {args : List Value}
+    {salt : Option ByteArray} {addr : Address} {evm' : Evm fork Meter} {z : Bool}
     (h : newViaEVMRun o ω cfg evm name value args salt = .ok ((addr, evm', z), ω')) :
     newViaEVM fork cfg evm name value args salt (addr, evm', z) := by
   unfold newViaEVMRun at h
@@ -164,47 +77,62 @@ theorem newViaEVMRun_sound {o : Oracle Ω} (hs : o.Sound fork) {ω ω' : Ω} {cf
   · next initCode hcode =>
     dsimp only at h
     split at h
-    · next hg =>
+    · cases h
+    · next hsize =>
       split at h
-      · next r ω'' hcreate =>
-        obtain ⟨gas, A_in, hr⟩ := hs.create _ _ _ _ _ hcreate
-        subst hr
+      · next hg =>
+        split at h
+        · next a bumped haddr hbump =>
+          split at h
+          · next hdep =>
+            split at h
+            · next w ω'' hcreate =>
+              split at h
+              · next child hrun =>
+                simp only [Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+                exact newViaEVM.created w.gas w.reservoir w.substate child hcode hsize
+                  (of_decide_eq_true hg) haddr hdep hbump hrun
+              · cases h
+            · cases h
+          · next hdep =>
+            simp only [Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+            exact newViaEVM.collision hcode hsize (of_decide_eq_true hg) haddr
+              (Bool.not_eq_true _ ▸ hdep) hbump
+        · cases h
+      · next hg =>
         simp only [Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨⟨haddr, hevm, hz⟩, -⟩ := h
-        subst haddr hevm hz
-        obtain ⟨addr', σ', g', A', z', o', hr, hΛ⟩ :=
-          lambdaCreate_spec gas A_in value initCode salt evm
-        rw [hr]
-        -- the rule's discarded gas and output are functions of the existential witnesses
-        exact @newViaEVM.created fork cfg evm name value args salt (fun _ _ => g') (fun _ _ => o') initCode
-          _ addr' σ' A' z' _ hcode ((newCanCreateB_iff _ _ _).1 hg) rfl ⟨gas, A_in, hΛ⟩ rfl
-      · cases h
-    · next hg =>
-      simp only [Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨⟨haddr, hevm, hz⟩, -⟩ := h
-      subst haddr hevm hz
-      exact newViaEVM.notCreated hcode fun hc => hg ((newCanCreateB_iff _ _ _).2 hc)
+        obtain ⟨⟨rfl, rfl, rfl⟩, -⟩ := h
+        exact newViaEVM.notCreated hcode hsize (of_decide_eq_false (Bool.not_eq_true _ ▸ hg))
+
+/-- The permission condition of the call rules, from the negated static guard. -/
+theorem zero_or_notStatic {x : U256} {b : Bool} (hc : ¬(x ≠ 0 ∧ b = true)) :
+    x = 0 ∨ b = false := by
+  by_cases h : x = 0
+  · exact .inl h
+  · exact .inr (by cases b <;> simp_all)
 
 /-! ## Statements -/
 
-theorem no_stuckEval {what : String} {e : EvalError} {ω ω' : Ω} {r : ExecResult}
+theorem no_stuckEval {what : String} {e : EvalError} {ω ω' : Ω} {r : ExecResult fork Meter}
     (h : (stuckEval what e, ω) = (Outcome.result r, ω')) : False := by
   cases e <;> simp [stuckEval] at h
 
 /-- Soundness of the four statement-level interpreters, by induction on the fuel. -/
-theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
-    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : EVM.State} {stmt : Stmt} {r : ExecResult},
-      execStmt fork fuel o ω cfg stele evm stmt = (.result r, ω') → ExecStmt fork cfg stele evm stmt r) ∧
-    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : EVM.State} {cond : Expr}
-      {post body : List Stmt} {r : ExecResult},
-      execForLoop fork fuel o ω cfg stele evm cond post body = (.result r, ω') →
+theorem exec_sound {o : Oracle fork Meter Ω} (fuel : Nat) :
+    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt} {r : ExecResult fork Meter},
+      execStmt fuel o ω cfg stele evm stmt = (.result r, ω') → ExecStmt fork cfg stele evm stmt r) ∧
+    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {cond : Expr}
+      {post body : List Stmt} {r : ExecResult fork Meter},
+      execForLoop fuel o ω cfg stele evm cond post body = (.result r, ω') →
       ExecForLoop fork cfg stele evm cond post body r) ∧
-    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : EVM.State} {stmts : List Stmt}
-      {r : ExecResult},
-      execBlock fork fuel o ω cfg stele evm stmts = (.result r, ω') → ExecBlock fork cfg stele evm stmts r) ∧
-    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : EVM.State} {body : List Stmt}
-      {r : ExecResult},
-      execFuncBody fork fuel o ω cfg stele evm body = (.result r, ω') →
+    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {stmts : List Stmt}
+      {r : ExecResult fork Meter},
+      execBlock fuel o ω cfg stele evm stmts = (.result r, ω') → ExecBlock fork cfg stele evm stmts r) ∧
+    (∀ {ω ω' : Ω} {cfg : Config} {stele : Frame} {evm : Evm fork Meter} {body : List Stmt}
+      {r : ExecResult fork Meter},
+      execFuncBody fuel o ω cfg stele evm body = (.result r, ω') →
       ExecFuncBody fork cfg stele evm body r) := by
   induction fuel with
   | zero =>
@@ -265,7 +193,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
         · next hc => cases h; exact ExecStmt.whileFalse hc
         · next hc => cases h; exact ExecStmt.whileCondRevert hc
         · next hc =>
-          generalize hb : execBlock fork fuel o ω cfg stele evm body = p at h
+          generalize hb : execBlock fuel o ω cfg stele evm body = p at h
           obtain ⟨oc, ω''⟩ := p
           rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
           · cases h; exact ExecStmt.whileReturn hc (ihB hb)
@@ -282,7 +210,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
         · cases h
         · exact (no_stuckEval h).elim
       case «for» init cond post body =>
-        generalize hb : execBlock fork fuel o ω cfg stele evm init = p at h
+        generalize hb : execBlock fuel o ω cfg stele evm init = p at h
         obtain ⟨oc, ω''⟩ := p
         rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
         · cases h; exact ExecStmt.forInitReturn (ihB hb)
@@ -315,7 +243,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
             · cases h
             · next locals hbind =>
               generalize hbody :
-                execFuncBody fork fuel o ω cfg { stele with locals := locals } evm callee.body = p at h
+                execFuncBody fuel o ω cfg { stele with locals := locals } evm callee.body = p at h
               obtain ⟨oc, ω''⟩ := p
               rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
               · cases h; exact ExecStmt.internalCallReturn hargs hcallee hbind (ihF hbody)
@@ -349,21 +277,18 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
                 · cases h
                 · next evm' out ω'' hcall =>
                   cases h
-                  exact ExecStmt.externalCallFailure (by simpa only
-                      [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                    (typedCallViaEVMRun_sound hs hcall)
+                  exact ExecStmt.externalCallFailure (zero_or_notStatic hc) hrecv hval hargs
+                    (typedCallViaEVMRun_sound hcall)
                 · next evm' out ω'' hcall =>
                   split at h
                   · next value hdec =>
                     cases h
-                    exact ExecStmt.externalCallSuccess (by simpa only
-                        [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                      (typedCallViaEVMRun_sound hs hcall) hdec
+                    exact ExecStmt.externalCallSuccess (zero_or_notStatic hc) hrecv hval hargs
+                      (typedCallViaEVMRun_sound hcall) hdec
                   · next hdec =>
                     cases h
-                    exact ExecStmt.externalCallReturnDecodeRevert (by simpa only
-                        [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                      (typedCallViaEVMRun_sound hs hcall) hdec
+                    exact ExecStmt.externalCallReturnDecodeRevert (zero_or_notStatic hc) hrecv hval hargs
+                      (typedCallViaEVMRun_sound hcall) hdec
           · cases h
         · cases h
       case lowLevelCall receiver eth cdata okVar dataVar perm' =>
@@ -387,12 +312,10 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
                 · next z evm' out ω'' hcall =>
                   cases h
                   cases z
-                  · exact ExecStmt.lowLevelCallFailure (by simpa only
-                      [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hcd
-                      (callViaEVMRun_sound hs hcall)
-                  · exact ExecStmt.lowLevelCallSuccess (by simpa only
-                      [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hcd
-                      (callViaEVMRun_sound hs hcall)
+                  · exact ExecStmt.lowLevelCallFailure (zero_or_notStatic hc) hrecv hval hcd
+                      (callViaEVMRun_sound hcall)
+                  · exact ExecStmt.lowLevelCallSuccess (zero_or_notStatic hc) hrecv hval hcd
+                      (callViaEVMRun_sound hcall)
             · cases h
           · cases h
         · cases h
@@ -410,8 +333,8 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
             · next z evm' out ω'' hcall =>
               cases h
               cases z
-              · exact ExecStmt.delegateCallFailure hrecv hcd (delegateCallViaEVMRun_sound hs hcall)
-              · exact ExecStmt.delegateCallSuccess hrecv hcd (delegateCallViaEVMRun_sound hs hcall)
+              · exact ExecStmt.delegateCallFailure hrecv hcd (delegateCallViaEVMRun_sound hcall)
+              · exact ExecStmt.delegateCallSuccess hrecv hcd (delegateCallViaEVMRun_sound hcall)
           · cases h
         · cases h
       case checkedCall receiver name eth args retVar onSuccess errVar onFail perm' =>
@@ -433,20 +356,17 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
                 split at h
                 · cases h
                 · next evm' out ω'' hcall =>
-                  exact ExecStmt.checkedCallFail (by simpa only
-                      [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                    (typedCallViaEVMRun_sound hs hcall) (ihB h)
+                  exact ExecStmt.checkedCallFail (zero_or_notStatic hc) hrecv hval hargs
+                    (typedCallViaEVMRun_sound hcall) (ihB h)
                 · next evm' out ω'' hcall =>
                   split at h
                   · next value hdec =>
-                    exact ExecStmt.checkedCallSuccess (by simpa only
-                        [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                      (typedCallViaEVMRun_sound hs hcall) hdec (ihB h)
+                    exact ExecStmt.checkedCallSuccess (zero_or_notStatic hc) hrecv hval hargs
+                      (typedCallViaEVMRun_sound hcall) hdec (ihB h)
                   · next hdec =>
                     cases h
-                    exact ExecStmt.checkedCallReturnDecodeRevert (by simpa only
-                        [not_and_or, not_not, Bool.not_eq_false] using hc) hrecv hval hargs
-                      (typedCallViaEVMRun_sound hs hcall) hdec
+                    exact ExecStmt.checkedCallReturnDecodeRevert (zero_or_notStatic hc) hrecv hval hargs
+                      (typedCallViaEVMRun_sound hcall) hdec
           · cases h
         · cases h
       case new name valExpr args retVar salt =>
@@ -470,11 +390,11 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
                 · next addr evm' ω'' hcall =>
                   cases h
                   exact ExecStmt.newSuccess (by simpa using hp) hv hargs hsalt
-                    (newViaEVMRun_sound hs hcall)
+                    (newViaEVMRun_sound hcall)
                 · next addr evm' ω'' hcall =>
                   cases h
                   exact ExecStmt.newRevert (by simpa using hp) hv hargs hsalt
-                    (newViaEVMRun_sound hs hcall)
+                    (newViaEVMRun_sound hcall)
         · cases h
       case «return» exprs =>
         split at h
@@ -549,11 +469,11 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
       · next hc => cases h; exact ExecForLoop.falseDone hc
       · next hc => cases h; exact ExecForLoop.condRevert hc
       · next hc =>
-        generalize hb : execBlock fork fuel o ω cfg stele evm body = p at h
+        generalize hb : execBlock fuel o ω cfg stele evm body = p at h
         obtain ⟨oc, ω''⟩ := p
         rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
         · cases h; exact ExecForLoop.bodyReturn hc (ihB hb)
-        · generalize hp : execBlock fork fuel o ω'' cfg s e post = q at h
+        · generalize hp : execBlock fuel o ω'' cfg s e post = q at h
           obtain ⟨oc, ω₃⟩ := q
           rcases oc with (⟨s₂, e₂, v₂⟩ | ⟨s₂, e₂⟩ | ⟨s₂, e₂⟩ | ⟨s₂, e₂⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
           · cases h
@@ -568,7 +488,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
           · cases h
           · cases h
         · cases h; exact ExecForLoop.bodyBreak hc (ihB hb)
-        · generalize hp : execBlock fork fuel o ω'' cfg s e post = q at h
+        · generalize hp : execBlock fuel o ω'' cfg s e post = q at h
           obtain ⟨oc, ω₃⟩ := q
           rcases oc with (⟨s₂, e₂, v₂⟩ | ⟨s₂, e₂⟩ | ⟨s₂, e₂⟩ | ⟨s₂, e₂⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
           · cases h
@@ -597,7 +517,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
       | nil => rw [execBlock] at h; cases h; exact ExecBlock.nil
       | cons stmt rest =>
         rw [execBlock] at h
-        generalize hst : execStmt fork fuel o ω cfg stele evm stmt = p at h
+        generalize hst : execStmt fuel o ω cfg stele evm stmt = p at h
         obtain ⟨oc, ω''⟩ := p
         rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
         · cases h; exact ExecBlock.consReturn (ihS hst)
@@ -614,7 +534,7 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
     · -- `ExecFuncBody`
       intro ω ω' cfg stele evm body r h
       rw [execFuncBody] at h
-      generalize hb : execBlock fork fuel o ω cfg stele evm body = p at h
+      generalize hb : execBlock fuel o ω cfg stele evm body = p at h
       obtain ⟨oc, ω''⟩ := p
       rcases oc with (⟨s, e, v⟩ | ⟨s, e⟩ | ⟨s, e⟩ | ⟨s, e⟩ | _ | _ | _ | _) | _ | _ | _ <;> dsimp only at h
       · cases h; exact ExecFuncBody.execBlockRet (ihB hb)
@@ -629,46 +549,46 @@ theorem exec_sound {o : Oracle Ω} (hs : o.Sound fork) (fuel : Nat) :
       · cases h
       · cases h
 
-theorem execStmt_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω} {cfg : Config}
-    {stele : Frame} {evm : EVM.State} {stmt : Stmt} {r : ExecResult}
-    (h : execStmt fork fuel o ω cfg stele evm stmt = (.result r, ω')) : ExecStmt fork cfg stele evm stmt r :=
-  (exec_sound hs fuel).1 h
+theorem execStmt_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω} {cfg : Config}
+    {stele : Frame} {evm : Evm fork Meter} {stmt : Stmt} {r : ExecResult fork Meter}
+    (h : execStmt fuel o ω cfg stele evm stmt = (.result r, ω')) : ExecStmt fork cfg stele evm stmt r :=
+  (exec_sound fuel).1 h
 
-theorem execForLoop_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω} {cfg : Config}
-    {stele : Frame} {evm : EVM.State} {cond : Expr} {post body : List Stmt} {r : ExecResult}
-    (h : execForLoop fork fuel o ω cfg stele evm cond post body = (.result r, ω')) :
+theorem execForLoop_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω} {cfg : Config}
+    {stele : Frame} {evm : Evm fork Meter} {cond : Expr} {post body : List Stmt} {r : ExecResult fork Meter}
+    (h : execForLoop fuel o ω cfg stele evm cond post body = (.result r, ω')) :
     ExecForLoop fork cfg stele evm cond post body r :=
-  (exec_sound hs fuel).2.1 h
+  (exec_sound fuel).2.1 h
 
-theorem execBlock_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω} {cfg : Config}
-    {stele : Frame} {evm : EVM.State} {stmts : List Stmt} {r : ExecResult}
-    (h : execBlock fork fuel o ω cfg stele evm stmts = (.result r, ω')) : ExecBlock fork cfg stele evm stmts r :=
-  (exec_sound hs fuel).2.2.1 h
+theorem execBlock_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω} {cfg : Config}
+    {stele : Frame} {evm : Evm fork Meter} {stmts : List Stmt} {r : ExecResult fork Meter}
+    (h : execBlock fuel o ω cfg stele evm stmts = (.result r, ω')) : ExecBlock fork cfg stele evm stmts r :=
+  (exec_sound fuel).2.2.1 h
 
-theorem execFuncBody_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω} {cfg : Config}
-    {stele : Frame} {evm : EVM.State} {body : List Stmt} {r : ExecResult}
-    (h : execFuncBody fork fuel o ω cfg stele evm body = (.result r, ω')) :
+theorem execFuncBody_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω} {cfg : Config}
+    {stele : Frame} {evm : Evm fork Meter} {body : List Stmt} {r : ExecResult fork Meter}
+    (h : execFuncBody fuel o ω cfg stele evm body = (.result r, ω')) :
     ExecFuncBody fork cfg stele evm body r :=
-  (exec_sound hs fuel).2.2.2 h
+  (exec_sound fuel).2.2.2 h
 
 /-! ## Messages -/
 
-theorem steleExecRun_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω} {cfg : Config}
-    {contract : ContractDecl} {immutables : Store} {σ σ₀ : AccountMap} {g : UInt256}
-    {A : Substate} {I : ExecutionEnv} {r : ExecResult} {rc : ReturnConvention}
-    (h : steleExecRun fork fuel o ω cfg contract immutables σ σ₀ g A I = (.ran (.result r) rc, ω')) :
-    steleExec fork cfg contract immutables σ σ₀ g A I r rc := by
+theorem steleExecRun_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω} {cfg : Config}
+    {contract : ContractDecl} {immutables : Store} {evm : Evm fork Meter}
+    {r : ExecResult fork Meter} {rc : ReturnConvention}
+    (h : steleExecRun fuel o ω cfg contract immutables evm = (.ran (.result r) rc, ω')) :
+    steleExec fork cfg contract immutables evm r rc := by
   unfold steleExecRun at h
   dsimp only at h
   split at h
   · next transition hsel =>
     split at h
     · next callargs hdec =>
-      generalize hbody : execTransitionBody fork fuel o ω cfg contract (initialState σ σ₀ g A I)
+      generalize hbody : execTransitionBody fuel o ω cfg contract evm
         callargs transition.body immutables = p at h
       obtain ⟨oc, ω₀⟩ := p
       cases h
-      exact steleExec.intro hsel rfl hdec rfl (execFuncBody_sound hs hbody)
+      exact steleExec.intro hsel rfl hdec (execFuncBody_sound hbody)
     · next hdec =>
       cases h
       exact steleExec.decodingFailed hsel hdec
@@ -677,38 +597,38 @@ theorem steleExecRun_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω 
     · next transition hrecv =>
       split at h
       · next hshape =>
-        generalize hbody : execTransitionBody fork fuel o ω cfg contract (initialState σ σ₀ g A I)
+        generalize hbody : execTransitionBody fuel o ω cfg contract evm
           ∅ transition.body immutables = p at h
         obtain ⟨oc, ω₀⟩ := p
         cases h
         simp only [Bool.and_eq_true, List.isEmpty_iff] at hshape
-        exact steleExec.receive hrecv hshape.1 hshape.2 rfl (execFuncBody_sound hs hbody)
+        exact steleExec.receive hrecv hshape.1 hshape.2 (execFuncBody_sound hbody)
       · cases h
     · next hrecv =>
       split at h
       · next transition hfb =>
         split at h
         · next callargs rc₀ hargs hrc =>
-          generalize hbody : execTransitionBody fork fuel o ω cfg contract (initialState σ σ₀ g A I)
+          generalize hbody : execTransitionBody fuel o ω cfg contract evm
             callargs transition.body immutables = p at h
           obtain ⟨oc, ω₀⟩ := p
           cases h
-          exact steleExec.fallback hsel hrecv hfb hargs hrc rfl (execFuncBody_sound hs hbody)
+          exact steleExec.fallback hsel hrecv hfb hargs hrc (execFuncBody_sound hbody)
         · cases h
       · next hfb =>
         cases h
         exact steleExec.noMatch (by simp [dispatchMsg, hsel, hrecv, hfb])
 
-theorem steleCtorExecRun_sound {o : Oracle Ω} (hs : o.Sound fork) {fuel : Nat} {ω ω' : Ω}
-    {cfg : Config} {contract : ContractDecl} {args : List Value} {σ σ₀ : AccountMap}
-    {g : UInt256} {A : Substate} {I : ExecutionEnv} {r : ExecResult}
-    (h : steleCtorExecRun fork fuel o ω cfg contract args σ σ₀ g A I = some (.result r, ω')) :
-    steleCtorExec fork cfg contract args σ σ₀ g A I r := by
+theorem steleCtorExecRun_sound {o : Oracle fork Meter Ω} {fuel : Nat} {ω ω' : Ω}
+    {cfg : Config} {contract : ContractDecl} {args : List Value} {evm : Evm fork Meter}
+    {r : ExecResult fork Meter}
+    (h : steleCtorExecRun fuel o ω cfg contract args evm = some (.result r, ω')) :
+    steleCtorExec fork cfg contract args evm r := by
   unfold steleCtorExecRun at h
   split at h
   · next hlen =>
     simp only [Option.some.injEq] at h
-    exact steleCtorExec.intro rfl hlen rfl (execFuncBody_sound hs h)
+    exact steleCtorExec.intro hlen rfl (execFuncBody_sound h)
   · cases h
 
 end Stele.Interp

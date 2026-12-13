@@ -1,4 +1,5 @@
 import Stele.Syntax
+import Lean.Data.Name
 
 /-!
 # Stele — a Solidity-faithful surface syntax
@@ -342,7 +343,7 @@ private partial def flattenPath (stx : TSyntax `solExpr) :
     Option (Syntax × List String × List PStep) := do
   match stx with
   | `(solExpr| $x:ident) =>
-      some (x.raw, x.getId.components.map (·.toString), [])
+      some (x.raw, x.getId.componentsRev.reverse.map (·.toString), [])
   | `(solExpr| $a:solExpr [ $i ]) => do
       let (h, cs, steps) ← flattenPath a
       some (h, cs, steps ++ [.index i])
@@ -351,7 +352,7 @@ private partial def flattenPath (stx : TSyntax `solExpr) :
       some (h, cs, steps ++ [.slice i j])
   | `(solExpr| $a:solExpr . $f:ident) => do
       let (h, cs, steps) ← flattenPath a
-      some (h, cs, steps ++ (f.getId.components.map (fun c => .field c.toString)))
+      some (h, cs, steps ++ (f.getId.componentsRev.reverse.map (fun c => .field c.toString)))
   | `(solExpr| $a:solExpr . $n:num) => do
       let (h, cs, steps) ← flattenPath a
       some (h, cs, steps ++ [.tup n.getNat])
@@ -625,7 +626,7 @@ private partial def mkBitBin (env : Env) (op : Name) (ty : LIdent)
 /-- Translate a call-form expression (`f(args)` with `f` possibly dotted). -/
 private partial def elabCall (env : Env) (stx : Syntax) (f : LIdent)
     (args : Array (TSyntax `solExpr)) : MacroM Term := do
-  let comps := f.getId.components.map (·.toString)
+  let comps := f.getId.componentsRev.reverse.map (·.toString)
   let arg1 : MacroM Term := do
     unless args.size == 1 do Macro.throwErrorAt stx "stele: expected one argument"
     elabExpr env args[0]!
@@ -739,7 +740,7 @@ private def splitMethodCall (env : Env) (stx : TSyntax `solExpr) :
     | `(solExpr| $f:ident {$opts:solCallOpt,*} ($args:solExpr,*)) =>
         pure (f, opts.getElems, args.getElems)
     | _ => Macro.throwErrorAt stx "stele: expected a method call"
-  let comps := f.getId.components.map (·.toString)
+  let comps := f.getId.componentsRev.reverse.map (·.toString)
   unless comps.length ≥ 2 do
     Macro.throwErrorAt f.raw "stele: expected a dotted method call"
   let method := comps.getLast!
@@ -951,7 +952,7 @@ private partial def elabStmt (env : Env) (stx : TSyntax `solStmt) : MacroM (Term
   | `(solStmt| $e:solExpr ;) => do
       let `(solExpr| $f:ident ($args:solExpr,*)) := e
         | Macro.throwErrorAt stx "stele: unsupported expression statement"
-      let comps := f.getId.components.map (·.toString)
+      let comps := f.getId.componentsRev.reverse.map (·.toString)
       let args := args.getElems
       if comps == ["require"] then
         let some c := args[0]? | Macro.throwErrorAt stx "stele: require expects a condition"
@@ -1100,7 +1101,7 @@ private partial def elabDecl (env : Env) (t : TSyntax `solTy)
   -- Call-shaped right-hand sides.
   match rhs with
   | `(solExpr| $f:ident ($args:solExpr,*)) =>
-      let comps := f.getId.components.map (·.toString)
+      let comps := f.getId.componentsRev.reverse.map (·.toString)
       let args := args.getElems
       if comps == ["gasleft"] && args.isEmpty then
         return (← `(Stele.Stmt.letGas $(quote name)), env')

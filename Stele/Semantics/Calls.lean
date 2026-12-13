@@ -87,6 +87,10 @@ def callRuns (evm : Evm fork Meter) (kind : CallKind) (value : U256) : Prop :=
   (if kind.sendsValue then value else 0) ≤ (evm.state.getAccount evm.message.currentTarget).balance
     ∧ evm.message.depth + 1 ≤ STACK_DEPTH_LIMIT
 
+instance (evm : Evm fork Meter) (kind : CallKind) (value : U256) :
+    Decidable (callRuns evm kind value) := by
+  unfold callRuns; infer_instance
+
 /-- A message call of kind `kind` from `evm` to `target`, with verbatim `calldata`: the result is
 whether the callee succeeded, the frame after, and the output of the callee.
 
@@ -137,6 +141,9 @@ is not reached. -/
 def createRuns (evm : Evm fork Meter) (value : U256) : Prop :=
   let sender := evm.state.getAccount evm.message.currentTarget
   value ≤ sender.balance ∧ sender.nonce ≠ MAX_NONCE ∧ evm.message.depth + 1 ≤ STACK_DEPTH_LIMIT
+
+instance (evm : Evm fork Meter) (value : U256) : Decidable (createRuns evm value) := by
+  unfold createRuns; infer_instance
 
 /-- The message that runs the init code `initCode` at `address`, from `evm`. -/
 def createMessageOf (evm : Evm fork Meter) (address : Address) (value : U256)
