@@ -322,3 +322,20 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
 - **Proofs/Auction and Proofs/Pot import Benchmarks** (`Benchmarks.Auction.*`, `Benchmarks.Dss.Pot.*`),
   which this port leaves aside; they stay unported with the benchmarks. *(to discuss: move the
   contracts they need out of Benchmarks, or keep them with the benchmarks)*
+- **HeapMemory** is restated with `Holds`. `HeapMemory mem ptr` has three fields: the size is a
+  multiple of 32, `Holds mem 64 (wordBytes ptr)`, and `128 ≤ ptr`. It replaces `MemoryCursor`.
+  `MemoryPrefix` keeps every held range in `[96, limit)`. A copy into memory is `writeBytes`
+  (`memoryWrite` over `grow`). The active-word lemmas (`ActiveWords`, `expandedWords*`, the
+  `*Words*_bounds`) are dropped. `*_read_*` lemmas became `*_holds_*`. Open questions:
+  - **Dropped `gap` field.** The old `ptr ≤ mem.size + 32` served the old write's USize bound.
+    If it was also meant to say that solc allocates contiguously, that statement is gone.
+    *(to discuss)*
+  - **`callOutputMem`** now takes the input range too, since growth covers both ranges.
+    ExternalCall should reuse it.
+  - **Copies take the bytes directly.** RETURNDATACOPY yields `memoryReadBytes rdata b c`, so
+    proofs need a short bridge.
+  - **Word-rounded sizes.** `returnMem []` is 96 bytes, not 128, so its lemmas need `ws ≠ []`.
+    `errorStringMem4` is 288 bytes, not 260. Other sizes are `ceil32`-rounded, which breaks the
+    exact-size SafeTransfer/Burn proofs.
+  - **Word addresses.** `bytesAllocMem` writes at the word address `ptr + 32`, so it needs a
+    `< 2^256` bound. Overflow bounds are now `ptr + k < 2^256`, not `≤ 2^200`.

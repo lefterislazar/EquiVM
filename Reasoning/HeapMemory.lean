@@ -4,1184 +4,1076 @@ import Reasoning.MemCascade
 /-!
 # Heap memory invariants
 
-Free-memory cursors, allocated-prefix preservation, and bounded memory growth for symbolic
-Solidity memory operations. The bounds are explicit hypotheses of the original helper lemmas.
+Free-memory cursors, allocated-prefix preservation, and memory growth for symbolic Solidity
+memory operations, over EthLib's memory.
+
+EthLib's memory is a `ByteArray` that every instruction grows in whole words before it touches it
+(`grow mem ranges`), so its size is always a multiple of 32 and *is* the active size: there is no
+separate active-word counter, and the price of growth is charged by the `RD` steppers
+(`growCost`).  Memory shapes are built with `writeWord` (MSTORE) and `writeBytes` (a copy into
+memory: CALLDATACOPY, CODECOPY, RETURNDATACOPY), and described by the ranges they hold
+(`Logic.Holds mem start bytes`).
+
+* `MemoryPrefix before after limit`: every range of `before` in `[96, limit)` that `before` holds,
+  `after` holds too, and memory did not shrink.
+* `HeapMemory mem ptr`: memory is whole words, holds the free pointer `ptr` at `0x40`, and `ptr`
+  is past solc's reserved area (`0x80`).
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Reach
+open ABI EthLib.Base EthLib.Execution.Evm EthLib.Execution.Evm.Logic Reasoning.Reach
 
 namespace Reasoning.Theory
 
 set_option autoImplicit false
 
+/-! ## Rounding and growth -/
+
+/-- `ceil32` in closed form, for `omega`. -/
+theorem ceil32_eq_div (v : Nat) : ceil32 v = (v + 31) / 32 * 32 := by
+  unfold ceil32 WORD_BYTES; split <;> omega
+
+/-- Ranges inside memory grow nothing. -/
+theorem grow_of_forall_le {mem : ByteArray} {ranges : List (U256 × U256)}
+    (h : ∀ p ∈ ranges, p.1.toNat + p.2.toNat ≤ mem.size) : grow mem ranges = mem := by
+  have he := extendMemory_eq_zero mem.size ranges fun p hp =>
+    .inr (ceil32_le (ceil32_mod _) (Nat.le_trans (h p hp) (le_ceil32 _)))
+  simp [grow, he, memoryExtend_zero]
+
+theorem le_size_grow_self (mem : ByteArray) (ranges : List (U256 × U256)) :
+    mem.size ≤ (grow mem ranges).size := by
+  unfold grow; rw [size_memoryExtend]; omega
+
+/-- After growing for several ranges, each range that is not empty is inside memory. -/
+theorem le_size_grow_mem {mem : ByteArray} (hmod : mem.size % 32 = 0)
+    {ranges : List (U256 × U256)} {r : U256 × U256} (hr : r ∈ ranges) (hz : r.2 ≠ 0) :
+    r.1.toNat + r.2.toNat ≤ (grow mem ranges).size := by
+  have := le_add_expandBy_of_mod hmod ranges r hr hz
+  unfold grow; rw [size_memoryExtend]; exact this
+
+/-! ## Words read out of byte arrays -/
+
+/-- MLOAD of the 32 bytes read from `o` is the word at `o`. -/
+theorem loadWord_memoryReadBytes {b : ByteArray} {o : Nat} (h : o + 32 ≤ b.size) :
+    loadWord (memoryReadBytes b o 32) 0 32 = loadWord b o 32 := by
+  rw [memoryReadBytes_eq_bufferRead b h]
+  unfold loadWord
+  rw [bufferRead_of_le (by rw [bufferRead_length]), List.drop_zero,
+    List.take_of_length_le (by rw [bufferRead_length])]
+
+/-- The bytes of the word at `o` are the 32 bytes from `o`. -/
+theorem wordBytes_loadWord_at {b : ByteArray} {o : Nat} (h : o + 32 ≤ b.size) :
+    wordBytes (loadWord b o 32) = memoryReadBytes b o 32 := by
+  rw [← loadWord_memoryReadBytes h, wordBytes_loadWord (by rw [size_memoryReadBytes h]),
+    memoryReadBytes_of_size (size_memoryReadBytes h)]
+
+/-- A read inside a read is a read of the original bytes. -/
+theorem memoryReadBytes_memoryReadBytes {b : ByteArray} {o k a n : Nat} (hk : o + k ≤ b.size)
+    (hn : a + n ≤ k) : memoryReadBytes (memoryReadBytes b o k) a n = memoryReadBytes b (o + a) n := by
+  rw [memoryReadBytes_eq_bufferRead b hk, memoryReadBytes_bufferRead b hn,
+    ← memoryReadBytes_eq_bufferRead b (by omega)]
+
+/-- A range that holds bytes holds the word at each place inside them. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.wordAt {mem bytes : ByteArray} {s : Nat}
+    (h : Holds mem s bytes) {off : Nat} (hoff : off + 32 ≤ bytes.size) :
+    Holds mem (s + off) (wordBytes (loadWord bytes off 32)) := by
+  rw [wordBytes_loadWord_at hoff]; exact h.read hoff
+
+/-! ## Copies into memory -/
+
+/-- The memory after a copy of `bytes` to `a` that grows memory for `n` bytes, as CALLDATACOPY,
+    CODECOPY and RETURNDATACOPY of size `n` make it: the growth, then the write. -/
+def writeBytes (mem : ByteArray) (a n : U256) (bytes : ByteArray) : ByteArray :=
+  memoryWrite (grow mem [(a, n)]) a.toNat bytes
+
+theorem size_writeBytes_eq_grow {mem bytes : ByteArray} (hmod : mem.size % 32 = 0) {a n : U256}
+    (hsize : bytes.size ≤ n.toNat) :
+    (writeBytes mem a n bytes).size = (grow mem [(a, n)]).size := by
+  unfold writeBytes
+  refine size_memoryWrite_of_fit fun hz => ?_
+  have hn : n ≠ 0 := fun h => by rw [h] at hsize; exact hz (Nat.le_zero.mp hsize)
+  have := le_size_grow (a := a) hmod hn
+  omega
+
+theorem size_writeBytes {mem bytes : ByteArray} (hmod : mem.size % 32 = 0) {a n : U256}
+    (hn : n ≠ 0) (hsize : bytes.size ≤ n.toNat) :
+    (writeBytes mem a n bytes).size = max mem.size (ceil32 (a.toNat + n.toNat)) := by
+  rw [size_writeBytes_eq_grow hmod hsize, size_grow hmod hn]
+
+theorem size_writeBytes_mod {mem bytes : ByteArray} (hmod : mem.size % 32 = 0) {a n : U256}
+    (hsize : bytes.size ≤ n.toNat) : (writeBytes mem a n bytes).size % 32 = 0 := by
+  rw [size_writeBytes_eq_grow hmod hsize]; exact size_grow_mod hmod _
+
+theorem le_size_writeBytes {mem bytes : ByteArray} (hmod : mem.size % 32 = 0) {a n : U256}
+    (hsize : bytes.size ≤ n.toNat) : mem.size ≤ (writeBytes mem a n bytes).size := by
+  rw [size_writeBytes_eq_grow hmod hsize]; exact le_size_grow_self _ _
+
+/-- A copy that is not empty holds the copied bytes. -/
+theorem holds_writeBytes {mem bytes : ByteArray} (hmod : mem.size % 32 = 0) {a n : U256}
+    (hn : n ≠ 0) (hsize : bytes.size = n.toNat) : Holds (writeBytes mem a n bytes) a.toNat bytes :=
+  holds_memoryWrite (by rw [hsize]; exact le_size_grow hmod hn)
+
+/-- A copy keeps a range it does not overlap. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.writeBytes {mem b : ByteArray} {s : Nat}
+    (h : Holds mem s b) (hmod : mem.size % 32 = 0) {a n : U256} {bytes : ByteArray}
+    (hsize : bytes.size ≤ n.toNat) (hd : s + b.size ≤ a.toNat ∨ a.toNat + bytes.size ≤ s) :
+    Holds (Reasoning.Theory.writeBytes mem a n bytes) s b := by
+  by_cases hz : bytes.size = 0
+  · have he : Reasoning.Theory.writeBytes mem a n bytes = grow mem [(a, n)] := by
+      simp [Reasoning.Theory.writeBytes, memoryWrite, hz]
+    rw [he]; exact h.grow _
+  · have hn : n ≠ 0 := fun h0 => by rw [h0] at hsize; exact hz (Nat.le_zero.mp hsize)
+    have := le_size_grow (a := a) hmod hn
+    exact (h.grow _).memoryWrite_of_disjoint (by omega) hd
+
+/-- MSTOREs keep a range that none of them overlaps. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.writeCascade {mem b : ByteArray} {s : Nat}
+    (h : Holds mem s b) (hmod : mem.size % 32 = 0) {writes : List (U256 × U256)}
+    (hd : ∀ p ∈ writes, s + b.size ≤ p.1.toNat ∨ p.1.toNat + 32 ≤ s) :
+    Holds (Reasoning.Theory.writeCascade mem writes) s b := by
+  induction writes generalizing mem with
+  | nil => exact h
+  | cons p rest ih =>
+    rcases p with ⟨off, word⟩
+    rw [writeCascade_cons]
+    exact ih (h.writeWord hmod word (hd _ List.mem_cons_self)) (size_writeWord_mod hmod off word)
+      fun q hq => hd q (List.mem_cons_of_mem _ hq)
+
+/-! ## Allocated-prefix preservation -/
+
+/-- Every range in `[96, limit)` that `before` holds, `after` holds too; memory did not shrink. -/
 structure MemoryPrefix (before after : ByteArray) (limit : Nat) : Prop where
   size : before.size ≤ after.size
-  read : ∀ off, 96 ≤ off → off + 32 ≤ limit → off + 32 ≤ before.size →
-    after.readWithPadding off 32 = before.readWithPadding off 32
+  holds : ∀ {start : Nat} {bytes : ByteArray}, 96 ≤ start → start + bytes.size ≤ limit →
+    Holds before start bytes → Holds after start bytes
 
 theorem MemoryPrefix.refl (mem : ByteArray) (limit : Nat) : MemoryPrefix mem mem limit :=
-  ⟨le_refl _, fun _ _ _ _ => rfl⟩
+  ⟨le_refl _, fun _ _ h => h⟩
 
 theorem MemoryPrefix.trans {a b c : ByteArray} {limit : Nat}
     (hab : MemoryPrefix a b limit) (hbc : MemoryPrefix b c limit) :
-    MemoryPrefix a c limit := by
-  refine ⟨le_trans hab.size hbc.size, fun off hlo hhi hin => ?_⟩
-  rw [hbc.read off hlo hhi (le_trans hin hab.size), hab.read off hlo hhi hin]
+    MemoryPrefix a c limit :=
+  ⟨le_trans hab.size hbc.size, fun hlo hhi h => hbc.holds hlo hhi (hab.holds hlo hhi h)⟩
 
 theorem MemoryPrefix.mono {a b : ByteArray} {lo hi : Nat}
     (h : MemoryPrefix a b hi) (hle : lo ≤ hi) : MemoryPrefix a b lo :=
-  ⟨h.size, fun off hlo hhi hin => h.read off hlo (le_trans hhi hle) hin⟩
-
-theorem memoryPrefix_writeWord (mem : ByteArray) (off limit : Nat) (word : UInt256)
-    (hgap : off - mem.size < USize.size) (hdisj : limit ≤ off ∨ off + 32 ≤ 96) :
-    MemoryPrefix mem (writeWord mem off word) limit := by
-  refine ⟨?_, fun read hlo hhi hin => ?_⟩
-  · rw [writeWord_size mem off word hgap]
-    exact Nat.le_max_left _ _
-  · apply writeWord_read_preserved mem off read word hgap
-    rcases hdisj with hb | ha
-    · exact Or.inl ⟨le_trans hhi hb, hin⟩
-    · exact Or.inr ⟨le_trans ha hlo, hin⟩
-
-def ActiveWords (aw : UInt256) : Prop := 3 ≤ aw.toNat ∧ aw.toNat ≤ 2 ^ 200
-
-structure HeapMemory (mem : ByteArray) (aw ptr : UInt256) : Prop where
-  size : 96 ≤ mem.size
-  free : mem.readWithPadding 64 32 = ptr.toByteArray
-  lower : 128 ≤ ptr.toNat
-  gap : ptr.toNat ≤ mem.size + 32
-  active : ActiveWords aw
-
-theorem activeWords_mul32 {aw : UInt256} (h : ActiveWords aw) :
-    (aw * ⟨32⟩).toNat = aw.toNat * 32 := by
-  change (aw.toNat * 32) % UInt256.size = _
-  apply Nat.mod_eq_of_lt
-  have hb := h.2
-  change aw.toNat * 32 < 2 ^ 256
-  omega
-
-theorem expandedWords32_toNat {aw off : UInt256} (ha : ActiveWords aw)
-    (hoff : off.toNat + 32 ≤ 2 ^ 200) :
-    (expandedWords aw off ⟨32⟩).toNat = max aw.toNat ((off.toNat + 63) / 32) := by
-  change max aw.toNat ((off.toNat + 32 + 31) / 32) % UInt256.size = _
-  rw [Nat.mod_eq_of_lt (by
-    have hb := ha.2
-    change max aw.toNat ((off.toNat + 32 + 31) / 32) < 2 ^ 256
-    omega)]
-
-theorem activeWords_expand32 {aw off : UInt256} (ha : ActiveWords aw)
-    (hoff : off.toNat + 32 ≤ 2 ^ 200) : ActiveWords (expandedWords aw off ⟨32⟩) := by
-  unfold ActiveWords
-  rw [expandedWords32_toNat ha hoff]
-  have hlo := ha.1
-  have hhi := ha.2
-  constructor <;> omega
-
-theorem expandedWords32_cover {aw off : UInt256} (ha : ActiveWords aw)
-    (hoff : off.toNat + 32 ≤ 2 ^ 200) :
-    off.toNat < (expandedWords aw off ⟨32⟩).toNat * 32 := by
-  rw [expandedWords32_toNat ha hoff]
-  omega
-
-theorem expandedWords64_eq {aw : UInt256} (ha : ActiveWords aw) :
-    expandedWords aw ⟨64⟩ ⟨32⟩ = aw := by
-  apply u256_inj
-  rw [expandedWords32_toNat ha (by decide)]
-  have hlo := ha.1
-  change max aw.toNat 3 = aw.toNat
-  exact max_eq_left hlo
-
-theorem HeapMemory.load64 {mem aw ptr} (h : HeapMemory mem aw ptr) :
-    loadedWord mem ⟨64⟩ = ptr := by
-  apply loadedWord_of_read
-  · have h64 : (⟨64⟩ : UInt256).toNat = 64 := by u256_toNat
-    rw [h64]
-    exact le_trans (by norm_num) h.size
-  · exact h.free
-
-theorem HeapMemory.writeAbove {mem aw ptr} (h : HeapMemory mem aw ptr)
-    (off word : UInt256) (hlo : ptr.toNat ≤ off.toNat)
-    (hgap : off.toNat ≤ mem.size + 32) (hbound : off.toNat + 32 ≤ 2 ^ 200) :
-    HeapMemory (writeWord mem off.toNat word) (expandedWords aw off ⟨32⟩) ptr := by
-  have hg : off.toNat - mem.size < USize.size := by
-    have h32 : 32 < USize.size := lt_usize 32 (by decide)
-    omega
-  have hs := writeWord_size mem off.toNat word hg
-  refine ⟨by have hm := h.size; omega, ?_, h.lower, ?_,
-    activeWords_expand32 h.active hbound⟩
-  · rw [writeWord_read_preserved mem off.toNat 64 word hg (Or.inl
-      ⟨by have hp := h.lower; omega, h.size⟩), h.free]
-  · have hp := h.gap
-    omega
-
-theorem HeapMemory.setFree {mem aw ptr} (h : HeapMemory mem aw ptr) (next : UInt256)
-    (hlo : 128 ≤ next.toNat) (hgap : next.toNat ≤ mem.size + 32) :
-    HeapMemory (writeWord mem 64 next) aw next := by
-  have hg : 64 - mem.size < USize.size := by
-    have hm := h.size
-    have hz : 0 < USize.size := lt_usize 0 (by decide)
-    omega
-  have hs := writeWord_size mem 64 next hg
-  refine ⟨by have hm := h.size; omega, writeWord_read_back mem 64 next hg,
-    hlo, ?_, h.active⟩
-  omega
-
-theorem freshHeapMemory : HeapMemory solcFreePtrMem ⟨3⟩ ⟨128⟩ := by
-  exact ⟨by rw [solcFreePtrMem_size], solcFreePtrMem_read64, by decide,
-    by rw [solcFreePtrMem_size]; decide, by constructor <;> decide⟩
-
-theorem memoryPrefix_writeBytes (src mem : ByteArray) (off limit : Nat)
-    (hpos : src.size ≠ 0) (hin : off ≤ mem.size) (hbelow : limit ≤ off) :
-    MemoryPrefix mem (src.write 0 mem off src.size) limit := by
-  refine ⟨?_, fun read _ hhi _ => ?_⟩
-  · rw [writeBytes_size src mem off hpos hin]
-    exact Nat.le_max_left _ _
-  · exact write_read_below_gen_extend src mem off src.size read hpos (le_refl _) hin
-      (le_trans hhi hbelow)
-
-theorem activeWords_expand {aw off size : UInt256} (ha : ActiveWords aw)
-    (hb : off.toNat + size.toNat ≤ 2 ^ 200) : ActiveWords (expandedWords aw off size) := by
-  have hM : aw.toNat ≤ MachineState.M aw.toNat off.toNat size.toNat ∧
-      MachineState.M aw.toNat off.toNat size.toNat ≤ 2 ^ 200 := by
-    have hhi := ha.2
-    unfold MachineState.M
-    cases hs : size.toNat with
-    | zero => exact ⟨le_refl _, hhi⟩
-    | succ n => simp only [hs] at hb; split <;> omega
-  have hv : (expandedWords aw off size).toNat =
-      MachineState.M aw.toNat off.toNat size.toNat := by
-    change _ % UInt256.size = _
-    apply Nat.mod_eq_of_lt
-    change _ < 2 ^ 256
-    omega
-  unfold ActiveWords
-  rw [hv]
-  exact ⟨le_trans ha.1 hM.1, hM.2⟩
-
-def bytesAllocSize (size : Nat) : UInt256 :=
-  UInt256.land (UInt256.lnot ⟨31⟩) (UInt256.add (UInt256.ofNat size) ⟨63⟩)
-
-def bytesAllocPtr (ptr : UInt256) (size : Nat) : UInt256 :=
-  UInt256.add ptr (bytesAllocSize size)
-
-theorem bytesAllocSize_toNat {size : Nat} (hb : size + 63 < UInt256.size) :
-    (bytesAllocSize size).toNat = (size + 63) / 32 * 32 := by
-  have hn : (UInt256.ofNat size).toNat = size := ulit_toNat' size (by omega)
-  have ha := addWord_toNat (UInt256.ofNat size) ⟨63⟩ (by rw [hn]; exact hb)
-  change (UInt256.land (UInt256.ofNat (2 ^ 256 - 2 ^ 5)) _).toNat = _
-  rw [u256_land_high_mask_toNat _ 5 (by decide), ha, hn]
-  rfl
-
-theorem bytesAllocPtr_toNat {ptr : UInt256} {size : Nat}
-    (hb : ptr.toNat + size + 63 ≤ 2 ^ 200) :
-    (bytesAllocPtr ptr size).toNat = ptr.toNat + (size + 63) / 32 * 32 := by
-  have hs : size + 63 < UInt256.size := by change size + 63 < 2 ^ 256; omega
-  unfold bytesAllocPtr
-  rw [addWord_toNat ptr (bytesAllocSize size) (by
-    rw [bytesAllocSize_toNat hs]
-    change _ < 2 ^ 256
-    omega), bytesAllocSize_toNat hs]
-
-def bytesAllocMem (mem out : ByteArray) (ptr : UInt256) : ByteArray :=
-  out.write 0
-    (writeWord (writeWord mem 64 (bytesAllocPtr ptr out.size)) ptr.toNat
-      (UInt256.ofNat out.size))
-    (ptr.toNat + 32) out.size
-
-def bytesAllocWords (aw ptr : UInt256) (size : Nat) : UInt256 :=
-  expandedWords (expandedWords aw ptr ⟨32⟩) (UInt256.add ptr ⟨32⟩) (UInt256.ofNat size)
-
-theorem bytesAlloc_heap {mem aw ptr} (h : HeapMemory mem aw ptr) (out : ByteArray)
-    (hpos : out.size ≠ 0) (hb : ptr.toNat + out.size + 63 ≤ 2 ^ 200) :
-    HeapMemory (bytesAllocMem mem out ptr) (bytesAllocWords aw ptr out.size)
-      (bytesAllocPtr ptr out.size) := by
-  have h64 : 64 - mem.size < USize.size := by
-    have hm := h.size
-    have hu := lt_usize 0 (by decide)
-    omega
-  have hs0 : (writeWord mem 64 (bytesAllocPtr ptr out.size)).size = mem.size := by
-    rw [writeWord_size _ _ _ h64]
-    have hm := h.size
-    omega
-  have hg : ptr.toNat - (writeWord mem 64 (bytesAllocPtr ptr out.size)).size < USize.size := by
-    rw [hs0]
-    have hp := h.gap
-    have hu := lt_usize 32 (by decide)
-    omega
-  have hs1 := writeWord_size (writeWord mem 64 (bytesAllocPtr ptr out.size)) ptr.toNat
-    (UInt256.ofNat out.size) hg
-  have hs2 := writeBytes_size out
-    (writeWord (writeWord mem 64 (bytesAllocPtr ptr out.size)) ptr.toNat
-      (UInt256.ofNat out.size)) (ptr.toNat + 32) hpos (by omega)
-  have hp := bytesAllocPtr_toNat hb
-  have hn : (UInt256.ofNat out.size).toNat = out.size :=
-    ulit_toNat' _ (by change out.size < 2 ^ 256; omega)
-  have hadd : (UInt256.add ptr ⟨32⟩).toNat = ptr.toNat + 32 :=
-    addWord_toNat ptr ⟨32⟩ (by change ptr.toNat + 32 < 2 ^ 256; omega)
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · change 96 ≤ (out.write 0 _ (ptr.toNat + 32) out.size).size
-    have hm := h.size
-    omega
-  · unfold bytesAllocMem
-    rw [write_read_below_gen_extend out _ (ptr.toNat + 32) out.size 64
-      hpos (le_refl _) (by omega) (by have hlo := h.lower; omega)]
-    rw [writeWord_read_preserved _ ptr.toNat 64 (UInt256.ofNat out.size) hg
-      (Or.inl ⟨by have hlo := h.lower; omega, by rw [hs0]; exact h.size⟩),
-      writeWord_read_back mem 64 (bytesAllocPtr ptr out.size) h64]
-  · have hlo := h.lower
-    omega
-  · change (bytesAllocPtr ptr out.size).toNat ≤ (out.write 0 _ _ _).size + 32
-    omega
-  · apply activeWords_expand (activeWords_expand32 h.active (by omega))
-    rw [hadd, hn]
-    omega
-
-theorem bytesAlloc_prefix {mem aw ptr} (h : HeapMemory mem aw ptr) (out : ByteArray)
-    (hpos : out.size ≠ 0) : MemoryPrefix mem (bytesAllocMem mem out ptr) ptr.toNat := by
-  have h64 : 64 - mem.size < USize.size := by
-    have hm := h.size
-    have hu := lt_usize 0 (by decide)
-    omega
-  have hs0 : (writeWord mem 64 (bytesAllocPtr ptr out.size)).size = mem.size := by
-    rw [writeWord_size _ _ _ h64]
-    have hm := h.size
-    omega
-  have hg : ptr.toNat - (writeWord mem 64 (bytesAllocPtr ptr out.size)).size < USize.size := by
-    rw [hs0]
-    have hp := h.gap
-    have hu := lt_usize 32 (by decide)
-    omega
-  have hs1 := writeWord_size (writeWord mem 64 (bytesAllocPtr ptr out.size)) ptr.toNat
-    (UInt256.ofNat out.size) hg
-  exact (memoryPrefix_writeWord mem 64 ptr.toNat (bytesAllocPtr ptr out.size) h64
-    (Or.inr (by decide))).trans
-    ((memoryPrefix_writeWord _ ptr.toNat ptr.toNat (UInt256.ofNat out.size) hg
-      (Or.inl (le_refl _))).trans
-      (memoryPrefix_writeBytes out _ (ptr.toNat + 32) ptr.toNat hpos (by omega) (by omega)))
-
-/-- The free cursor can reserve more space than has been copied into memory. -/
-structure MemoryCursor (mem : ByteArray) (aw ptr : UInt256) : Prop where
-  size : 96 ≤ mem.size
-  free : mem.readWithPadding 64 32 = ptr.toByteArray
-  lower : 128 ≤ ptr.toNat
-  active : ActiveWords aw
-
-theorem HeapMemory.cursor {mem aw ptr} (h : HeapMemory mem aw ptr) : MemoryCursor mem aw ptr :=
-  ⟨h.size, h.free, h.lower, h.active⟩
-
-theorem MemoryCursor.load64 {mem aw ptr} (h : MemoryCursor mem aw ptr) :
-    loadedWord mem ⟨64⟩ = ptr :=
-  loadedWord_of_read h.size h.free
-
-theorem MemoryCursor.expand32 {mem aw ptr} (h : MemoryCursor mem aw ptr) (off : UInt256)
-    (hb : off.toNat + 32 ≤ 2 ^ 200) : MemoryCursor mem (expandedWords aw off ⟨32⟩) ptr :=
-  ⟨h.size, h.free, h.lower, activeWords_expand32 h.active hb⟩
-
-def returnReserveSize (size : Nat) : UInt256 :=
-  UInt256.land (UInt256.lnot ⟨31⟩) (UInt256.ofNat size + ⟨31⟩)
-
-def returnReservePtr (ptr : UInt256) (size : Nat) : UInt256 := ptr + returnReserveSize size
-
-def returnReserveMem (mem : ByteArray) (ptr : UInt256) (size : Nat) : ByteArray :=
-  writeWord mem 64 (returnReservePtr ptr size)
-
-theorem returnReserveSize_toNat {size : Nat} (hb : size + 31 < UInt256.size) :
-    (returnReserveSize size).toNat = (size + 31) / 32 * 32 := by
-  have hn : (UInt256.ofNat size).toNat = size := ulit_toNat' size (by omega)
-  have ha : (UInt256.ofNat size + ⟨31⟩).toNat = (UInt256.ofNat size).toNat + 31 :=
-    addWord_toNat (UInt256.ofNat size) ⟨31⟩ (by rw [hn]; exact hb)
-  change (UInt256.land (UInt256.ofNat (2 ^ 256 - 2 ^ 5)) _).toNat = _
-  rw [u256_land_high_mask_toNat _ 5 (by decide), ha, hn]
-  rfl
-
-theorem returnReservePtr_toNat {ptr : UInt256} {size : Nat}
-    (hb : ptr.toNat + size + 31 ≤ 2 ^ 200) :
-    (returnReservePtr ptr size).toNat = ptr.toNat + (size + 31) / 32 * 32 := by
-  have hs : size + 31 < UInt256.size := by change size + 31 < 2 ^ 256; omega
-  unfold returnReservePtr
-  change (UInt256.add ptr (returnReserveSize size)).toNat = _
-  rw [addWord_toNat ptr (returnReserveSize size) (by
-    rw [returnReserveSize_toNat hs]
-    change _ < 2 ^ 256
-    omega), returnReserveSize_toNat hs]
-
-theorem returnReserveMem_size {mem aw ptr} (h : MemoryCursor mem aw ptr) (size : Nat) :
-    (returnReserveMem mem ptr size).size = mem.size := by
-  unfold returnReserveMem
-  rw [writeWord_size _ _ _ (by have hm := h.size; have hu := lt_usize 0 (by decide); omega)]
-  have hm := h.size
-  omega
-
-theorem returnReserve_cursor {mem aw ptr} (h : MemoryCursor mem aw ptr) (size : Nat)
-    (hb : ptr.toNat + size + 31 ≤ 2 ^ 200) :
-    MemoryCursor (returnReserveMem mem ptr size) aw (returnReservePtr ptr size) := by
-  refine ⟨?_, ?_, ?_, h.active⟩
-  · rw [returnReserveMem_size h size]
-    exact h.size
-  · exact writeWord_read_back mem 64 (returnReservePtr ptr size)
-      (by have hm := h.size; have hu := lt_usize 0 (by decide); omega)
-  · rw [returnReservePtr_toNat hb]
-    have hlo := h.lower
-    omega
-
-theorem returnReserve_prefix {mem aw ptr} (h : MemoryCursor mem aw ptr) (size : Nat) :
-    MemoryPrefix mem (returnReserveMem mem ptr size) ptr.toNat :=
-  memoryPrefix_writeWord mem 64 ptr.toNat (returnReservePtr ptr size)
-    (by have hm := h.size; have hu := lt_usize 0 (by decide); omega) (Or.inr (by decide))
-
-theorem returnReserve_read_word {mem aw ptr} (h : MemoryCursor mem aw ptr) (size : Nat)
-    (hin : ptr.toNat + 32 ≤ mem.size) :
-    (returnReserveMem mem ptr size).readWithPadding ptr.toNat 32 =
-      mem.readWithPadding ptr.toNat 32 :=
-  writeWord_read_preserved mem 64 ptr.toNat (returnReservePtr ptr size)
-    (by have hm := h.size; have hu := lt_usize 0 (by decide); omega)
-    (Or.inr ⟨by have hlo := h.lower; omega, hin⟩)
-
-
-theorem memoryPrefix_sparse_writeWord (mem : ByteArray) (off limit : Nat) (word : UInt256)
-    (hdisj : limit ≤ off ∨ off + 32 ≤ 96) :
-    MemoryPrefix mem (writeWord mem off word) limit := by
-  refine ⟨by rw [writeWord_sparse_size]; exact Nat.le_max_left _ _, fun read hlo hhi hin ↦ ?_⟩
-  apply writeWord_sparse_read_preserved
-  rcases hdisj with hb | ha
-  · exact Or.inl ⟨le_trans hhi hb, hin⟩
-  · exact Or.inr ⟨le_trans ha hlo, hin⟩
-
-theorem MemoryCursor.writeAbove {mem aw ptr} (h : MemoryCursor mem aw ptr)
-    (off word : UInt256) (hlo : ptr.toNat ≤ off.toNat) (hb : off.toNat + 32 ≤ 2 ^ 200) :
-    HeapMemory (writeWord mem off.toNat word) (expandedWords aw off ⟨32⟩) ptr := by
-  have hs := writeWord_sparse_size mem off.toNat word
-  refine ⟨by have hm := h.size; omega, ?_, h.lower, by omega,
-    activeWords_expand32 h.active hb⟩
-  rw [writeWord_sparse_read_preserved mem off.toNat 64 word
-    (Or.inl ⟨by have hp := h.lower; omega, h.size⟩), h.free]
-
-theorem callOutput32_size (mem out : ByteArray) (ptr : UInt256)
-    (hb : out.size < UInt256.size) (hin : ptr.toNat + 32 ≤ mem.size) :
-    (callOutputMem mem out ptr ⟨32⟩).size = mem.size := by
-  unfold callOutputMem
-  rw [callOutputLen32 hb]
-  by_cases hz : min 32 out.size = 0
-  · rw [hz, byteArray_write_len_zero]
-  · rw [write_eq_gen out mem ptr.toNat (min 32 out.size) hz (Nat.min_le_right _ _)
-      (by omega)]
-    simp only [ByteArray.size_append, ByteArray.size_extract]
-    omega
-
-theorem callOutput32_read_below (mem out : ByteArray) (ptr : UInt256) (off : Nat)
-    (hb : out.size < UInt256.size) (hin : ptr.toNat + 32 ≤ mem.size)
-    (hbelow : off + 32 ≤ ptr.toNat) :
-    (callOutputMem mem out ptr ⟨32⟩).readWithPadding off 32 =
-      mem.readWithPadding off 32 := by
-  unfold callOutputMem
-  rw [callOutputLen32 hb]
-  by_cases hz : min 32 out.size = 0
-  · rw [hz, byteArray_write_len_zero]
-  · exact write_read_below_gen_extend out mem ptr.toNat (min 32 out.size) off hz
-      (Nat.min_le_right _ _) (by omega) hbelow
-
-theorem callOutput32_prefix (mem out : ByteArray) (ptr : UInt256)
-    (hb : out.size < UInt256.size) (hin : ptr.toNat + 32 ≤ mem.size) :
-    MemoryPrefix mem (callOutputMem mem out ptr ⟨32⟩) ptr.toNat :=
-  ⟨(callOutput32_size mem out ptr hb hin).ge,
-    fun off _ hbelow _ => callOutput32_read_below mem out ptr off hb hin hbelow⟩
-
-theorem callOutput32_heap {mem aw ptr} (h : HeapMemory mem aw ptr) (out : ByteArray)
-    (hb : out.size < UInt256.size) (hin : ptr.toNat + 32 ≤ mem.size) :
-    HeapMemory (callOutputMem mem out ptr ⟨32⟩) aw ptr := by
-  have hs := callOutput32_size mem out ptr hb hin
-  exact ⟨by rw [hs]; exact h.size,
-    (callOutput32_read_below mem out ptr 64 hb hin (by have hp := h.lower; omega)).trans h.free,
-    h.lower, by rw [hs]; exact h.gap, h.active⟩
-
-theorem callOutput32_read_word (mem out : ByteArray) (ptr : UInt256)
-    (hb : out.size < UInt256.size) (hs : 32 ≤ out.size) (hin : ptr.toNat ≤ mem.size) :
-    (callOutputMem mem out ptr ⟨32⟩).readWithPadding ptr.toNat 32 =
-      (calldataWord out 0).toByteArray := by
-  unfold callOutputMem
-  rw [callOutputLen32 hb, Nat.min_eq_left hs, write32_read_back out mem ptr.toNat hs hin,
-    calldataWord_bytes hs]
-
-theorem callActiveWords_toNat {aw inOff inSize outOff outSize : UInt256} (ha : ActiveWords aw)
-    (hi : inOff.toNat + inSize.toNat ≤ 2 ^ 200)
-    (ho : outOff.toNat + outSize.toNat ≤ 2 ^ 200) :
-    (callActiveWords aw inOff inSize outOff outSize).toNat =
-      MachineState.M (MachineState.M aw.toNat inOff.toNat inSize.toNat)
-        outOff.toNat outSize.toNat := by
-  have hm1 := memoryWords_bounds aw.toNat inOff.toNat inSize.toNat ha.2 hi
-  have hm2 := memoryWords_bounds (MachineState.M aw.toNat inOff.toNat inSize.toNat)
-    outOff.toNat outSize.toNat hm1.2 ho
-  apply ulit_toNat'
-  change _ < 2 ^ 256
-  omega
-
-theorem callActiveWords_active {aw inOff inSize outOff outSize : UInt256} (ha : ActiveWords aw)
-    (hi : inOff.toNat + inSize.toNat ≤ 2 ^ 200)
-    (ho : outOff.toNat + outSize.toNat ≤ 2 ^ 200) :
-    ActiveWords (callActiveWords aw inOff inSize outOff outSize) := by
-  have hm1 := memoryWords_bounds aw.toNat inOff.toNat inSize.toNat ha.2 hi
-  have hm2 := memoryWords_bounds (MachineState.M aw.toNat inOff.toNat inSize.toNat)
-    outOff.toNat outSize.toNat hm1.2 ho
-  unfold ActiveWords
-  rw [callActiveWords_toNat ha hi ho]
-  exact ⟨le_trans (le_trans ha.1 hm1.1) hm2.1, hm2.2⟩
-
-theorem callActiveWords_cover32 {aw inOff inSize outOff : UInt256} (ha : ActiveWords aw)
-    (hi : inOff.toNat + inSize.toNat ≤ 2 ^ 200) (ho : outOff.toNat + 32 ≤ 2 ^ 200) :
-    outOff.toNat < (callActiveWords aw inOff inSize outOff ⟨32⟩).toNat * 32 := by
-  rw [callActiveWords_toNat ha hi ho]
-  change outOff.toNat < max _ ((outOff.toNat + 32 + 31) / 32) * 32
-  omega
-
-theorem expandedWords_mono {aw off size : UInt256} (ha : ActiveWords aw)
-    (hb : off.toNat + size.toNat ≤ 2 ^ 200) : aw.toNat ≤ (expandedWords aw off size).toNat := by
-  have hm := memoryWords_bounds aw.toNat off.toNat size.toNat ha.2 hb
-  change aw.toNat ≤ (UInt256.ofNat (MachineState.M aw.toNat off.toNat size.toNat)).toNat
-  rw [ulit_toNat' _ (by change _ < 2 ^ 256; omega)]
-  exact hm.1
-
-theorem callActiveWords_mono {aw inOff inSize outOff outSize : UInt256} (ha : ActiveWords aw)
-    (hi : inOff.toNat + inSize.toNat ≤ 2 ^ 200)
-    (ho : outOff.toNat + outSize.toNat ≤ 2 ^ 200) :
-    aw.toNat ≤ (callActiveWords aw inOff inSize outOff outSize).toNat := by
-  have hm1 := memoryWords_bounds aw.toNat inOff.toNat inSize.toNat ha.2 hi
-  have hm2 := memoryWords_bounds (MachineState.M aw.toNat inOff.toNat inSize.toNat)
-    outOff.toNat outSize.toNat hm1.2 ho
-  rw [callActiveWords_toNat ha hi ho]
-  exact le_trans hm1.1 hm2.1
-
-theorem expandedWords32_eq_of_cover {aw off : UInt256} (ha : ActiveWords aw)
-    (hb : off.toNat + 32 ≤ 2 ^ 200) (hc : off.toNat + 32 ≤ aw.toNat * 32) :
-    expandedWords aw off ⟨32⟩ = aw := by
-  apply u256_inj
-  rw [expandedWords32_toNat ha hb]
-  exact max_eq_left (by omega)
-
-theorem expandedWords32_chain {aw off1 off2 : UInt256} (ha : ActiveWords aw)
-    (hle : off1.toNat ≤ off2.toNat) (hb : off2.toNat + 32 ≤ 2 ^ 200) :
-    expandedWords (expandedWords aw off1 ⟨32⟩) off2 ⟨32⟩ = expandedWords aw off2 ⟨32⟩ := by
-  apply u256_inj
-  have hb1 : off1.toNat + 32 ≤ 2 ^ 200 := by omega
-  rw [expandedWords32_toNat (activeWords_expand32 ha hb1) hb,
-    expandedWords32_toNat ha hb1, expandedWords32_toNat ha hb]
-  omega
-
-theorem HeapMemory.expand32 {mem aw ptr} (hm : HeapMemory mem aw ptr) (off : UInt256)
-    (hb : off.toNat + 32 ≤ 2 ^ 200) : HeapMemory mem (expandedWords aw off ⟨32⟩) ptr :=
-  ⟨hm.size, hm.free, hm.lower, hm.gap, activeWords_expand32 hm.active hb⟩
-
-theorem copyWindow_prefix (src mem : ByteArray) (srcOff dest len limit : Nat)
-    (hpos : len ≠ 0) (hsrc : srcOff + len ≤ src.size) (hdest : dest ≤ mem.size)
-    (hdisj : limit ≤ dest ∨ dest + len ≤ 96) :
-    MemoryPrefix mem (src.write srcOff mem dest len) limit := by
-  refine ⟨?_, fun read hlo hhi hin ↦ ?_⟩
-  · rw [copyWindow_size src mem srcOff dest len hpos hsrc hdest]
-    exact Nat.le_max_left _ _
-  · exact copyWindow_read_preserved src mem srcOff dest len read hpos hsrc hdest hin
-      (hdisj.elim (fun hd ↦ Or.inl (by omega)) (fun hd ↦ Or.inr (by omega)))
-
-def pairEventMem (mem : ByteArray) (ptr first second : UInt256) : ByteArray :=
-  writeWord (writeWord mem ptr.toNat first) (ptr.toNat + 32) second
-
-def pairEventWords (aw ptr : UInt256) : UInt256 :=
-  expandedWords (expandedWords (expandedWords aw ptr ⟨32⟩) (ptr + ⟨32⟩) ⟨32⟩) ptr ⟨64⟩
-
-theorem pairEventHeap {mem aw ptr first second} (hm : MemoryCursor mem aw ptr)
-    (hb : ptr.toNat + 64 ≤ 2 ^ 200) :
-    HeapMemory (pairEventMem mem ptr first second) (pairEventWords aw ptr) ptr := by
-  have hp : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 :=
-    addWord_toNat ptr ⟨32⟩ (by change ptr.toNat + 32 < 2 ^ 256; omega)
-  have h1 := hm.writeAbove ptr first (le_refl _) (by omega)
-  have h2 := h1.cursor.writeAbove (ptr + ⟨32⟩) second (by omega) (by omega)
-  rw [hp] at h2
-  exact ⟨h2.size, h2.free, h2.lower, h2.gap, activeWords_expand h2.active hb⟩
-
-theorem pairEventPrefix (mem : ByteArray) (ptr first second : UInt256) :
-    MemoryPrefix mem (pairEventMem mem ptr first second) ptr.toNat :=
-  (memoryPrefix_sparse_writeWord mem ptr.toNat ptr.toNat first (Or.inl (le_refl _))).trans
-    (memoryPrefix_sparse_writeWord _ (ptr.toNat + 32) ptr.toNat second (Or.inl (by omega)))
-
-theorem pairEventGrowth {aw ptr} (ha : ActiveWords aw) (hb : ptr.toNat + 64 ≤ 2 ^ 200) :
-    aw.toNat ≤ (pairEventWords aw ptr).toNat := by
-  have hp : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 :=
-    addWord_toNat ptr ⟨32⟩ (by change ptr.toNat + 32 < 2 ^ 256; omega)
-  have hb32 : ptr.toNat + 32 ≤ 2 ^ 200 := by omega
-  have hb2 : (ptr + ⟨32⟩).toNat + 32 ≤ 2 ^ 200 := by omega
-  have ha1 := activeWords_expand32 ha hb32
-  have ha2 := activeWords_expand32 ha1 hb2
-  exact le_trans (le_trans (expandedWords_mono ha hb32) (expandedWords_mono ha1 hb2))
-    (expandedWords_mono ha2 hb)
-
-def errorOffset (out : ByteArray) : UInt256 := calldataWord out 4
-
-def errorLength (out : ByteArray) : UInt256 := calldataWord out (4 + (errorOffset out).toNat)
-
-def errorPayloadMem (mem out : ByteArray) (ptr : UInt256) : ByteArray :=
-  out.write 4 mem ptr.toNat (out.size - 4)
-
-def errorPayloadWords (aw ptr : UInt256) (out : ByteArray) : UInt256 :=
-  expandedWords aw ptr (UInt256.ofNat (out.size - 4))
-
-theorem expandedWords_cover {aw off size : UInt256} (ha : ActiveWords aw)
-    (hb : off.toNat + size.toNat ≤ 2 ^ 200) (hz : size.toNat ≠ 0) :
-    off.toNat + size.toNat ≤ (expandedWords aw off size).toNat * 32 := by
-  have hm := memoryWords_bounds aw.toNat off.toNat size.toNat ha.2 hb
-  have hn : (expandedWords aw off size).toNat =
-      MachineState.M aw.toNat off.toNat size.toNat := by
-    apply ulit_toNat'
-    change _ < 2 ^ 256
-    omega
-  rw [hn]
-  unfold MachineState.M
-  cases hs : size.toNat with
-  | zero => exact False.elim (hz hs)
-  | succ n =>
-    change off.toNat + (n + 1) ≤ max aw.toNat ((off.toNat + (n + 1) + 31) / 32) * 32
-    omega
-
-theorem errorPayload_size {mem aw ptr out} (_hm : HeapMemory mem aw ptr)
-    (hin : ptr.toNat ≤ mem.size) (hl : 68 ≤ out.size) :
-    (errorPayloadMem mem out ptr).size = max mem.size (ptr.toNat + out.size - 4) := by
-  have hs := copyWindow_size out mem 4 ptr.toNat (out.size - 4) (by omega) (by omega) hin
-  simpa only [errorPayloadMem, Nat.add_sub_assoc (show 4 ≤ out.size by omega)] using hs
-
-theorem errorPayloadHeap {mem aw ptr out} (hm : HeapMemory mem aw ptr)
-    (hin : ptr.toNat ≤ mem.size) (hl : 68 ≤ out.size)
-    (hb : ptr.toNat + out.size ≤ 2 ^ 200) :
-    HeapMemory (errorPayloadMem mem out ptr) (errorPayloadWords aw ptr out) ptr := by
-  have hn : (UInt256.ofNat (out.size - 4)).toNat = out.size - 4 :=
-    ulit_toNat' _ (by change out.size - 4 < 2 ^ 256; omega)
-  have hsz := errorPayload_size hm hin hl
-  refine ⟨by have hs := hm.size; omega, ?_, hm.lower, by have hg := hm.gap; omega, ?_⟩
-  · rw [errorPayloadMem, copyWindow_read_preserved out mem 4 ptr.toNat (out.size - 4) 64
-      (by omega) (by omega) hin hm.size (Or.inl (by have hp := hm.lower; omega)), hm.free]
-  · apply activeWords_expand hm.active
-    rw [hn]
-    omega
-
-theorem errorPayloadCover {aw ptr out} (ha : ActiveWords aw) (hl : 68 ≤ out.size)
-    (hb : ptr.toNat + out.size ≤ 2 ^ 200) :
-    ptr.toNat + out.size - 4 ≤ (errorPayloadWords aw ptr out).toNat * 32 := by
-  have hn : (UInt256.ofNat (out.size - 4)).toNat = out.size - 4 :=
-    ulit_toNat' _ (by change out.size - 4 < 2 ^ 256; omega)
-  have hc := expandedWords_cover (off := ptr) (size := UInt256.ofNat (out.size - 4)) ha
-    (by rw [hn]; omega) (by rw [hn]; omega)
-  simpa only [errorPayloadWords, hn, Nat.add_sub_assoc (show 4 ≤ out.size by omega)] using hc
-
-theorem errorPayload_load {mem aw ptr out} (hm : HeapMemory mem aw ptr)
-    (hin : ptr.toNat ≤ mem.size) (hl : 68 ≤ out.size)
-    (hb : ptr.toNat + out.size ≤ 2 ^ 200) (off : UInt256)
-    (hoff : off.toNat + 36 ≤ out.size) :
-    loadedWord (errorPayloadMem mem out ptr) (ptr + off) =
-      calldataWord out (4 + off.toNat) := by
-  have hp : (ptr + off).toNat = ptr.toNat + off.toNat :=
-    addWord_toNat ptr off (by change ptr.toNat + off.toNat < 2 ^ 256; omega)
-  have hsz := errorPayload_size hm hin hl
-  have hc := errorPayloadCover hm.active hl hb
-  have hh := errorPayloadHeap hm hin hl hb
-  apply loadedWord_of_read (by omega)
-  rw [hp, errorPayloadMem, copyWindow_read_word out mem 4 ptr.toNat (out.size - 4) off.toNat
-      (by omega) (by omega) hin (by omega),
-    readWithPadding_eq_extract _ _ (by omega), calldataWord_bytes_at (by omega)]
-
-theorem errorPayload_expand {mem aw ptr out} (hm : HeapMemory mem aw ptr)
-    (hin : ptr.toNat ≤ mem.size) (hl : 68 ≤ out.size)
-    (hb : ptr.toNat + out.size ≤ 2 ^ 200) (off : UInt256)
-    (hoff : off.toNat + 36 ≤ out.size) :
-    expandedWords (errorPayloadWords aw ptr out) (ptr + off) ⟨32⟩ =
-      errorPayloadWords aw ptr out := by
-  have hp : (ptr + off).toNat = ptr.toNat + off.toNat :=
-    addWord_toNat ptr off (by change ptr.toNat + off.toNat < 2 ^ 256; omega)
-  have hc := errorPayloadCover hm.active hl hb
-  have hh := errorPayloadHeap hm hin hl hb
-  exact expandedWords32_eq_of_cover hh.active (by omega) (by omega)
-
-theorem bytesAllocSize_eq_returnReserveSize {size : Nat} (hb : size + 63 < UInt256.size) :
-    bytesAllocSize size = returnReserveSize (size + 32) := by
-  apply u256_inj
-  rw [bytesAllocSize_toNat hb, returnReserveSize_toNat (by omega)]
-
-end Reasoning.Theory
-
-/-! ## Dynamic payload layouts and prefix preservation -/
-
-namespace Reasoning.Theory
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option autoImplicit false
-set_option maxRecDepth 2000000
-set_option maxHeartbeats 2000000
-
-def pairDynamicMem0 (mem : ByteArray) (ptr word0 : UInt256) : ByteArray :=
-  word0.toByteArray.write 0 mem ptr.toNat 32
-
-def pairDynamicMem (mem : ByteArray) (ptr word0 word1 : UInt256) : ByteArray :=
-  word1.toByteArray.write 0 (pairDynamicMem0 mem ptr word0) (ptr + ⟨32⟩).toNat 32
-
-abbrev pairDynamicWords0 (aw ptr : UInt256) : UInt256 := memoryWordActiveWords aw ptr
-
-abbrev pairDynamicWords (aw ptr : UInt256) : UInt256 :=
-  memoryWordActiveWords (pairDynamicWords0 aw ptr) (ptr + ⟨32⟩)
-
-theorem pairDynamicMem_sizes {mem : ByteArray} (ptr word0 word1 : UInt256)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 32 < UInt256.size) :
-    (pairDynamicMem0 mem ptr word0).size = max mem.size (ptr.toNat + 32) ∧
-    (pairDynamicMem mem ptr word0 word1).size = max mem.size (ptr.toNat + 64) := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hs0 : (pairDynamicMem0 mem ptr word0).size = max mem.size (ptr.toNat + 32) :=
-    writeWord_size mem ptr.toNat word0 hgap
-  have hs1 :=
-    toByteArray_write32_size_of_le (pairDynamicMem0 mem ptr word0) word1 (ptr + ⟨32⟩).toNat
-    (max mem.size (ptr.toNat + 32)) (max mem.size (ptr.toNat + 64)) hs0
-    (by rw [h32]; rw [hs0]; omega) (by rw [h32]; omega)
-  exact ⟨hs0, hs1⟩
-
-theorem pairDynamicMem_read_below {mem : ByteArray} (ptr word0 word1 : UInt256) (off : Nat)
-    (hin : off + 32 ≤ mem.size) (hlo : off + 32 ≤ ptr.toNat)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 32 < UInt256.size) :
-    (pairDynamicMem mem ptr word0 word1).readWithPadding off 32 = mem.readWithPadding off 32 := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hu : 0 < USize.size := lt_usize 0 (by omega)
-  unfold pairDynamicMem pairDynamicMem0
-  rw [h32]
-  change (writeCascade mem [(ptr.toNat, word0), (ptr.toNat + 32, word1)]).readWithPadding off 32 = _
-  apply writeCascade_read_preserved
-  simp only [WindowDisjointFromWrites]
-  refine ⟨?_, Or.inl ⟨?_, ?_⟩, ?_, Or.inl ⟨?_, ?_⟩, trivial⟩ <;> omega
-
-theorem pairDynamicWords_bounds (aw ptr : UInt256)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + 95 < UInt256.size) :
-    (pairDynamicWords aw ptr).toNat * 32 < UInt256.size ∧
-      ptr.toNat + 64 ≤ (pairDynamicWords aw ptr).toNat * 32 := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
-  have hb0 := UInt256_ofNat_M_mul32_lt aw ptr haw (by omega)
-  have hb1 :=
-    UInt256_ofNat_M_mul32_lt (pairDynamicWords0 aw ptr) (ptr + ⟨32⟩) hb0 (by rw [h32]; omega)
-  have hc1 :=
-    UInt256_ofNat_M_covers (pairDynamicWords0 aw ptr) (ptr + ⟨32⟩) hb0 (by rw [h32]; omega)
-  refine ⟨hb1, ?_⟩
-  change (ptr + ⟨32⟩).toNat + 32 ≤ (pairDynamicWords aw ptr).toNat * 32 at hc1
-  rw [h32] at hc1
-  omega
-
-theorem pairDynamicMem_mload64 {mem : ByteArray} (aw ptr word0 word1 : UInt256)
-    (hin : 96 ≤ mem.size) (hlo : 96 ≤ ptr.toNat) (hgap : ptr.toNat - mem.size < USize.size)
-    (hfit : ptr.toNat + 95 < UInt256.size) (haw : aw.toNat * 32 < UInt256.size)
-    (hread : mem.readWithPadding 64 32 = ptr.toByteArray) :
-    memoryWordLoad (pairDynamicMem mem ptr word0 word1) ⟨64⟩ = ptr ∧
-    memoryWordActiveWords (pairDynamicWords aw ptr) ⟨64⟩ = pairDynamicWords aw ptr := by
-  obtain ⟨hb, hc⟩ := pairDynamicWords_bounds aw ptr haw hfit
-  have hcover : (⟨64⟩ : UInt256).toNat + 32 ≤ (pairDynamicWords aw ptr).toNat * 32 := by
-    change 64 + 32 ≤ _; omega
-  refine ⟨?_, UInt256_M_same_of_cover _ _ hb hcover⟩
-  apply mloadWordValue_of_readWithPadding
-  · change 64 < _
-    rw [(pairDynamicMem_sizes ptr word0 word1 hgap (by omega)).2]; omega
-  · exact (pairDynamicMem_read_below ptr word0 word1 64 hin hlo hgap (by omega)).trans hread
-
-def quadDynamicMem (mem : ByteArray) (ptr word0 word1 word2 word3 : UInt256) : ByteArray :=
-  pairDynamicMem (pairDynamicMem mem ptr word0 word1) (ptr + ⟨64⟩) word2 word3
-
-abbrev quadDynamicWords (aw ptr : UInt256) : UInt256 :=
-  pairDynamicWords (pairDynamicWords aw ptr) (ptr + ⟨64⟩)
-
-theorem quadDynamicMem_size {mem : ByteArray} (ptr word0 word1 word2 word3 : UInt256)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 96 < UInt256.size) :
-    (quadDynamicMem mem ptr word0 word1 word2 word3).size = max mem.size (ptr.toNat + 128) := by
-  have h64 : (ptr + ⟨64⟩).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
-  have hs := (pairDynamicMem_sizes ptr word0 word1 hgap (by omega)).2
-  have hg : (ptr + ⟨64⟩).toNat - (pairDynamicMem mem ptr word0 word1).size < USize.size := by
-    rw [h64, hs, Nat.sub_eq_zero_of_le (by omega)]
-    exact lt_usize 0 (by omega)
-  rw [quadDynamicMem, (pairDynamicMem_sizes (ptr + ⟨64⟩) word2 word3 hg (by rw [h64]; omega)).2,
-    h64, hs]
-  omega
-
-theorem quadDynamicMem_read_below {mem : ByteArray} (ptr word0 word1 word2 word3 : UInt256)
-    (off : Nat)
-    (hin : off + 32 ≤ mem.size) (hlo : off + 32 ≤ ptr.toNat)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 96 < UInt256.size) :
-    (quadDynamicMem mem ptr word0 word1 word2 word3).readWithPadding off 32 = mem.readWithPadding
-      off 32 := by
-  have h64 : (ptr + ⟨64⟩).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
-  have hs := (pairDynamicMem_sizes ptr word0 word1 hgap (by omega)).2
-  have hg : (ptr + ⟨64⟩).toNat - (pairDynamicMem mem ptr word0 word1).size < USize.size := by
-    rw [h64, hs, Nat.sub_eq_zero_of_le (by omega)]
-    exact lt_usize 0 (by omega)
-  unfold quadDynamicMem
-  rw [pairDynamicMem_read_below (ptr + ⟨64⟩) word2 word3 off (by rw [hs]; omega)
-    (by rw [h64]; omega) hg (by rw [h64]; omega)]
-  exact pairDynamicMem_read_below ptr word0 word1 off hin hlo hgap (by omega)
-
-theorem quadDynamicWords_bounds (aw ptr : UInt256)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + 159 < UInt256.size) :
-    (quadDynamicWords aw ptr).toNat * 32 < UInt256.size ∧
-      ptr.toNat + 128 ≤ (quadDynamicWords aw ptr).toNat * 32 := by
-  have h64 : (ptr + ⟨64⟩).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
-  obtain ⟨hb, _⟩ := pairDynamicWords_bounds aw ptr haw (by omega)
-  obtain ⟨hb', hc'⟩ := pairDynamicWords_bounds (pairDynamicWords aw ptr) (ptr + ⟨64⟩) hb
-    (by rw [h64]; omega)
-  refine ⟨hb', ?_⟩
-  change (ptr + ⟨64⟩).toNat + 64 ≤ (quadDynamicWords aw ptr).toNat * 32 at hc'
-  rw [h64] at hc'
-  omega
-
-theorem quadDynamicMem_mload64 {mem : ByteArray} (aw ptr word0 word1 word2 word3 : UInt256)
-    (hin : 96 ≤ mem.size) (hlo : 96 ≤ ptr.toNat) (hgap : ptr.toNat - mem.size < USize.size)
-    (hfit : ptr.toNat + 159 < UInt256.size) (haw : aw.toNat * 32 < UInt256.size)
-    (hread : mem.readWithPadding 64 32 = ptr.toByteArray) :
-    memoryWordLoad (quadDynamicMem mem ptr word0 word1 word2 word3) ⟨64⟩ = ptr ∧
-    memoryWordActiveWords (quadDynamicWords aw ptr) ⟨64⟩ = quadDynamicWords aw ptr := by
-  obtain ⟨hb, hc⟩ := quadDynamicWords_bounds aw ptr haw hfit
-  have hcover : (⟨64⟩ : UInt256).toNat + 32 ≤ (quadDynamicWords aw ptr).toNat * 32 := by
-    change 64 + 32 ≤ _; omega
-  refine ⟨?_, UInt256_M_same_of_cover _ _ hb hcover⟩
-  apply mloadWordValue_of_readWithPadding
-  · change 64 < _
-    rw [quadDynamicMem_size ptr word0 word1 word2 word3 hgap (by omega)]; omega
-  · exact (quadDynamicMem_read_below ptr word0 word1 word2 word3 64 hin hlo hgap (by omega)).trans
-      hread
-
-theorem pairDynamicMem_read_ptr {mem : ByteArray} (ptr word0 word1 : UInt256)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 32 < UInt256.size) :
-    (pairDynamicMem mem ptr word0 word1).readWithPadding ptr.toNat 64 = word0.toByteArray ++
-      word1.toByteArray := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  obtain ⟨hs0, hs⟩ := pairDynamicMem_sizes ptr word0 word1 hgap hfit
-  have hr0 : (pairDynamicMem mem ptr word0 word1).readWithPadding ptr.toNat 32 = word0.toByteArray
-    := by
-    unfold pairDynamicMem
-    rw [write32_read_below _ _ (ptr + ⟨32⟩).toNat ptr.toNat (by rw [toByteArray_size])
-      (by rw [h32, hs0]; omega) (by rw [h32])]
-    exact writeWord_read_back mem ptr.toNat word0 hgap
-  have hoff32 : (ptr + ⟨32⟩).toNat ≤ (pairDynamicMem0 mem ptr word0).size := by rw [h32, hs0]; omega
-  have hr1 :=
-    toByteArray_write32_read_back (pairDynamicMem0 mem ptr word0) word1 (ptr + ⟨32⟩).toNat hoff32
-  change (pairDynamicMem mem ptr word0 word1).readWithPadding (ptr + ⟨32⟩).toNat 32 =
-    word1.toByteArray at hr1
-  rw [h32] at hr1
-  rw [byteArray_readWithPadding_split _ ptr.toNat 32 32 (by decide) (by decide) (by decide)
-    (by decide)
-    (by decide) (by rw [hs]; omega), hr0, hr1]
-
-theorem byteArray_write_prefix32 (src base : ByteArray) (dest : Nat)
-    (hsrc : 32 ≤ src.size) (hdest : dest ≤ base.size) :
-    (src.write 0 base dest src.size).readWithPadding dest 32 = src.extract 0 32 := by
-  have hne : src.size ≠ 0 := by omega
-  have hprefix : (base.extract 0 dest).size = dest := by rw [ByteArray.size_extract]; omega
-  by_cases hin : dest + src.size ≤ base.size
-  · rw [write_eq_gen src base dest src.size hne le_rfl hin]
-    rw [readWithPadding_eq_extract _ dest (by
-      rw [ByteArray.size_append, ByteArray.size_append, hprefix, ByteArray.size_extract]
-      omega)]
-    rw [extract_append_left _ _ dest (dest + 32) (by
-      rw [ByteArray.size_append, hprefix, ByteArray.size_extract]
-      omega)]
-    rw [extract_append_right_window _ _ dest (dest + 32) (by rw [hprefix])]
-    rw [hprefix, Nat.sub_self, Nat.add_sub_cancel_left, extract_extract_BA]
-    simp only [Nat.zero_add, Nat.min_eq_left hsrc]
-  · rw [write_eq_gen_extend src base dest src.size hne le_rfl hdest (by omega)]
-    rw [readWithPadding_eq_extract _ dest (by
-      rw [ByteArray.size_append, hprefix, ByteArray.size_extract]
-      omega)]
-    rw [extract_append_right_window _ _ dest (dest + 32) (by rw [hprefix])]
-    rw [hprefix, Nat.sub_self, Nat.add_sub_cancel_left, extract_extract_BA]
-    simp only [Nat.zero_add, Nat.min_eq_left hsrc]
-
-theorem byteArray_write_all_size (src base : ByteArray) (dest : Nat) (hdest : dest ≤ base.size) :
-    (src.write 0 base dest src.size).size = max base.size (dest + src.size) := by
-  by_cases hz : src.size = 0
-  · rw [hz, byteArray_write_len_zero, Nat.add_zero, Nat.max_eq_left hdest]
-  · by_cases hin : dest + src.size ≤ base.size
-    · rw [write_eq_gen src base dest src.size hz le_rfl hin,
-        ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-        ByteArray.size_extract, ByteArray.size_extract]
-      omega
-    · rw [write_eq_gen_extend src base dest src.size hz le_rfl hdest (by omega),
-        ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract]
-      omega
-
-def solcReturnDataPtrMem (mem : ByteArray) (ptr : UInt256) (out : ByteArray) : ByteArray :=
-  (ptr + UInt256.land (UInt256.ofNat out.size + ⟨63⟩) (UInt256.lnot ⟨31⟩)).toByteArray.write 0 mem
-    64 32
-
-def solcReturnDataSizeMem (mem : ByteArray) (ptr : UInt256) (out : ByteArray) : ByteArray :=
-  (UInt256.ofNat out.size).toByteArray.write 0 (solcReturnDataPtrMem mem ptr out) ptr.toNat 32
-
-def solcReturnDataMem (mem : ByteArray) (ptr : UInt256) (out : ByteArray) : ByteArray :=
-  out.write 0 (solcReturnDataSizeMem mem ptr out) (ptr + ⟨32⟩).toNat out.size
-
-abbrev solcReturnDataActiveWords (aw ptr : UInt256) (out : ByteArray) : UInt256 :=
-  UInt256.ofNat (MachineState.M aw.toNat (ptr + ⟨32⟩).toNat out.size)
-
-theorem solcReturnDataPtrMem_size {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) : (solcReturnDataPtrMem mem ptr out).size = mem.size := by
-  have h := toByteArray_write32_size_of_le mem
-    (ptr + UInt256.land (UInt256.ofNat out.size + ⟨63⟩) (UInt256.lnot ⟨31⟩)) 64 mem.size mem.size
-    rfl (by omega) (by omega)
-  exact h
-
-theorem solcReturnDataSizeMem_size {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) :
-    (solcReturnDataSizeMem mem ptr out).size = mem.size := by
-  have hs := solcReturnDataPtrMem_size ptr out hin
-  have h :=
-    toByteArray_write32_size_of_le (solcReturnDataPtrMem mem ptr out) (UInt256.ofNat out.size)
-    ptr.toNat mem.size mem.size hs (by rw [hs]; omega) (by omega)
-  exact h
-
-theorem solcReturnDataMem_size {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-      :
-    (solcReturnDataMem mem ptr out).size = max mem.size (ptr.toNat + 32 + out.size) := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hs := solcReturnDataSizeMem_size ptr out hin hptr
-  have h := byteArray_write_all_size out (solcReturnDataSizeMem mem ptr out) (ptr + ⟨32⟩).toNat
-    (by rw [h32, hs]; omega)
-  change (solcReturnDataMem mem ptr out).size = _ at h
-  rw [h32, hs] at h
-  exact h
-
-theorem solcReturnDataMem_read_size {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-      :
-    (solcReturnDataMem mem ptr out).readWithPadding ptr.toNat 32 =
-      (UInt256.ofNat out.size).toByteArray := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hs := solcReturnDataSizeMem_size ptr out hin hptr
-  have hsPtr := solcReturnDataPtrMem_size ptr out hin
-  unfold solcReturnDataMem
-  by_cases hz : out.size = 0
-  · rw [hz, byteArray_write_len_zero]
-    unfold solcReturnDataSizeMem
-    have h :=
-      toByteArray_write32_read_back (solcReturnDataPtrMem mem ptr out) (UInt256.ofNat out.size)
-      ptr.toNat (by rw [hsPtr]; omega)
-    exact h.trans (congrArg (fun n => (UInt256.ofNat n).toByteArray) hz)
-  · rw [write_read_below_gen_extend out _ (ptr + ⟨32⟩).toNat out.size ptr.toNat hz le_rfl
-      (by rw [h32, hs]; omega) (by rw [h32])]
-    unfold solcReturnDataSizeMem
-    have h :=
-      toByteArray_write32_read_back (solcReturnDataPtrMem mem ptr out) (UInt256.ofNat out.size)
-      ptr.toNat (by rw [hsPtr]; omega)
-    exact h
-
-theorem solcReturnDataMem_read_word {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-    (hout : 32 ≤ out.size) :
-    (solcReturnDataMem mem ptr out).readWithPadding (ptr + ⟨32⟩).toNat 32 = out.extract 0 32 := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hs := solcReturnDataSizeMem_size ptr out hin hptr
-  have h :=
-    byteArray_write_prefix32 out (solcReturnDataSizeMem mem ptr out) (ptr + ⟨32⟩).toNat hout
-      (by rw [h32, hs]; omega)
-  exact h
-
-theorem solcReturnDataActiveWords_bounds (aw ptr : UInt256) (out : ByteArray)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + out.size + 95 < UInt256.size) :
-    (solcReturnDataActiveWords aw ptr out).toNat * 32 < UInt256.size ∧
-      aw.toNat ≤ (solcReturnDataActiveWords aw ptr out).toNat := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
-  have hM :=
-    MachineState_M_mul32_lt_of_bounds haw
-      (show (ptr + ⟨32⟩).toNat + out.size + 31 < UInt256.size by rw [h32]; omega)
-  have hMlt : MachineState.M aw.toNat (ptr + ⟨32⟩).toNat out.size < UInt256.size := by omega
-  change (UInt256.ofNat (MachineState.M aw.toNat (ptr + ⟨32⟩).toNat out.size)).toNat * 32 <
-    UInt256.size ∧
-    aw.toNat ≤ (UInt256.ofNat (MachineState.M aw.toNat (ptr + ⟨32⟩).toNat out.size)).toNat
-  rw [UInt256.toNat_ofNat_of_lt hMlt]
-  exact ⟨hM, MachineState_M_ge_left _ _ _⟩
-
-theorem solcReturnDataMem_mload_size {mem : ByteArray} (aw ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size)
-    (hcover : ptr.toNat + 64 ≤ aw.toNat * 32)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + out.size + 95 < UInt256.size) :
-    memoryWordLoad (solcReturnDataMem mem ptr out) ptr = UInt256.ofNat out.size ∧
-    memoryWordActiveWords (solcReturnDataActiveWords aw ptr out) ptr = solcReturnDataActiveWords aw
-      ptr out := by
-  obtain ⟨hb, hge⟩ := solcReturnDataActiveWords_bounds aw ptr out haw hfit
-  have hc : ptr.toNat + 32 ≤ (solcReturnDataActiveWords aw ptr out).toNat * 32 := by omega
-  constructor
-  · apply mloadWordValue_of_readWithPadding
-    · rw [solcReturnDataMem_size ptr out hin hptr (by omega)]
-      omega
-    · exact solcReturnDataMem_read_size ptr out hin hptr (by omega)
-  · exact UInt256_M_same_of_cover _ _ hb hc
-
-theorem solcReturnDataMem_mload_word {mem : ByteArray} (aw ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size)
-    (hcover : ptr.toNat + 64 ≤ aw.toNat * 32)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + out.size + 95 < UInt256.size)
-    (hout : 32 ≤ out.size) :
-    memoryWordLoad (solcReturnDataMem mem ptr out) (ptr + ⟨32⟩) =
-      UInt256.ofNat (fromByteArrayBigEndian (out.extract 0 32)) ∧
-    memoryWordActiveWords (solcReturnDataActiveWords aw ptr out) (ptr + ⟨32⟩) =
-      solcReturnDataActiveWords aw ptr out := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
-  obtain ⟨hb, hge⟩ := solcReturnDataActiveWords_bounds aw ptr out haw hfit
-  have hc : (ptr + ⟨32⟩).toNat + 32 ≤ (solcReturnDataActiveWords aw ptr out).toNat * 32 := by
-    rw [h32]; omega
-  constructor
-  · have hm := mloadValue_eq_readWithPadding_of_lt_size (solcReturnDataMem mem ptr out)
-      (ptr + ⟨32⟩) _
-      (solcReturnDataMem_size ptr out hin hptr (by omega)) (by rw [h32]; omega)
-    exact hm.trans (congrArg (fun bytes => UInt256.ofNat (fromByteArrayBigEndian bytes))
-      (solcReturnDataMem_read_word ptr out hin hptr (by omega) hout))
-  · exact UInt256_M_same_of_cover _ _ hb hc
-
-theorem solcReturnDataRounded_toNat (size : Nat) (hfit : size + 63 < UInt256.size) :
-    (UInt256.land (UInt256.ofNat size + ⟨63⟩) (UInt256.lnot ⟨31⟩)).toNat = (size + 63) / 32 * 32 :=
-      by
-  rw [u256_land_comm]
-  rw [show UInt256.lnot ⟨31⟩ = UInt256.ofNat (2 ^ 256 - 2 ^ 5) by decide,
-    u256_land_high_mask_toNat _ 5 (by omega)]
-  rw [uadd_toNat, UInt256.toNat_ofNat_of_lt (by omega)]
-  change ((size + 63) % UInt256.size) / 32 * 32 = (size + 63) / 32 * 32
-  rw [Nat.mod_eq_of_lt hfit]
-
-theorem solcReturnDataMem_read_below_ptr {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (read : Nat)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-    (hread : read + 32 ≤ ptr.toNat) :
-    (solcReturnDataMem mem ptr out).readWithPadding read 32 =
-      (solcReturnDataPtrMem mem ptr out).readWithPadding read 32 := by
-  have h32 : (ptr + ⟨32⟩).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
-  have hsSize := solcReturnDataSizeMem_size ptr out hin hptr
-  have hsPtr := solcReturnDataPtrMem_size ptr out hin
-  have hcopy : (solcReturnDataMem mem ptr out).readWithPadding read 32 =
-      (solcReturnDataSizeMem mem ptr out).readWithPadding read 32 := by
-    unfold solcReturnDataMem
-    by_cases hz : out.size = 0
-    · rw [hz, byteArray_write_len_zero]
-    · have h := write_read_below_gen_extend out (solcReturnDataSizeMem mem ptr out)
-        (ptr + ⟨32⟩).toNat out.size read hz le_rfl
-        (by rw [h32, hsSize]; omega) (by rw [h32]; omega)
-      exact h
-  rw [hcopy]
-  unfold solcReturnDataSizeMem
-  exact write32_read_below _ _ ptr.toNat read (by rw [toByteArray_size]) (by rw [hsPtr]; omega)
-    hread
-
-theorem solcReturnDataMem_read64 {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-    (hptrLo : 96 ≤ ptr.toNat) :
-    (solcReturnDataMem mem ptr out).readWithPadding 64 32 =
-      (ptr + UInt256.land (UInt256.ofNat out.size + ⟨63⟩) (UInt256.lnot ⟨31⟩)).toByteArray := by
-  rw [solcReturnDataMem_read_below_ptr ptr out 64 hin hptr hfit hptrLo]
-  unfold solcReturnDataPtrMem
-  have h := toByteArray_write32_read_back mem
-    (ptr + UInt256.land (UInt256.ofNat out.size + ⟨63⟩) (UInt256.lnot ⟨31⟩)) 64 (by omega)
-  exact h
-
-theorem solcReturnDataMem_read96 {mem : ByteArray} (ptr : UInt256) (out : ByteArray)
-    (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) (hfit : ptr.toNat + 32 < UInt256.size)
-    (hptrLo : 128 ≤ ptr.toNat) :
-    (solcReturnDataMem mem ptr out).readWithPadding 96 32 = mem.readWithPadding 96 32 := by
-  rw [solcReturnDataMem_read_below_ptr ptr out 96 hin hptr hfit hptrLo]
-  unfold solcReturnDataPtrMem
-  exact write32_read_above _ _ 64 96 (by rw [toByteArray_size]) (by omega) (by omega) (by omega)
-
-def solcErrorDynamicMem0 (mem : ByteArray) (ptr : UInt256) : ByteArray :=
-  solcErrorStringSelector.toByteArray.write 0 mem ptr.toNat 32
-
-def solcErrorDynamicMem1 (mem : ByteArray) (ptr : UInt256) : ByteArray :=
-  (⟨32⟩ : UInt256).toByteArray.write 0 (solcErrorDynamicMem0 mem ptr) (ptr + ⟨4⟩).toNat 32
-
-def solcErrorDynamicMem2 (mem : ByteArray) (ptr len : UInt256) : ByteArray :=
-  len.toByteArray.write 0 (solcErrorDynamicMem1 mem ptr) (ptr + ⟨36⟩).toNat 32
-
-def solcErrorDynamicMem3 (mem : ByteArray) (ptr len word : UInt256) : ByteArray :=
-  word.toByteArray.write 0 (solcErrorDynamicMem2 mem ptr len) (ptr + ⟨68⟩).toNat 32
-
-abbrev solcErrorDynamicWords0 (aw ptr : UInt256) : UInt256 := memoryWordActiveWords aw ptr
-
-abbrev solcErrorDynamicWords1 (aw ptr : UInt256) : UInt256 :=
-  memoryWordActiveWords (solcErrorDynamicWords0 aw ptr) (ptr + ⟨4⟩)
-
-abbrev solcErrorDynamicWords2 (aw ptr : UInt256) : UInt256 :=
-  memoryWordActiveWords (solcErrorDynamicWords1 aw ptr) (ptr + ⟨36⟩)
-
-abbrev solcErrorDynamicWords3 (aw ptr : UInt256) : UInt256 :=
-  memoryWordActiveWords (solcErrorDynamicWords2 aw ptr) (ptr + ⟨68⟩)
-
-theorem solcErrorDynamicMem_sizes {mem : ByteArray} (ptr len word : UInt256)
-    (hgap : ptr.toNat - mem.size < USize.size) (hfit : ptr.toNat + 68 < UInt256.size) :
-    (solcErrorDynamicMem0 mem ptr).size = max mem.size (ptr.toNat + 32) ∧
-    (solcErrorDynamicMem1 mem ptr).size = max mem.size (ptr.toNat + 36) ∧
-    (solcErrorDynamicMem2 mem ptr len).size = max mem.size (ptr.toNat + 68) ∧
-    (solcErrorDynamicMem3 mem ptr len word).size = max mem.size (ptr.toNat + 100) := by
-  have h4 : (ptr + ⟨4⟩).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
-  have h36 : (ptr + ⟨36⟩).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
-  have h68 : (ptr + ⟨68⟩).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
-  have hs0 : (solcErrorDynamicMem0 mem ptr).size = max mem.size (ptr.toNat + 32) :=
-    writeWord_size mem ptr.toNat solcErrorStringSelector hgap
-  have hs1 := toByteArray_write32_size_of_le (solcErrorDynamicMem0 mem ptr) ⟨32⟩ (ptr + ⟨4⟩).toNat
-    (max mem.size (ptr.toNat + 32)) (max mem.size (ptr.toNat + 36)) hs0
-      (by rw [h4]; rw [hs0]; omega) (by rw [h4]; omega)
-  change (solcErrorDynamicMem1 mem ptr).size = max mem.size (ptr.toNat + 36) at hs1
-  have hs2 := toByteArray_write32_size_of_le (solcErrorDynamicMem1 mem ptr) len (ptr + ⟨36⟩).toNat
-    (max mem.size (ptr.toNat + 36)) (max mem.size (ptr.toNat + 68)) hs1
-      (by rw [h36]; rw [hs1]; omega) (by rw [h36]; omega)
-  change (solcErrorDynamicMem2 mem ptr len).size = max mem.size (ptr.toNat + 68) at hs2
-  have hs3 :=
-    toByteArray_write32_size_of_le (solcErrorDynamicMem2 mem ptr len) word (ptr + ⟨68⟩).toNat
-    (max mem.size (ptr.toNat + 68)) (max mem.size (ptr.toNat + 100)) hs2
-      (by rw [h68]; rw [hs2]; omega) (by rw [h68]; omega)
-  exact ⟨hs0, hs1, hs2, hs3⟩
-
-theorem solcErrorDynamicMem3_read64 {mem : ByteArray} (ptr len word : UInt256)
-    (hin : 96 ≤ mem.size) (hlo : 96 ≤ ptr.toNat) (hgap : ptr.toNat - mem.size < USize.size)
-    (hfit : ptr.toNat + 68 < UInt256.size) :
-    (solcErrorDynamicMem3 mem ptr len word).readWithPadding 64 32 = mem.readWithPadding 64 32 := by
-  have h4 : (ptr + ⟨4⟩).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
-  have h36 : (ptr + ⟨36⟩).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
-  have h68 : (ptr + ⟨68⟩).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
-  have hu : 0 < USize.size := lt_usize 0 (by omega)
-  unfold solcErrorDynamicMem3 solcErrorDynamicMem2 solcErrorDynamicMem1 solcErrorDynamicMem0
-  rw [h4, h36, h68]
-  change (writeCascade mem [(ptr.toNat, solcErrorStringSelector), (ptr.toNat + 4, ⟨32⟩),
-    (ptr.toNat + 36, len), (ptr.toNat + 68, word)]).readWithPadding 64 32 = _
-  apply writeCascade_read_preserved
-  simp only [WindowDisjointFromWrites]
-  refine ⟨?_, Or.inl ⟨?_, ?_⟩, ?_, Or.inl ⟨?_, ?_⟩,
-    ?_, Or.inl ⟨?_, ?_⟩, ?_, Or.inl ⟨?_, ?_⟩, trivial⟩ <;> omega
-
-theorem solcErrorDynamicWords3_bounds (aw ptr : UInt256)
-    (haw : aw.toNat * 32 < UInt256.size) (hfit : ptr.toNat + 131 < UInt256.size) :
-    (solcErrorDynamicWords3 aw ptr).toNat * 32 < UInt256.size ∧
-      ptr.toNat + 100 ≤ (solcErrorDynamicWords3 aw ptr).toNat * 32 := by
-  have h4 : (ptr + ⟨4⟩).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
-  have h36 : (ptr + ⟨36⟩).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
-  have h68 : (ptr + ⟨68⟩).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 (by omega)
-  have hb0 := UInt256_ofNat_M_mul32_lt aw ptr haw (by omega)
-  have hb1 :=
-    UInt256_ofNat_M_mul32_lt (solcErrorDynamicWords0 aw ptr) (ptr + ⟨4⟩) hb0 (by rw [h4]; omega)
-  have hb2 :=
-    UInt256_ofNat_M_mul32_lt (solcErrorDynamicWords1 aw ptr) (ptr + ⟨36⟩) hb1 (by rw [h36]; omega)
-  have hb3 :=
-    UInt256_ofNat_M_mul32_lt (solcErrorDynamicWords2 aw ptr) (ptr + ⟨68⟩) hb2 (by rw [h68]; omega)
-  have hc3 :=
-    UInt256_ofNat_M_covers (solcErrorDynamicWords2 aw ptr) (ptr + ⟨68⟩) hb2 (by rw [h68]; omega)
-  refine ⟨hb3, ?_⟩
-  change (ptr + ⟨68⟩).toNat + 32 ≤ (solcErrorDynamicWords3 aw ptr).toNat * 32 at hc3
-  rw [h68] at hc3
-  omega
-
-theorem solcErrorDynamicMem3_mload64 {mem : ByteArray} (aw ptr len word : UInt256)
-    (hin : 96 ≤ mem.size) (hlo : 96 ≤ ptr.toNat) (hgap : ptr.toNat - mem.size < USize.size)
-    (hfit : ptr.toNat + 131 < UInt256.size) (haw : aw.toNat * 32 < UInt256.size)
-    (hread : mem.readWithPadding 64 32 = ptr.toByteArray) :
-    memoryWordLoad (solcErrorDynamicMem3 mem ptr len word) ⟨64⟩ = ptr ∧
-    memoryWordActiveWords (solcErrorDynamicWords3 aw ptr) ⟨64⟩ = solcErrorDynamicWords3 aw ptr := by
-  obtain ⟨hb, hc⟩ := solcErrorDynamicWords3_bounds aw ptr haw hfit
-  have hcover : (⟨64⟩ : UInt256).toNat + 32 ≤ (solcErrorDynamicWords3 aw ptr).toNat * 32 := by
-    change 64 + 32 ≤ _; omega
-  refine ⟨?_, UInt256_M_same_of_cover _ _ hb hcover⟩
-  apply mloadWordValue_of_readWithPadding
-  · change 64 < _
-    rw [(solcErrorDynamicMem_sizes ptr len word hgap (by omega)).2.2.2]; omega
-  · exact (solcErrorDynamicMem3_read64 ptr len word hin hlo hgap (by omega)).trans hread
-
-def wordBytes : List UInt256 → ByteArray
-  | [] => ByteArray.empty
-  | w :: ws => UInt256.toByteArray w ++ wordBytes ws
-
-theorem wordBytes_size (ws : List UInt256) : (wordBytes ws).size = 32 * ws.length := by
-  induction ws with
-  | nil => rfl
-  | cons w ws ih => simp only [wordBytes, ByteArray.size_append, toByteArray_size,
-      ih, List.length_cons]; omega
-
-theorem wordBytes_append (xs ys : List UInt256) :
-    wordBytes (xs ++ ys) = wordBytes xs ++ wordBytes ys := by
-  induction xs with
-  | nil => simp [wordBytes]
-  | cons w ws ih => simp only [List.cons_append, wordBytes, ih, ByteArray.append_assoc]
-
-theorem wordBytes_eq_list (ws : List UInt256) :
-    wordBytes ws = (ws.flatMap EVM.Word.toBytesBE).toByteArray := by
-  induction ws with
-  | nil => rfl
-  | cons w ws ih =>
-    simp only [wordBytes, List.flatMap_cons, list_toByteArray_append,
-      word_toBytesBE_toByteArray_eq_toByteArray, ih]
-
-def returnMem (ws : List UInt256) : ByteArray :=
-  (solcFreePtrMem ++ ByteArray.zeroes 32) ++ wordBytes ws
-
-theorem returnMem_size (ws : List UInt256) : (returnMem ws).size = 128 + 32 * ws.length := by
-  rw [returnMem, ByteArray.size_append, solcFreePtrMem_pad_size, wordBytes_size]
-
-theorem returnMem_single (w : UInt256) : solcReturnMem w = returnMem [w] := by
-  simpa only [returnMem, wordBytes, ByteArray.append_empty] using solcReturnMem_eq w
-
-theorem returnMem_write (ws : List UInt256) (w : UInt256) :
-    (UInt256.toByteArray w).write 0 (returnMem ws) (128 + 32 * ws.length) 32 =
-      returnMem (ws ++ [w]) := by
-  rw [← returnMem_size ws, write_at_end_eq _ _ 32 (by decide) (by rw [toByteArray_size]),
-    toByteArray_extract_all]
-  simp only [returnMem, wordBytes_append, wordBytes, ByteArray.append_empty,
-    ByteArray.append_assoc]
-
-theorem returnMem_read64 (ws : List UInt256) :
-    (returnMem ws).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  rw [readWithPadding_eq_extract _ _ (by rw [returnMem_size]; omega), returnMem,
-    extract_append_left _ _ _ _ (by rw [solcFreePtrMem_pad_size]; omega),
-    extract_append_left _ _ _ _ (by rw [solcFreePtrMem_size]),
-    ← readWithPadding_eq_extract _ _ (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
-
-theorem returnMem_read128 (ws : List UInt256) (hpos : 0 < ws.length)
-    (hsize : 32 * ws.length < 2 ^ 64) :
-    (returnMem ws).readWithPadding 128 (32 * ws.length) = wordBytes ws := by
-  rw [readWithPadding_eq_extract' _ _ _ (by omega) hsize (by rw [returnMem_size])]
-  exact extract_append_right' _ _ _ _ (by rw [solcFreePtrMem_pad_size])
-    (by rw [solcFreePtrMem_pad_size, wordBytes_size])
-
-def errorStringMem4 (len first second : UInt256) (mem : ByteArray) : ByteArray :=
-  (UInt256.toByteArray second).write 0 (solcErrorStringMem3 len first mem) 228 32
-
-theorem errorStringMem4_size (len first second : UInt256) {mem : ByteArray}
-    (hmem : mem.size = 96) : (errorStringMem4 len first second mem).size = 260 := by
-  exact toByteArray_write32_size_of_ge _ second 228 228 260
-    (solcErrorStringMem3_size len first hmem) (by decide)
-    (lt_usize _ (by norm_num)) (by decide)
-
-theorem errorStringMem4_read64 (len first second : UInt256) {mem : ByteArray}
-    (hmem : mem.size = 96)
-    (hread : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
-    (errorStringMem4 len first second mem).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold errorStringMem4
-  rw [toByteArray_write_read_below_of_gap second _ 228 64
-    (by rw [solcErrorStringMem3_size len first hmem]; decide) (by decide)
-    (by rw [solcErrorStringMem3_size len first hmem]; exact lt_usize _ (by norm_num))]
-  exact solcErrorStringMem3_read64 len first hmem hread
-
-theorem errorStringMem4_mload64 (len first second : UInt256) {mem : ByteArray}
-    (hmem : mem.size = 96)
-    (hread : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (errorStringMem4 len first second mem).size then ⟨0⟩ else
-      UInt256.ofNat (fromByteArrayBigEndian
-        ((errorStringMem4 len first second mem).readWithPadding 64 32))) = ⟨128⟩ := by
-  exact mloadFreePtrValue (by rw [errorStringMem4_size len first second hmem]; decide)
-    (errorStringMem4_read64 len first second hmem hread)
-
-theorem memoryPrefix_sparse_cascade (mem : ByteArray) (writes : List (Nat × UInt256)) (limit : Nat)
-    (hdisj : ∀ write ∈ writes, limit ≤ write.1 ∨ write.1 + 32 ≤ 96) :
+  ⟨h.size, fun hlo hhi hh => h.holds hlo (le_trans hhi hle) hh⟩
+
+/-- MSTORE past the limit, or into the scratch words below 96, keeps the prefix. -/
+theorem memoryPrefix_writeWord {mem : ByteArray} (hmod : mem.size % 32 = 0) (off : U256)
+    (limit : Nat) (word : U256) (hdisj : limit ≤ off.toNat ∨ off.toNat + 32 ≤ 96) :
+    MemoryPrefix mem (writeWord mem off word) limit :=
+  ⟨le_size_writeWord hmod off word, fun hlo hhi h =>
+    h.writeWord hmod word (hdisj.elim (fun hb => .inl (by omega)) (fun ha => .inr (by omega)))⟩
+
+/-- A copy past the limit, or into the scratch words below 96, keeps the prefix. -/
+theorem memoryPrefix_writeBytes {mem : ByteArray} (hmod : mem.size % 32 = 0) (a n : U256)
+    (bytes : ByteArray) (limit : Nat) (hsize : bytes.size ≤ n.toNat)
+    (hdisj : limit ≤ a.toNat ∨ a.toNat + bytes.size ≤ 96) :
+    MemoryPrefix mem (writeBytes mem a n bytes) limit :=
+  ⟨le_size_writeBytes hmod hsize, fun hlo hhi h =>
+    h.writeBytes hmod hsize (hdisj.elim (fun hb => .inl (by omega)) (fun ha => .inr (by omega)))⟩
+
+/-- A cascade of MSTOREs, each past the limit or into the scratch words, keeps the prefix. -/
+theorem memoryPrefix_writeCascade {mem : ByteArray} (hmod : mem.size % 32 = 0)
+    (writes : List (U256 × U256)) (limit : Nat)
+    (hdisj : ∀ w ∈ writes, limit ≤ w.1.toNat ∨ w.1.toNat + 32 ≤ 96) :
     MemoryPrefix mem (writeCascade mem writes) limit := by
   induction writes generalizing mem with
   | nil => exact .refl _ _
   | cons w ws ih =>
-    exact (memoryPrefix_sparse_writeWord mem w.1 limit w.2 (hdisj w (by simp))).trans
-      (ih _ (fun w hw ↦ hdisj w (List.mem_cons_of_mem _ hw)))
+    rcases w with ⟨off, word⟩
+    rw [writeCascade_cons]
+    exact (memoryPrefix_writeWord hmod off limit word (hdisj _ List.mem_cons_self)).trans
+      (ih (size_writeWord_mod hmod off word) fun w hw => hdisj w (List.mem_cons_of_mem _ hw))
 
-theorem returnReserve_load {mem aw ptr word} (hm : MemoryCursor mem aw ptr) (size : Nat)
-    (hin : ptr.toNat + 32 ≤ mem.size)
-    (hread : mem.readWithPadding ptr.toNat 32 = word.toByteArray) :
-    loadedWord (returnReserveMem mem ptr size) ptr = word := by
-  apply loadedWord_of_read (by rw [returnReserveMem_size hm size]; exact hin)
-  rw [returnReserve_read_word hm size hin, hread]
+/-! ## The heap invariant -/
+
+/-- solc's heap: memory is whole words, holds the free pointer `ptr` at `0x40`, and `ptr` is past
+    the reserved area below `0x80`. -/
+structure HeapMemory (mem : ByteArray) (ptr : U256) : Prop where
+  mod : mem.size % 32 = 0
+  free : Holds mem 64 (wordBytes ptr)
+  lower : 128 ≤ ptr.toNat
+
+theorem HeapMemory.size {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) :
+    96 ≤ mem.size := by
+  have := h.free.1; rw [size_wordBytes] at this; omega
+
+/-- `MLOAD 0x40` grows nothing. -/
+theorem HeapMemory.grow64 {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) :
+    grow mem [(64, 32)] = mem :=
+  Holds.grow_word (a := 64) h.free
+
+/-- `MLOAD 0x40` pushes the free pointer. -/
+theorem HeapMemory.load64 {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) :
+    loadWord (memoryReadBytes (grow mem [(64, 32)]) (64 : U256).toNat 32) 0 32 = ptr :=
+  Holds.mload (a := 64) h.free
+
+/-- MSTORE at or past the free pointer keeps the heap. -/
+theorem HeapMemory.writeAbove {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr)
+    (off word : U256) (hlo : ptr.toNat ≤ off.toNat) :
+    HeapMemory (writeWord mem off word) ptr :=
+  ⟨size_writeWord_mod h.mod off word,
+    h.free.writeWord h.mod word (.inl (by rw [size_wordBytes]; have := h.lower; omega)), h.lower⟩
+
+/-- MSTORE of a new free pointer at `0x40`. -/
+theorem HeapMemory.setFree {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (next : U256)
+    (hlo : 128 ≤ next.toNat) : HeapMemory (writeWord mem 64 next) next :=
+  ⟨size_writeWord_mod h.mod _ _, holds_writeWord h.mod 64 next, hlo⟩
+
+theorem freshHeapMemory : HeapMemory solcFreePtrMem 128 :=
+  ⟨solcFreePtrMem_mod, solcFreePtrMem_holds64, by decide⟩
+
+/-! ## Allocation of a `bytes` object -/
+
+def bytesAllocSize (size : Nat) : U256 :=
+  bitwiseAnd (bitwiseNot 31) (BitVec.ofNat 256 size + 63)
+
+def bytesAllocPtr (ptr : U256) (size : Nat) : U256 := ptr + bytesAllocSize size
+
+theorem bytesAllocSize_toNat {size : Nat} (hb : size + 63 < 2 ^ 256) :
+    (bytesAllocSize size).toNat = (size + 63) / 32 * 32 := by
+  have h1 : (BitVec.ofNat 256 size + 63 : U256).toNat = size + 63 := by
+    rw [BitVec.toNat_add, ulit_toNat' size (by omega), show (63 : U256).toNat = 63 from rfl]
+    exact Nat.mod_eq_of_lt hb
+  unfold bytesAllocSize
+  rw [uland_toNat, lnot31_toNat, h1, Nat.and_comm, nat_land_mask _ hb]
+  omega
+
+theorem bytesAllocPtr_toNat {ptr : U256} {size : Nat} (hb : ptr.toNat + size + 63 < 2 ^ 256) :
+    (bytesAllocPtr ptr size).toNat = ptr.toNat + (size + 63) / 32 * 32 := by
+  have hs := bytesAllocSize_toNat (size := size) (by omega)
+  unfold bytesAllocPtr
+  rw [BitVec.toNat_add, hs]
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- solc allocates a `bytes` of `out`: the new free pointer at `0x40`, the length at `ptr`, the
+    bytes from `ptr + 32` (copied in, as RETURNDATACOPY does). -/
+def bytesAllocMem (mem out : ByteArray) (ptr : U256) : ByteArray :=
+  writeBytes (writeWord (writeWord mem 64 (bytesAllocPtr ptr out.size)) ptr
+      (BitVec.ofNat 256 out.size))
+    (ptr + 32) (BitVec.ofNat 256 out.size) out
+
+theorem bytesAlloc_heap {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (out : ByteArray)
+    (hb : ptr.toNat + out.size + 63 < 2 ^ 256) :
+    HeapMemory (bytesAllocMem mem out ptr) (bytesAllocPtr ptr out.size) := by
+  have hm1 := size_writeWord_mod h.mod 64 (bytesAllocPtr ptr out.size)
+  have hm2 := size_writeWord_mod hm1 ptr (BitVec.ofNat 256 out.size)
+  have hn : out.size ≤ (BitVec.ofNat 256 out.size).toNat := by rw [ulit_toNat' _ (by omega)]
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  have hp := bytesAllocPtr_toNat hb
+  have hlo := h.lower
+  refine ⟨size_writeBytes_mod hm2 hn, ?_, by omega⟩
+  exact (((holds_writeWord h.mod 64 _).writeWord hm1 _
+    (.inl (by rw [size_wordBytes]; simp; omega))).writeBytes hm2 hn
+    (.inl (by rw [size_wordBytes, h32]; simp; omega)))
+
+theorem bytesAlloc_prefix {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (out : ByteArray)
+    (hb : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    MemoryPrefix mem (bytesAllocMem mem out ptr) ptr.toNat := by
+  have hm1 := size_writeWord_mod h.mod 64 (bytesAllocPtr ptr out.size)
+  have hm2 := size_writeWord_mod hm1 ptr (BitVec.ofNat 256 out.size)
+  have hn : out.size ≤ (BitVec.ofNat 256 out.size).toNat := by rw [ulit_toNat' _ (by omega)]
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  exact (memoryPrefix_writeWord h.mod 64 ptr.toNat _ (.inr (by decide))).trans
+    ((memoryPrefix_writeWord hm1 ptr ptr.toNat _ (.inl le_rfl)).trans
+      (memoryPrefix_writeBytes hm2 (ptr + 32) _ out ptr.toNat hn (.inl (by omega))))
+
+/-! ## Reserving return data -/
+
+def returnReserveSize (size : Nat) : U256 :=
+  bitwiseAnd (bitwiseNot 31) (BitVec.ofNat 256 size + 31)
+
+def returnReservePtr (ptr : U256) (size : Nat) : U256 := ptr + returnReserveSize size
+
+def returnReserveMem (mem : ByteArray) (ptr : U256) (size : Nat) : ByteArray :=
+  writeWord mem 64 (returnReservePtr ptr size)
+
+theorem returnReserveSize_toNat {size : Nat} (hb : size + 31 < 2 ^ 256) :
+    (returnReserveSize size).toNat = (size + 31) / 32 * 32 := by
+  have h1 : (BitVec.ofNat 256 size + 31 : U256).toNat = size + 31 := by
+    rw [BitVec.toNat_add, ulit_toNat' size (by omega), show (31 : U256).toNat = 31 from rfl]
+    exact Nat.mod_eq_of_lt hb
+  unfold returnReserveSize
+  rw [uland_toNat, lnot31_toNat, h1, Nat.and_comm, nat_land_mask _ hb]
+  omega
+
+theorem returnReservePtr_toNat {ptr : U256} {size : Nat} (hb : ptr.toNat + size + 31 < 2 ^ 256) :
+    (returnReservePtr ptr size).toNat = ptr.toNat + (size + 31) / 32 * 32 := by
+  have hs := returnReserveSize_toNat (size := size) (by omega)
+  unfold returnReservePtr
+  rw [BitVec.toNat_add, hs]
+  exact Nat.mod_eq_of_lt (by omega)
+
+theorem returnReserveMem_size {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (size : Nat) :
+    (returnReserveMem mem ptr size).size = mem.size := by
+  rw [returnReserveMem, size_writeWord h.mod, show ceil32 ((64 : U256).toNat + 32) = 96 from rfl]
+  have := h.size
+  omega
+
+theorem returnReserve_heap {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (size : Nat)
+    (hb : ptr.toNat + size + 31 < 2 ^ 256) :
+    HeapMemory (returnReserveMem mem ptr size) (returnReservePtr ptr size) :=
+  h.setFree _ (by rw [returnReservePtr_toNat hb]; have := h.lower; omega)
+
+theorem returnReserve_prefix {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr) (size : Nat) :
+    MemoryPrefix mem (returnReserveMem mem ptr size) ptr.toNat :=
+  memoryPrefix_writeWord h.mod 64 ptr.toNat _ (.inr (by decide))
+
+/-- Reserving keeps what memory holds at the old free pointer. -/
+theorem returnReserve_holds {mem bytes : ByteArray} {ptr : U256} (h : HeapMemory mem ptr)
+    (size : Nat) (hb : Holds mem ptr.toNat bytes) :
+    Holds (returnReserveMem mem ptr size) ptr.toNat bytes :=
+  hb.writeWord h.mod _ (.inr (by have := h.lower; simp; omega))
+
+/-- MLOAD at the old free pointer after reserving. -/
+theorem returnReserve_load {mem : ByteArray} {ptr word : U256} (h : HeapMemory mem ptr)
+    (size : Nat) (hw : Holds mem ptr.toNat (wordBytes word)) :
+    loadWord (memoryReadBytes (grow (returnReserveMem mem ptr size) [(ptr, 32)]) ptr.toNat 32) 0 32
+      = word :=
+  (returnReserve_holds h size hw).mload
+
+theorem bytesAllocSize_eq_returnReserveSize {size : Nat} (hb : size + 63 < 2 ^ 256) :
+    bytesAllocSize size = returnReserveSize (size + 32) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [bytesAllocSize_toNat hb, returnReserveSize_toNat (by omega)]
+
+/-! ## A call's output word -/
+
+/-- The memory after a call with input `[i, i + isz)` and output `[o, o + osz)` that returned
+    `out`: the growth for both ranges, then the first `osz` bytes of `out` at `o`.  This is the
+    memory `RD.callKind` gives. -/
+def callOutputMem (mem out : ByteArray) (i isz o osz : U256) : ByteArray :=
+  memoryWrite (grow mem [(i, isz), (o, osz)]) o.toNat (out.extract 0 (min osz.toNat out.size))
+
+section CallOutput
+
+variable {mem out : ByteArray} {i isz o : U256}
+
+theorem le_size_grow_callOutput32 (hmod : mem.size % 32 = 0) :
+    o.toNat + 32 ≤ (grow mem [(i, isz), (o, 32)]).size :=
+  le_size_grow_mem (r := (o, 32)) hmod (by simp) (show (32 : U256) ≠ 0 by decide)
+
+theorem callOutput32_fit (hmod : mem.size % 32 = 0) :
+    o.toNat + (out.extract 0 (min (32 : U256).toNat out.size)).size ≤
+      (grow mem [(i, isz), (o, 32)]).size := by
+  have := le_size_grow_callOutput32 (i := i) (isz := isz) (o := o) hmod
+  simp only [ByteArray.size_extract]
+  have h32 : (32 : U256).toNat = 32 := rfl
+  omega
+
+theorem callOutput32_mod (hmod : mem.size % 32 = 0) :
+    (callOutputMem mem out i isz o 32).size % 32 = 0 := by
+  unfold callOutputMem
+  rw [size_memoryWrite (callOutput32_fit hmod)]
+  exact size_grow_mod hmod _
+
+/-- Input and output inside memory: the size does not change. -/
+theorem callOutput32_size (hmod : mem.size % 32 = 0) (hi : i.toNat + isz.toNat ≤ mem.size)
+    (ho : o.toNat + 32 ≤ mem.size) : (callOutputMem mem out i isz o 32).size = mem.size := by
+  unfold callOutputMem
+  rw [size_memoryWrite (callOutput32_fit hmod), grow_of_forall_le]
+  intro p hp
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl
+  · exact hi
+  · exact ho
+
+/-- The call keeps a range below its output. -/
+theorem callOutput32_holds_below (hmod : mem.size % 32 = 0) {s : Nat} {bytes : ByteArray}
+    (hb : Holds mem s bytes) (hd : s + bytes.size ≤ o.toNat) :
+    Holds (callOutputMem mem out i isz o 32) s bytes :=
+  (hb.grow _).memoryWrite_of_disjoint (callOutput32_fit hmod) (.inl hd)
+
+theorem callOutput32_prefix (hmod : mem.size % 32 = 0) :
+    MemoryPrefix mem (callOutputMem mem out i isz o 32) o.toNat := by
+  refine ⟨?_, fun _ hhi hb => callOutput32_holds_below hmod hb hhi⟩
+  unfold callOutputMem
+  rw [size_memoryWrite (callOutput32_fit hmod)]
+  exact le_size_grow_self _ _
+
+theorem callOutput32_heap {ptr : U256} (h : HeapMemory mem ptr) (hlo : ptr.toNat ≤ o.toNat) :
+    HeapMemory (callOutputMem mem out i isz o 32) ptr :=
+  ⟨callOutput32_mod h.mod,
+    callOutput32_holds_below h.mod h.free (by rw [size_wordBytes]; have := h.lower; omega),
+    h.lower⟩
+
+/-- A call that returned at least a word leaves the first word of its output at `o`. -/
+theorem callOutput32_holds_word (hmod : mem.size % 32 = 0) (hs : 32 ≤ out.size) :
+    Holds (callOutputMem mem out i isz o 32) o.toNat (wordBytes (calldataWord out 0)) := by
+  have hmin : min (32 : U256).toNat out.size = 0 + 32 := by
+    have : (32 : U256).toNat = 32 := rfl
+    omega
+  have hv : out.extract 0 (min (32 : U256).toNat out.size) = wordBytes (calldataWord out 0) := by
+    rw [hmin, calldataWord, wordBytes_loadWord hs, memoryReadBytes, ite_eq_right (by decide)]
+  unfold callOutputMem
+  rw [← hv]
+  exact holds_memoryWrite (callOutput32_fit hmod)
+
+end CallOutput
+
+/-! ## Two words at the free pointer -/
+
+/-- MSTORE of `word0` at `ptr`. -/
+def pairDynamicMem0 (mem : ByteArray) (ptr word0 : U256) : ByteArray := writeWord mem ptr word0
+
+/-- MSTORE of `word0` at `ptr`, then of `word1` at `ptr + 32`. -/
+def pairDynamicMem (mem : ByteArray) (ptr word0 word1 : U256) : ByteArray :=
+  writeWord (pairDynamicMem0 mem ptr word0) (ptr + 32) word1
+
+section PairDynamic
+
+variable {mem : ByteArray} (hmod : mem.size % 32 = 0)
+include hmod
+
+omit hmod in
+theorem pairDynamicMem_eq_cascade (ptr word0 word1 : U256) :
+    pairDynamicMem mem ptr word0 word1 = writeCascade mem [(ptr, word0), (ptr + 32, word1)] := rfl
+
+theorem pairDynamicMem0_mod (ptr word0 : U256) : (pairDynamicMem0 mem ptr word0).size % 32 = 0 :=
+  size_writeWord_mod hmod _ _
+
+theorem pairDynamicMem_mod (ptr word0 word1 : U256) :
+    (pairDynamicMem mem ptr word0 word1).size % 32 = 0 :=
+  size_writeWord_mod (pairDynamicMem0_mod hmod ptr word0) _ _
+
+theorem pairDynamicMem_sizes (ptr word0 word1 : U256) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    (pairDynamicMem0 mem ptr word0).size = max mem.size (ceil32 (ptr.toNat + 32)) ∧
+    (pairDynamicMem mem ptr word0 word1).size = max mem.size (ceil32 (ptr.toNat + 64)) := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  have hs0 : (pairDynamicMem0 mem ptr word0).size = max mem.size (ceil32 (ptr.toNat + 32)) :=
+    size_writeWord hmod ptr word0
+  refine ⟨hs0, ?_⟩
+  rw [pairDynamicMem, size_writeWord (pairDynamicMem0_mod hmod ptr word0), hs0, h32]
+  simp only [ceil32_eq_div]
+  omega
+
+/-- The two words keep the bytes below `ptr`. -/
+theorem pairDynamicMem_read_below (ptr word0 word1 : U256) {s k : Nat} (hin : s + k ≤ mem.size)
+    (hlo : s + k ≤ ptr.toNat) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    memoryReadBytes (pairDynamicMem mem ptr word0 word1) s k = memoryReadBytes mem s k := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  rw [pairDynamicMem_eq_cascade]
+  refine writeCascade_read_preserved hmod _ hin ?_
+  simp only [WindowDisjointFromWrites]
+  exact ⟨.inl hlo, .inl (by rw [h32]; omega), trivial⟩
+
+theorem pairDynamicMem_holds_below (ptr word0 word1 : U256) {s : Nat} {bytes : ByteArray}
+    (hb : Holds mem s bytes) (hlo : s + bytes.size ≤ ptr.toNat) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    Holds (pairDynamicMem mem ptr word0 word1) s bytes := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  exact (hb.writeWord hmod word0 (.inl hlo)).writeWord (pairDynamicMem0_mod hmod ptr word0) word1
+    (.inl (by rw [h32]; omega))
+
+/-- The two words, from `ptr`: what a `LOG` or `RETURN` of 64 bytes at `ptr` reads. -/
+theorem pairDynamicMem_holds_ptr (ptr word0 word1 : U256) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    Holds (pairDynamicMem mem ptr word0 word1) ptr.toNat (wordBytes word0 ++ wordBytes word1) := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  have hm0 := pairDynamicMem0_mod hmod ptr word0
+  refine ((holds_writeWord hmod ptr word0).writeWord hm0 word1
+    (.inl (by rw [size_wordBytes, h32]))).append ?_
+  rw [size_wordBytes, ← h32]
+  exact holds_writeWord hm0 (ptr + 32) word1
+
+theorem pairDynamicMem_read_ptr (ptr word0 word1 : U256) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    memoryReadBytes (pairDynamicMem mem ptr word0 word1) ptr.toNat 64 =
+      wordBytes word0 ++ wordBytes word1 := by
+  have := (pairDynamicMem_holds_ptr hmod ptr word0 word1 hfit).2
+  simpa [ByteArray.size_append, size_wordBytes] using this
+
+theorem pairDynamicMem_prefix (ptr word0 word1 : U256) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    MemoryPrefix mem (pairDynamicMem mem ptr word0 word1) ptr.toNat := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  exact (memoryPrefix_writeWord hmod ptr _ word0 (.inl le_rfl)).trans
+    (memoryPrefix_writeWord (pairDynamicMem0_mod hmod ptr word0) (ptr + 32) _ word1
+      (.inl (by rw [h32]; omega)))
+
+/-- The free pointer word at `0x40` survives the two words written at `ptr ≥ 96`. -/
+theorem pairDynamicMem_holds64 (ptr word0 word1 : U256) {free : U256}
+    (hfp : Holds mem 64 (wordBytes free)) (hlo : 96 ≤ ptr.toNat) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    Holds (pairDynamicMem mem ptr word0 word1) 64 (wordBytes free) :=
+  pairDynamicMem_holds_below hmod ptr word0 word1 hfp (by rw [size_wordBytes]; omega) hfit
+
+/-- `MLOAD 0x40` after the two words grows nothing and pushes the free pointer. -/
+theorem pairDynamicMem_mload64 (ptr word0 word1 : U256) {free : U256}
+    (hfp : Holds mem 64 (wordBytes free)) (hlo : 96 ≤ ptr.toNat) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    grow (pairDynamicMem mem ptr word0 word1) [(64, 32)] = pairDynamicMem mem ptr word0 word1 ∧
+    loadWord (memoryReadBytes (grow (pairDynamicMem mem ptr word0 word1) [(64, 32)])
+      (64 : U256).toNat 32) 0 32 = free :=
+  have h := pairDynamicMem_holds64 hmod ptr word0 word1 hfp hlo hfit
+  ⟨Holds.grow_word (a := 64) h, Holds.mload (a := 64) h⟩
+
+end PairDynamic
+
+/-- The two words at the free pointer keep the heap (an event's data, or a return pair). -/
+theorem pairDynamicMem_heap {mem : ByteArray} {ptr : U256} (h : HeapMemory mem ptr)
+    (word0 word1 : U256) (hfit : ptr.toNat + 32 < 2 ^ 256) :
+    HeapMemory (pairDynamicMem mem ptr word0 word1) ptr := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 hfit
+  exact (h.writeAbove ptr word0 le_rfl).writeAbove (ptr + 32) word1 (by rw [h32]; omega)
+
+/-! ## Four words at the free pointer -/
+
+def quadDynamicMem (mem : ByteArray) (ptr word0 word1 word2 word3 : U256) : ByteArray :=
+  pairDynamicMem (pairDynamicMem mem ptr word0 word1) (ptr + 64) word2 word3
+
+section QuadDynamic
+
+variable {mem : ByteArray} (hmod : mem.size % 32 = 0)
+include hmod
+
+theorem quadDynamicMem_mod (ptr word0 word1 word2 word3 : U256) :
+    (quadDynamicMem mem ptr word0 word1 word2 word3).size % 32 = 0 :=
+  pairDynamicMem_mod (pairDynamicMem_mod hmod ptr word0 word1) _ _ _
+
+theorem quadDynamicMem_size (ptr word0 word1 word2 word3 : U256)
+    (hfit : ptr.toNat + 96 < 2 ^ 256) :
+    (quadDynamicMem mem ptr word0 word1 word2 word3).size = max mem.size (ceil32 (ptr.toNat + 128)) := by
+  have h64 : (ptr + 64).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
+  have hs := (pairDynamicMem_sizes hmod ptr word0 word1 (by omega)).2
+  rw [quadDynamicMem, (pairDynamicMem_sizes (pairDynamicMem_mod hmod ptr word0 word1) (ptr + 64)
+    word2 word3 (by rw [h64]; omega)).2, h64, hs]
+  simp only [ceil32_eq_div]
+  omega
+
+theorem quadDynamicMem_read_below (ptr word0 word1 word2 word3 : U256) {s k : Nat}
+    (hin : s + k ≤ mem.size) (hlo : s + k ≤ ptr.toNat) (hfit : ptr.toNat + 96 < 2 ^ 256) :
+    memoryReadBytes (quadDynamicMem mem ptr word0 word1 word2 word3) s k =
+      memoryReadBytes mem s k := by
+  have h64 : (ptr + 64).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
+  have hs := (pairDynamicMem_sizes hmod ptr word0 word1 (by omega)).2
+  unfold quadDynamicMem
+  rw [pairDynamicMem_read_below (pairDynamicMem_mod hmod ptr word0 word1) (ptr + 64) word2 word3
+    (by rw [hs]; omega) (by rw [h64]; omega) (by rw [h64]; omega)]
+  exact pairDynamicMem_read_below hmod ptr word0 word1 hin hlo (by omega)
+
+theorem quadDynamicMem_holds_below (ptr word0 word1 word2 word3 : U256) {s : Nat}
+    {bytes : ByteArray} (hb : Holds mem s bytes) (hlo : s + bytes.size ≤ ptr.toNat)
+    (hfit : ptr.toNat + 96 < 2 ^ 256) :
+    Holds (quadDynamicMem mem ptr word0 word1 word2 word3) s bytes := by
+  have h64 : (ptr + 64).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
+  exact pairDynamicMem_holds_below (pairDynamicMem_mod hmod ptr word0 word1) (ptr + 64) word2 word3
+    (pairDynamicMem_holds_below hmod ptr word0 word1 hb hlo (by omega)) (by rw [h64]; omega)
+    (by rw [h64]; omega)
+
+/-- The four words, from `ptr`. -/
+theorem quadDynamicMem_holds_ptr (ptr word0 word1 word2 word3 : U256)
+    (hfit : ptr.toNat + 96 < 2 ^ 256) :
+    Holds (quadDynamicMem mem ptr word0 word1 word2 word3) ptr.toNat
+      ((wordBytes word0 ++ wordBytes word1) ++ (wordBytes word2 ++ wordBytes word3)) := by
+  have h64 : (ptr + 64).toNat = ptr.toNat + 64 := uadd_word_ofNat_toNat ptr 64 (by omega)
+  have hm := pairDynamicMem_mod hmod ptr word0 word1
+  refine (pairDynamicMem_holds_below hm (ptr + 64) word2 word3
+    (pairDynamicMem_holds_ptr hmod ptr word0 word1 (by omega))
+    (by rw [ByteArray.size_append, size_wordBytes, size_wordBytes, h64])
+    (by rw [h64]; omega)).append ?_
+  rw [ByteArray.size_append, size_wordBytes, size_wordBytes, ← h64]
+  exact pairDynamicMem_holds_ptr hm (ptr + 64) word2 word3 (by rw [h64]; omega)
+
+theorem quadDynamicMem_mload64 (ptr word0 word1 word2 word3 : U256) {free : U256}
+    (hfp : Holds mem 64 (wordBytes free)) (hlo : 96 ≤ ptr.toNat) (hfit : ptr.toNat + 96 < 2 ^ 256) :
+    grow (quadDynamicMem mem ptr word0 word1 word2 word3) [(64, 32)] =
+      quadDynamicMem mem ptr word0 word1 word2 word3 ∧
+    loadWord (memoryReadBytes (grow (quadDynamicMem mem ptr word0 word1 word2 word3) [(64, 32)])
+      (64 : U256).toNat 32) 0 32 = free :=
+  have h := quadDynamicMem_holds_below hmod ptr word0 word1 word2 word3 hfp
+    (by rw [size_wordBytes]; omega) hfit
+  ⟨Holds.grow_word (a := 64) h, Holds.mload (a := 64) h⟩
+
+end QuadDynamic
+
+/-! ## A call's return data copied to the heap
+
+solc copies return data of size `out.size` into a fresh `bytes`: the new free pointer (the
+rounded-up size, plus the length word) at `0x40`, the length at `ptr`, then RETURNDATACOPY of the
+whole return data to `ptr + 32`. -/
+
+def solcReturnDataPtrMem (mem : ByteArray) (ptr : U256) (out : ByteArray) : ByteArray :=
+  writeWord mem 64 (ptr + bitwiseAnd (BitVec.ofNat 256 out.size + 63) (bitwiseNot 31))
+
+def solcReturnDataSizeMem (mem : ByteArray) (ptr : U256) (out : ByteArray) : ByteArray :=
+  writeWord (solcReturnDataPtrMem mem ptr out) ptr (BitVec.ofNat 256 out.size)
+
+def solcReturnDataMem (mem : ByteArray) (ptr : U256) (out : ByteArray) : ByteArray :=
+  writeBytes (solcReturnDataSizeMem mem ptr out) (ptr + 32) (BitVec.ofNat 256 out.size) out
+
+theorem solcReturnDataRounded_toNat (size : Nat) (hfit : size + 63 < 2 ^ 256) :
+    (bitwiseAnd (BitVec.ofNat 256 size + 63) (bitwiseNot 31)).toNat = (size + 63) / 32 * 32 := by
+  rw [u256_land_comm]; exact bytesAllocSize_toNat hfit
+
+theorem solcReturnData_hsize (out : ByteArray) (hfit : out.size < 2 ^ 256) :
+    out.size ≤ (BitVec.ofNat 256 out.size).toNat := by
+  rw [ulit_toNat' _ hfit]
+
+/-- A number that fits in a word and is not zero gives a word that is not zero. -/
+theorem ofNat_ne_zero_of {n : Nat} (h0 : n ≠ 0) (h : n < 2 ^ 256) : BitVec.ofNat 256 n ≠ 0 := by
+  intro he
+  have := congrArg BitVec.toNat he
+  rw [ulit_toNat' _ h] at this
+  exact h0 this
+
+section ReturnData
+
+variable {mem : ByteArray} (hmod : mem.size % 32 = 0) (ptr : U256) (out : ByteArray)
+include hmod
+
+theorem solcReturnDataPtrMem_mod : (solcReturnDataPtrMem mem ptr out).size % 32 = 0 :=
+  size_writeWord_mod hmod _ _
+
+theorem solcReturnDataSizeMem_mod : (solcReturnDataSizeMem mem ptr out).size % 32 = 0 :=
+  size_writeWord_mod (solcReturnDataPtrMem_mod hmod ptr out) _ _
+
+theorem solcReturnDataMem_mod (hfit : out.size < 2 ^ 256) :
+    (solcReturnDataMem mem ptr out).size % 32 = 0 :=
+  size_writeBytes_mod (solcReturnDataSizeMem_mod hmod ptr out)
+    (solcReturnData_hsize out hfit)
+
+theorem solcReturnDataPtrMem_size (hin : 96 ≤ mem.size) :
+    (solcReturnDataPtrMem mem ptr out).size = mem.size := by
+  rw [solcReturnDataPtrMem, size_writeWord hmod, show ceil32 ((64 : U256).toNat + 32) = 96 from rfl]
+  omega
+
+theorem solcReturnDataSizeMem_size (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size) :
+    (solcReturnDataSizeMem mem ptr out).size = mem.size := by
+  rw [solcReturnDataSizeMem, size_writeWord (solcReturnDataPtrMem_mod hmod ptr out),
+    solcReturnDataPtrMem_size hmod ptr out hin, ceil32_eq_div]
+  omega
+
+theorem solcReturnDataMem_size (hin : 96 ≤ mem.size) (hptr : ptr.toNat + 32 ≤ mem.size)
+    (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    (solcReturnDataMem mem ptr out).size = max mem.size (ceil32 (ptr.toNat + 32 + out.size)) := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  have hn : (BitVec.ofNat 256 out.size).toNat = out.size := ulit_toNat' _ (by omega)
+  have hs := solcReturnDataSizeMem_size hmod ptr out hin hptr
+  have hm := solcReturnDataSizeMem_mod hmod ptr out
+  rw [solcReturnDataMem, size_writeBytes_eq_grow hm (by rw [hn])]
+  by_cases hz : out.size = 0
+  · have h0 : (BitVec.ofNat 256 out.size) = 0 := by rw [hz]; rfl
+    rw [h0, grow_zero, hs, hz, ceil32_eq_div]
+    omega
+  · rw [size_grow hm (ofNat_ne_zero_of hz (by omega)), h32, hn, hs]
+
+/-- The length word at `ptr`. -/
+theorem solcReturnDataMem_holds_size (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    Holds (solcReturnDataMem mem ptr out) ptr.toNat (wordBytes (BitVec.ofNat 256 out.size)) := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  exact (holds_writeWord (solcReturnDataPtrMem_mod hmod ptr out) ptr _).writeBytes
+    (solcReturnDataSizeMem_mod hmod ptr out) (solcReturnData_hsize out (by omega))
+    (.inl (by rw [size_wordBytes, h32]))
+
+/-- The return data, from `ptr + 32`. -/
+theorem solcReturnDataMem_holds_out (hptr : ptr.toNat + 32 ≤ mem.size)
+    (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    Holds (solcReturnDataMem mem ptr out) (ptr.toNat + 32) out := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  have hn : (BitVec.ofNat 256 out.size).toNat = out.size := ulit_toNat' _ (by omega)
+  have hm := solcReturnDataSizeMem_mod hmod ptr out
+  by_cases hz : out.size = 0
+  · have h1 : mem.size ≤ (solcReturnDataPtrMem mem ptr out).size := le_size_writeWord hmod _ _
+    have h2 : (solcReturnDataPtrMem mem ptr out).size ≤ (solcReturnDataSizeMem mem ptr out).size :=
+      le_size_writeWord (solcReturnDataPtrMem_mod hmod ptr out) _ _
+    have h3 : (solcReturnDataSizeMem mem ptr out).size ≤ (solcReturnDataMem mem ptr out).size :=
+      le_size_writeBytes hm (by rw [hn])
+    exact Holds.of_byteAtOrZero (by rw [hz]; omega) fun i hi => by omega
+  · have := holds_writeBytes hm (a := ptr + 32) (ofNat_ne_zero_of hz (by omega))
+      (by rw [hn])
+    rwa [h32] at this
+
+/-- MLOAD of the length word grows nothing and pushes the length. -/
+theorem solcReturnDataMem_mload_size (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    grow (solcReturnDataMem mem ptr out) [(ptr, 32)] = solcReturnDataMem mem ptr out ∧
+    loadWord (memoryReadBytes (grow (solcReturnDataMem mem ptr out) [(ptr, 32)]) ptr.toNat 32) 0 32
+      = BitVec.ofNat 256 out.size :=
+  have h := solcReturnDataMem_holds_size hmod ptr out hfit
+  ⟨h.grow_word, h.mload⟩
+
+/-- MLOAD of the first word of the return data grows nothing and pushes that word. -/
+theorem solcReturnDataMem_mload_word (hptr : ptr.toNat + 32 ≤ mem.size)
+    (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) (hout : 32 ≤ out.size) :
+    grow (solcReturnDataMem mem ptr out) [(ptr + 32, 32)] = solcReturnDataMem mem ptr out ∧
+    loadWord (memoryReadBytes (grow (solcReturnDataMem mem ptr out) [(ptr + 32, 32)])
+      (ptr + 32).toNat 32) 0 32 = calldataWord out 0 := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  have h := (solcReturnDataMem_holds_out hmod ptr out hptr hfit).wordAt (off := 0) (by omega)
+  rw [Nat.add_zero, ← h32] at h
+  exact ⟨h.grow_word, h.mload⟩
+
+/-- The copy keeps what the free-pointer memory holds below `ptr`. -/
+theorem solcReturnDataMem_holds_below (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) {s : Nat}
+    {bytes : ByteArray} (hb : Holds (solcReturnDataPtrMem mem ptr out) s bytes)
+    (hlo : s + bytes.size ≤ ptr.toNat) : Holds (solcReturnDataMem mem ptr out) s bytes := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  exact (hb.writeWord (solcReturnDataPtrMem_mod hmod ptr out) _ (.inl hlo)).writeBytes
+    (solcReturnDataSizeMem_mod hmod ptr out) (solcReturnData_hsize out (by omega))
+    (.inl (by rw [h32]; omega))
+
+/-- The new free pointer at `0x40`. -/
+theorem solcReturnDataMem_holds64 (hfit : ptr.toNat + out.size + 32 < 2 ^ 256)
+    (hlo : 96 ≤ ptr.toNat) :
+    Holds (solcReturnDataMem mem ptr out) 64
+      (wordBytes (ptr + bitwiseAnd (BitVec.ofNat 256 out.size + 63) (bitwiseNot 31))) :=
+  solcReturnDataMem_holds_below hmod ptr out hfit (holds_writeWord hmod 64 _)
+    (by rw [size_wordBytes]; omega)
+
+/-- The copy keeps the prefix below `ptr`, the free-pointer word aside. -/
+theorem solcReturnData_prefix (hfit : ptr.toNat + out.size + 32 < 2 ^ 256) :
+    MemoryPrefix mem (solcReturnDataMem mem ptr out) ptr.toNat := by
+  have h32 : (ptr + 32).toNat = ptr.toNat + 32 := uadd_word_ofNat_toNat ptr 32 (by omega)
+  exact (memoryPrefix_writeWord hmod 64 ptr.toNat _ (.inr (by decide))).trans
+    ((memoryPrefix_writeWord (solcReturnDataPtrMem_mod hmod ptr out) ptr ptr.toNat _
+      (.inl le_rfl)).trans
+      (memoryPrefix_writeBytes (solcReturnDataSizeMem_mod hmod ptr out) (ptr + 32) _ out ptr.toNat
+        (solcReturnData_hsize out (by omega)) (.inl (by omega))))
+
+/-- solc's zero word at `0x60` survives the copy. -/
+theorem solcReturnDataMem_holds96 (hfit : ptr.toNat + out.size + 32 < 2 ^ 256)
+    (hlo : 128 ≤ ptr.toNat) {v : U256} (h96 : Holds mem 96 (wordBytes v)) :
+    Holds (solcReturnDataMem mem ptr out) 96 (wordBytes v) :=
+  (solcReturnData_prefix hmod ptr out hfit).holds (le_refl _) (by rw [size_wordBytes]; omega) h96
+
+end ReturnData
+
+/-! ## `Error(string)` revert memory at the free pointer
+
+`revert("...")` from the free pointer `ptr`: the selector of `Error(string)` at `ptr`, the offset
+`0x20` at `ptr + 4`, the length at `ptr + 36` and the string's word at `ptr + 68`. -/
+
+def solcErrorDynamicMem0 (mem : ByteArray) (ptr : U256) : ByteArray :=
+  writeWord mem ptr solcErrorStringSelector
+
+def solcErrorDynamicMem1 (mem : ByteArray) (ptr : U256) : ByteArray :=
+  writeWord (solcErrorDynamicMem0 mem ptr) (ptr + 4) 32
+
+def solcErrorDynamicMem2 (mem : ByteArray) (ptr len : U256) : ByteArray :=
+  writeWord (solcErrorDynamicMem1 mem ptr) (ptr + 36) len
+
+def solcErrorDynamicMem3 (mem : ByteArray) (ptr len word : U256) : ByteArray :=
+  writeWord (solcErrorDynamicMem2 mem ptr len) (ptr + 68) word
+
+section ErrorDynamic
+
+variable {mem : ByteArray} (hmod : mem.size % 32 = 0)
+include hmod
+
+theorem solcErrorDynamicMem_mods (ptr len word : U256) :
+    (solcErrorDynamicMem0 mem ptr).size % 32 = 0 ∧ (solcErrorDynamicMem1 mem ptr).size % 32 = 0 ∧
+    (solcErrorDynamicMem2 mem ptr len).size % 32 = 0 ∧
+    (solcErrorDynamicMem3 mem ptr len word).size % 32 = 0 :=
+  have h0 := size_writeWord_mod hmod ptr solcErrorStringSelector
+  have h1 := size_writeWord_mod h0 (ptr + 4) 32
+  have h2 := size_writeWord_mod h1 (ptr + 36) len
+  ⟨h0, h1, h2, size_writeWord_mod h2 (ptr + 68) word⟩
+
+theorem solcErrorDynamicMem_sizes (ptr len word : U256) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    (solcErrorDynamicMem0 mem ptr).size = max mem.size (ceil32 (ptr.toNat + 32)) ∧
+    (solcErrorDynamicMem1 mem ptr).size = max mem.size (ceil32 (ptr.toNat + 36)) ∧
+    (solcErrorDynamicMem2 mem ptr len).size = max mem.size (ceil32 (ptr.toNat + 68)) ∧
+    (solcErrorDynamicMem3 mem ptr len word).size = max mem.size (ceil32 (ptr.toNat + 100)) := by
+  have h4 : (ptr + 4).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
+  have h36 : (ptr + 36).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
+  have h68 : (ptr + 68).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
+  obtain ⟨m0, m1, m2, -⟩ := solcErrorDynamicMem_mods hmod ptr len word
+  have hs0 : (solcErrorDynamicMem0 mem ptr).size = max mem.size (ceil32 (ptr.toNat + 32)) :=
+    size_writeWord hmod _ _
+  have hs1 : (solcErrorDynamicMem1 mem ptr).size = max mem.size (ceil32 (ptr.toNat + 36)) := by
+    rw [solcErrorDynamicMem1, size_writeWord m0, hs0, h4]
+    simp only [ceil32_eq_div]; omega
+  have hs2 : (solcErrorDynamicMem2 mem ptr len).size = max mem.size (ceil32 (ptr.toNat + 68)) := by
+    rw [solcErrorDynamicMem2, size_writeWord m1, hs1, h36]
+    simp only [ceil32_eq_div]; omega
+  refine ⟨hs0, hs1, hs2, ?_⟩
+  rw [solcErrorDynamicMem3, size_writeWord m2, hs2, h68]
+  simp only [ceil32_eq_div]; omega
+
+/-- The revert memory keeps a range below `ptr`. -/
+theorem solcErrorDynamicMem3_holds_below (ptr len word : U256) {s : Nat} {bytes : ByteArray}
+    (hb : Holds mem s bytes) (hlo : s + bytes.size ≤ ptr.toNat) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    Holds (solcErrorDynamicMem3 mem ptr len word) s bytes := by
+  have h4 : (ptr + 4).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
+  have h36 : (ptr + 36).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
+  have h68 : (ptr + 68).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
+  obtain ⟨m0, m1, m2, -⟩ := solcErrorDynamicMem_mods hmod ptr len word
+  exact (((hb.writeWord hmod _ (.inl hlo)).writeWord m0 _ (.inl (by rw [h4]; omega))).writeWord m1 _
+    (.inl (by rw [h36]; omega))).writeWord m2 _ (.inl (by rw [h68]; omega))
+
+theorem solcErrorDynamicMem3_holds64 (ptr len word : U256) {free : U256}
+    (hfp : Holds mem 64 (wordBytes free)) (hlo : 96 ≤ ptr.toNat) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    Holds (solcErrorDynamicMem3 mem ptr len word) 64 (wordBytes free) :=
+  solcErrorDynamicMem3_holds_below hmod ptr len word hfp (by rw [size_wordBytes]; omega) hfit
+
+/-- `MLOAD 0x40` after the revert memory grows nothing and pushes the free pointer. -/
+theorem solcErrorDynamicMem3_mload64 (ptr len word : U256) {free : U256}
+    (hfp : Holds mem 64 (wordBytes free)) (hlo : 96 ≤ ptr.toNat) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    grow (solcErrorDynamicMem3 mem ptr len word) [(64, 32)] = solcErrorDynamicMem3 mem ptr len word ∧
+    loadWord (memoryReadBytes (grow (solcErrorDynamicMem3 mem ptr len word) [(64, 32)])
+      (64 : U256).toNat 32) 0 32 = free :=
+  have h := solcErrorDynamicMem3_holds64 hmod ptr len word hfp hlo hfit
+  ⟨Holds.grow_word (a := 64) h, Holds.mload (a := 64) h⟩
+
+/-- The revert memory covers the 100 bytes from `ptr`. -/
+theorem solcErrorDynamicMem3_cover (ptr len word : U256) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    ptr.toNat + 100 ≤ (solcErrorDynamicMem3 mem ptr len word).size := by
+  rw [(solcErrorDynamicMem_sizes hmod ptr len word hfit).2.2.2, ceil32_eq_div]
+  omega
+
+theorem solcErrorDynamicMem3_holds_offset (ptr len word : U256) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    Holds (solcErrorDynamicMem3 mem ptr len word) (ptr.toNat + 4) (wordBytes 32) := by
+  have h4 : (ptr + 4).toNat = ptr.toNat + 4 := uadd_word_ofNat_toNat ptr 4 (by omega)
+  have h36 : (ptr + 36).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
+  have h68 : (ptr + 68).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
+  obtain ⟨m0, m1, m2, -⟩ := solcErrorDynamicMem_mods hmod ptr len word
+  have h := ((holds_writeWord m0 (ptr + 4) 32).writeWord m1 (a := ptr + 36) len
+    (.inl (by rw [size_wordBytes, h4, h36]))).writeWord m2 (a := ptr + 68) word
+    (.inl (by rw [size_wordBytes, h4, h68]; omega))
+  rwa [h4] at h
+
+theorem solcErrorDynamicMem3_holds_length (ptr len word : U256) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    Holds (solcErrorDynamicMem3 mem ptr len word) (ptr.toNat + 36) (wordBytes len) := by
+  have h36 : (ptr + 36).toNat = ptr.toNat + 36 := uadd_word_ofNat_toNat ptr 36 (by omega)
+  have h68 : (ptr + 68).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
+  obtain ⟨-, m1, m2, -⟩ := solcErrorDynamicMem_mods hmod ptr len word
+  have h := (holds_writeWord m1 (ptr + 36) len).writeWord m2 (a := ptr + 68) word
+    (.inl (by rw [size_wordBytes, h36, h68]))
+  rwa [h36] at h
+
+theorem solcErrorDynamicMem3_holds_word (ptr len word : U256) (hfit : ptr.toNat + 68 < 2 ^ 256) :
+    Holds (solcErrorDynamicMem3 mem ptr len word) (ptr.toNat + 68) (wordBytes word) := by
+  have h68 : (ptr + 68).toNat = ptr.toNat + 68 := uadd_word_ofNat_toNat ptr 68 hfit
+  obtain ⟨-, -, m2, -⟩ := solcErrorDynamicMem_mods hmod ptr len word
+  have h := holds_writeWord m2 (ptr + 68) word
+  rwa [h68] at h
+
+end ErrorDynamic
+
+/-! ## A revert payload copied out of return data
+
+A failed call's `Error(string)` payload: RETURNDATACOPY of the return data after its 4-byte
+selector to `ptr`. -/
+
+def errorOffset (out : ByteArray) : U256 := calldataWord out 4
+
+def errorLength (out : ByteArray) : U256 := calldataWord out (4 + (errorOffset out).toNat)
+
+def errorPayloadMem (mem out : ByteArray) (ptr : U256) : ByteArray :=
+  writeBytes mem ptr (BitVec.ofNat 256 (out.size - 4)) (memoryReadBytes out 4 (out.size - 4))
+
+section ErrorPayload
+
+variable {mem out : ByteArray} {ptr : U256}
+
+theorem errorPayload_bytes_size (hl : 68 ≤ out.size) :
+    (memoryReadBytes out 4 (out.size - 4)).size = out.size - 4 :=
+  size_memoryReadBytes (by omega)
+
+theorem errorPayload_n (hb : out.size < 2 ^ 256) :
+    (BitVec.ofNat 256 (out.size - 4)).toNat = out.size - 4 :=
+  ulit_toNat' _ (by omega)
+
+theorem errorPayload_size (hmod : mem.size % 32 = 0) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) :
+    (errorPayloadMem mem out ptr).size = max mem.size (ceil32 (ptr.toNat + out.size - 4)) := by
+  have hn := errorPayload_n (out := out) (by omega)
+  rw [errorPayloadMem, size_writeBytes hmod (ofNat_ne_zero_of (by omega) (by omega))
+    (by rw [errorPayload_bytes_size hl, hn]), hn, Nat.add_sub_assoc (by omega)]
+
+theorem errorPayloadHeap (hm : HeapMemory mem ptr) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) :
+    HeapMemory (errorPayloadMem mem out ptr) ptr := by
+  have hn := errorPayload_n (out := out) (by omega)
+  have hs : (memoryReadBytes out 4 (out.size - 4)).size ≤ (BitVec.ofNat 256 (out.size - 4)).toNat :=
+    by rw [errorPayload_bytes_size hl, hn]
+  exact ⟨size_writeBytes_mod hm.mod hs,
+    hm.free.writeBytes hm.mod hs (.inl (by rw [size_wordBytes]; have := hm.lower; omega)),
+    hm.lower⟩
+
+/-- The payload, from `ptr`. -/
+theorem errorPayload_holds (hmod : mem.size % 32 = 0) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) :
+    Holds (errorPayloadMem mem out ptr) ptr.toNat (memoryReadBytes out 4 (out.size - 4)) := by
+  have hn := errorPayload_n (out := out) (by omega)
+  exact holds_writeBytes hmod (ofNat_ne_zero_of (by omega) (by omega))
+    (by rw [errorPayload_bytes_size hl, hn])
+
+/-- The payload word at `ptr + off` is the return data's word at `4 + off`. -/
+theorem errorPayload_holds_word (hmod : mem.size % 32 = 0) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) (off : U256) (hoff : off.toNat + 36 ≤ out.size) :
+    Holds (errorPayloadMem mem out ptr) (ptr + off).toNat
+      (wordBytes (calldataWord out (4 + off.toNat))) := by
+  have hp : (ptr + off).toNat = ptr.toNat + off.toNat := by
+    rw [BitVec.toNat_add]; exact Nat.mod_eq_of_lt (by omega)
+  have h := (errorPayload_holds hmod hl hb).read (offset := off.toNat) (length := 32)
+    (by rw [errorPayload_bytes_size hl]; omega)
+  rw [memoryReadBytes_memoryReadBytes (by omega) (by omega), ← wordBytes_loadWord_at (by omega)]
+    at h
+  rw [hp]; exact h
+
+theorem errorPayload_load (hmod : mem.size % 32 = 0) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) (off : U256) (hoff : off.toNat + 36 ≤ out.size) :
+    loadWord (memoryReadBytes (grow (errorPayloadMem mem out ptr) [(ptr + off, 32)])
+      (ptr + off).toNat 32) 0 32 = calldataWord out (4 + off.toNat) :=
+  (errorPayload_holds_word hmod hl hb off hoff).mload
+
+/-- MLOAD of a payload word grows nothing. -/
+theorem errorPayload_grow (hmod : mem.size % 32 = 0) (hl : 68 ≤ out.size)
+    (hb : ptr.toNat + out.size < 2 ^ 256) (off : U256) (hoff : off.toNat + 36 ≤ out.size) :
+    grow (errorPayloadMem mem out ptr) [(ptr + off, 32)] = errorPayloadMem mem out ptr :=
+  (errorPayload_holds_word hmod hl hb off hoff).grow_word
+
+end ErrorPayload
+
+/-! ## Returning a list of words
+
+The ABI encoder's return memory for words `ws`: each word MSTOREd at `0x80 + 32 i`, over the
+free-pointer memory. -/
+
+/-- The bytes of a list of words, in order. -/
+def wordListBytes : List U256 → ByteArray
+  | [] => ByteArray.empty
+  | w :: ws => wordBytes w ++ wordListBytes ws
+
+theorem wordListBytes_size (ws : List U256) : (wordListBytes ws).size = 32 * ws.length := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [wordListBytes, ByteArray.size_append, size_wordBytes, ih, List.length_cons]
+    omega
+
+theorem wordListBytes_append (xs ys : List U256) :
+    wordListBytes (xs ++ ys) = wordListBytes xs ++ wordListBytes ys := by
+  induction xs with
+  | nil => simp [wordListBytes]
+  | cons w ws ih => simp only [List.cons_append, wordListBytes, ih, ByteArray.append_assoc]
+
+/-- MSTOREs of `ws` at `off`, `off + 32`, … -/
+def returnWrites (off : Nat) : List U256 → List (U256 × U256)
+  | [] => []
+  | w :: ws => (BitVec.ofNat 256 off, w) :: returnWrites (off + 32) ws
+
+theorem returnWrites_append (off : Nat) (ws : List U256) (w : U256) :
+    returnWrites off (ws ++ [w]) =
+      returnWrites off ws ++ [(BitVec.ofNat 256 (off + 32 * ws.length), w)] := by
+  induction ws generalizing off with
+  | nil => simp [returnWrites]
+  | cons v ws ih =>
+    simp only [List.cons_append, returnWrites, ih, List.length_cons]
+    rw [show off + 32 * (ws.length + 1) = off + 32 + 32 * ws.length by omega]
+
+theorem le_returnWrites {off : Nat} {ws : List U256} (hfit : off + 32 * ws.length ≤ 2 ^ 256) :
+    ∀ p ∈ returnWrites off ws, off ≤ p.1.toNat := by
+  induction ws generalizing off with
+  | nil => simp [returnWrites]
+  | cons w ws ih =>
+    intro p hp
+    simp only [returnWrites, List.mem_cons] at hp
+    simp only [List.length_cons] at hfit
+    rcases hp with rfl | hp
+    · rw [ulit_toNat' _ (by omega)]
+    · have := ih (off := off + 32) (by omega) p hp
+      omega
+
+def returnMem (ws : List U256) : ByteArray := writeCascade solcFreePtrMem (returnWrites 128 ws)
+
+theorem returnMem_single (w : U256) : solcReturnMem w = returnMem [w] := rfl
+
+theorem returnMem_write (ws : List U256) (w : U256) :
+    writeWord (returnMem ws) (BitVec.ofNat 256 (128 + 32 * ws.length)) w = returnMem (ws ++ [w]) := by
+  rw [returnMem, returnMem, returnWrites_append, writeCascade_append]
+  rfl
+
+theorem returnMem_mod (ws : List U256) : (returnMem ws).size % 32 = 0 :=
+  writeCascade_size_mod solcFreePtrMem_mod _
+
+/-- MSTOREs of words not all empty, from a word boundary: the memory holds the words. -/
+theorem holds_writeCascade_returnWrites {mem : ByteArray} (hmod : mem.size % 32 = 0)
+    {off : Nat} (w : U256) (ws : List U256) (hfit : off + 32 * (ws.length + 1) ≤ 2 ^ 256) :
+    Holds (writeCascade mem (returnWrites off (w :: ws))) off (wordListBytes (w :: ws)) := by
+  induction ws generalizing mem off w with
+  | nil =>
+    have h := holds_writeWord hmod (BitVec.ofNat 256 off) w
+    rw [ulit_toNat' _ (by omega)] at h
+    simpa [returnWrites, wordListBytes, writeCascade] using h
+  | cons v ws ih =>
+    have hm := size_writeWord_mod hmod (BitVec.ofNat 256 off) w
+    simp only [List.length_cons] at hfit
+    rw [returnWrites, writeCascade_cons, wordListBytes]
+    have hw := holds_writeWord hmod (BitVec.ofNat 256 off) w
+    rw [ulit_toNat' _ (by omega)] at hw
+    refine (hw.writeCascade hm fun p hp => .inl ?_).append ?_
+    · rw [size_wordBytes]
+      exact le_returnWrites (off := off + 32) (ws := v :: ws)
+        (by simp only [List.length_cons]; omega) p hp
+    · rw [size_wordBytes]
+      exact ih hm v (by omega)
+
+/-- The returned words, from `0x80`. -/
+theorem returnMem_holds128 (ws : List U256) (hpos : ws ≠ [])
+    (hfit : 128 + 32 * ws.length ≤ 2 ^ 256) : Holds (returnMem ws) 128 (wordListBytes ws) := by
+  obtain ⟨w, ws, rfl⟩ := List.exists_cons_of_ne_nil hpos
+  exact holds_writeCascade_returnWrites solcFreePtrMem_mod w ws (by simpa using hfit)
+
+theorem returnMem_holds64 (ws : List U256) (hfit : 128 + 32 * ws.length ≤ 2 ^ 256) :
+    Holds (returnMem ws) 64 (wordBytes 128) :=
+  solcFreePtrMem_holds64.writeCascade solcFreePtrMem_mod fun p hp => .inl (by
+    rw [size_wordBytes]; have := le_returnWrites hfit p hp; omega)
+
+theorem returnMem_size (ws : List U256) (hpos : ws ≠ [])
+    (hfit : 128 + 32 * ws.length ≤ 2 ^ 256) : (returnMem ws).size = 128 + 32 * ws.length := by
+  have hle := (returnMem_holds128 ws hpos hfit).1
+  rw [wordListBytes_size] at hle
+  refine Nat.le_antisymm ?_ hle
+  rw [returnMem, writeCascade_size solcFreePtrMem_mod, solcFreePtrMem_size]
+  -- The writes end at `128 + 32 * ws.length`, past the 96 bytes of the free-pointer memory.
+  suffices h : ∀ (off size : Nat) (ws : List U256), off % 32 = 0 → size ≤ off →
+      off + 32 * ws.length ≤ 2 ^ 256 → writeCascadeSize size (returnWrites off ws) ≤
+        max size (off + 32 * ws.length) by
+    have := h 128 96 ws rfl (by omega) hfit
+    omega
+  intro off size ws
+  induction ws generalizing off size with
+  | nil => intros; simp [returnWrites]
+  | cons w ws ih =>
+    intro hoff hsize hfit
+    simp only [List.length_cons] at hfit ⊢
+    rw [returnWrites, writeCascadeSize_cons, ulit_toNat' _ (by omega), ceil32_eq_div]
+    have := ih (off + 32) (max size ((off + 32 + 31) / 32 * 32)) (by omega) (by omega) (by omega)
+    omega
+
+/-! ## A long `Error(string)` revert -/
+
+/-- The revert memory of a string of two words: `solcErrorStringMem3`, then the second word at
+    `0xe4`. -/
+def errorStringMem4 (len first second : U256) (mem : ByteArray) : ByteArray :=
+  writeWord (solcErrorStringMem3 len first mem) 228 second
+
+section ErrorString4
+
+variable {mem : ByteArray} (hmod : mem.size % 32 = 0)
+include hmod
+
+theorem errorStringMem4_mod (len first second : U256) :
+    (errorStringMem4 len first second mem).size % 32 = 0 :=
+  size_writeWord_mod (solcErrorStringMem3_mod hmod len first) _ _
+
+theorem errorStringMem4_size (len first second : U256) (hle : mem.size ≤ 256) :
+    (errorStringMem4 len first second mem).size = 288 := by
+  rw [errorStringMem4, size_writeWord (solcErrorStringMem3_mod hmod len first),
+    solcErrorStringMem3_size hmod len first hle]
+  rfl
+
+theorem errorStringMem4_holds64 (len first second : U256) (hfp : Holds mem 64 (wordBytes 128)) :
+    Holds (errorStringMem4 len first second mem) 64 (wordBytes 128) :=
+  (solcErrorStringMem3_holds64 hmod len first hfp).writeWord
+    (solcErrorStringMem3_mod hmod len first) second (by simp)
+
+theorem errorStringMem4_holds228 (len first second : U256) :
+    Holds (errorStringMem4 len first second mem) 228 (wordBytes second) :=
+  holds_writeWord (solcErrorStringMem3_mod hmod len first) 228 second
+
+theorem errorStringMem4_mload64 (len first second : U256) (hfp : Holds mem 64 (wordBytes 128)) :
+    loadWord (memoryReadBytes (grow (errorStringMem4 len first second mem) [(64, 32)])
+      (64 : U256).toNat 32) 0 32 = 128 :=
+  (errorStringMem4_holds64 hmod len first second hfp).mload
+
+end ErrorString4
 
 end Reasoning.Theory
