@@ -589,3 +589,11 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     gas.
   - Generator: `--creation-code` must get only the constructor prefix. Given the full creation
     code, the summaries cover the whole runtime and the check blows up in memory.
+- **VyperERC20** is rebuilt on generated summaries, with runtime, constructor, contract and
+  syntax correctness proved. Only the standard axioms are used. The 30 split `TransferFrom*`
+  files are now a single file.
+  - It imports `Examples.ERC20.Lemmas`. Both should move into Reasoning when the local lemmas
+    are promoted.
+  - *(to discuss)* The Vyper bytecode emits a `Transfer` event at construction that the Stele
+    constructor lacks; logs are not compared. Vyper's dispatcher compares selectors without a
+    size check, which is sound only because every selector's last byte is non-zero.

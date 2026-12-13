@@ -1,0 +1,6 @@
+vyperERC20Init_block_0_taken	InitcodeBlocks.lean:16-29	0 1 4
+vyperERC20Init_block_0_taken_packed	InitcodeBlocks.lean:16-37	0 1 4
+vyperERC20Init_block_0_fallthrough	InitcodeBlocks.lean:39-52	0 1 4
+vyperERC20Init_block_0_fallthrough_packed	InitcodeBlocks.lean:39-60	0 1 4
+vyperERC20Init_block_5	InitcodeBlocks.lean:62-156	5 7 10 11 12 13 14 15 16 18 19 20 21 23 24 25 26 28 31 32 33 34 35 37 38 39 40 73 75 78 80 81 83 85 86 89 92 95 96 99 102
+vyperERC20Init_block_103	InitcodeBlocks.lean:158-171	103 104 105 106

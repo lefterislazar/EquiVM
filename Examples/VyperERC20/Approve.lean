@@ -1,709 +1,322 @@
-import Examples.VyperERC20.Allowance
-import Examples.ERC20.Approve
+import Examples.VyperERC20.Common
 
-variable {fork : Ethereum.Fork}
+/-! # Vyper ERC20 — `approve(address,uint256)`
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option maxRecDepth 2000000
-set_option linter.unusedSimpArgs false
+The bytecode run is bucket 1 (206) → 218 (call value and call data size) → 228 (the address check
+of `spender`) → 239 (the nested mapping hash, `SSTORE`, `LOG3`, `RETURN`), all generated block
+summaries.  A non-zero call value, short call data or a non-canonical `spender` reverts at 801.  In
+a static frame the `SSTORE` of block 239 halts: the generator emits no static variant of a block
+with a state change, so that block's prefix up to the `SSTORE` is restated here
+(`vyperERC20Approve_static239`). -/
 
 namespace VyperERC20
 
-abbrev approveSpenderWord (I : ExecutionEnv) : UInt256 :=
-  calldataWord I.calldata 4
-
-abbrev approveValueWord (I : ExecutionEnv) : UInt256 :=
-  calldataWord I.calldata 36
-
-abbrev approveSpenderValue (I : ExecutionEnv) : Value :=
-  .address (AccountAddress.ofNat (approveSpenderWord I).toNat)
-
-abbrev approveValueValue (I : ExecutionEnv) : Value :=
-  .int (Int.ofNat (approveValueWord I).toNat)
-
-abbrev approveStore (I : ExecutionEnv) : Store :=
-  ((∅ : Store).insert "spender" (approveSpenderValue I)).insert "value" (approveValueValue I)
-
-abbrev approveOwnerWord (I : ExecutionEnv) : UInt256 :=
-  UInt256.ofNat I.source.val
-
-def approveSlot (evm : EVM.State) (I : ExecutionEnv) : UInt256 :=
-  erc20AllowanceSlot (.address evm.executionEnv.source)
-    (.address (AccountAddress.ofNat (approveSpenderWord I).toNat))
-
-def approveSlotI (I : ExecutionEnv) : UInt256 :=
-  erc20AllowanceSlot (.address I.source)
-    (.address (AccountAddress.ofNat (approveSpenderWord I).toNat))
-
-def approvePostState (evm : EVM.State) (I : ExecutionEnv) : EVM.State :=
-  Stele.EVM.storageStore evm evm.executionEnv.codeOwner (approveSlot evm I) (approveValueWord I)
-
-def approveSelectorWord : UInt256 :=
-  ⟨0x095ea7b3⟩
-
-theorem approveOwnerWord_toNat (I : ExecutionEnv) :
-    (approveOwnerWord I).toNat = I.source.val := by
-  unfold approveOwnerWord
-  exact ulit_toNat' _ (lt_of_lt_of_le I.source.isLt
-    (show AccountAddress.size ≤ UInt256.size from by decide))
-
-theorem approveOwnerWord_canonical (I : ExecutionEnv) :
-    (approveOwnerWord I).toNat < EVM.addressModulus := by
-  rw [approveOwnerWord_toNat]
-  change I.source.val < AccountAddress.size
-  exact I.source.isLt
-
-theorem approveOwner_ofNat (I : ExecutionEnv) :
-    AccountAddress.ofNat (approveOwnerWord I).toNat = I.source := by
-  apply Fin.ext
-  unfold AccountAddress.ofNat
-  rw [approveOwnerWord_toNat, Fin.val_ofNat]
-  exact Nat.mod_eq_of_lt I.source.isLt
-
-theorem approveStore_spender (I : ExecutionEnv) :
-    (approveStore I).get? "spender" = some (approveSpenderValue I) := by
-  rw [approveStore, store_get_ne _ _ (by decide), store_get_self]
-
-theorem approveStore_value (I : ExecutionEnv) :
-    (approveStore I).get? "value" = some (approveValueValue I) := by
-  rw [approveStore, store_get_self]
-
-theorem approveStore_allowance (I : ExecutionEnv) :
-    (approveStore I).get? "allowance" = none := by
-  rw [approveStore, store_get_ne _ _ (by decide), store_get_ne _ _ (by decide)]
-  simp
-
-theorem evalExpr_approve_spender (evm : EVM.State) (I : ExecutionEnv) :
-    evalExpr? vyperERC20Config { contract := erc20Contract, locals := approveStore I } evm
-      (.var "spender") = .ok (approveSpenderValue I) := by
-  simp only [evalExpr?, EvalResult.ofOption]
-  rw [approveStore_spender]
-
-theorem evalExpr_approve_value (evm : EVM.State) (I : ExecutionEnv) :
-    evalExpr? vyperERC20Config { contract := erc20Contract, locals := approveStore I } evm
-      (.var "value") = .ok (approveValueValue I) := by
-  simp only [evalExpr?, EvalResult.ofOption]
-  rw [approveStore_value]
-
-/-- The `Approval(msg.sender, spender, value)` event arguments of the shared ERC20 spec. -/
-theorem evalExprs_approve_event (evm : EVM.State) (I : ExecutionEnv) :
-    evalExprs? vyperERC20Config { contract := erc20Contract, locals := approveStore I } evm
-      [ERC20.sender, .var "spender", .var "value"]
-      = .ok [.address evm.executionEnv.source, approveSpenderValue I, approveValueValue I] := by
-  simp [evalExprs?, evalExpr_approve_spender, evalExpr_approve_value, ERC20.sender, evalExpr?,
-    envValue, EvalResult.bind, bind, pure]
-
-def approveEvaledRef (evm : EVM.State) (I : ExecutionEnv) : EvaledStorageRef :=
-  { base := "allowance",
-    steps := [.mindex (.address evm.executionEnv.source),
-      .mindex (.address (AccountAddress.ofNat (approveSpenderWord I).toNat))] }
-
-theorem evalStorageRef_approve_allowance (evm : EVM.State) (I : ExecutionEnv) :
-    evalStorageRef vyperERC20Config { contract := erc20Contract, locals := approveStore I } evm
-      { base := "allowance", steps := [.mindex sender, .mindex (.var "spender")] } =
-        EvalResult.ok (approveEvaledRef evm I) := by
-  simp [evalStorageRef, evalStorageRefStep, sender, envValue, evalExpr_approve_spender,
-    ERC20.sender, approveEvaledRef, approveSpenderValue, valueToKey?, EvalResult.seqList,
-    EvalResult.bind, EvalResult.ofOption, bind, pure, evalExpr?]
-
-theorem approveAssign (evm : EVM.State) (I : ExecutionEnv) :
-    assignStorageRef? vyperERC20Config { contract := erc20Contract, locals := approveStore I } evm
-      .storage (allowanceRef sender (.var "spender")) (approveValueValue I) =
-        .ok ({ contract := erc20Contract, locals := approveStore I }, approvePostState evm I) := by
-  simp only [allowanceRef]
-  apply assignStorageRef_storage_vyper_scalar (hbackend := rfl) (hcheck := by rfl)
-      (hleaf := Or.inl ⟨_, rfl⟩) (ty := uint256Storage)
-      (hbase := approveStore_allowance I)
-      (her := evalStorageRef_approve_allowance evm I)
-      (hty := by simp [storageTypeAt?, approveEvaledRef, erc20Contract,
-                       ERC20.erc20StorageDecls, uint256Storage, ERC20.uint256Storage,
-                       storageTypeStep?])
-      (hloc := vyperERC20Config_storage_allowance (.address evm.executionEnv.source)
-          (.address (AccountAddress.ofNat (approveSpenderWord I).toNat)))
-  erw [storageLocStore_uint256]
-  simp [approvePostState, approveSlot, approveEvaledRef]
-
-theorem erc20Decode_approve_ok {I : ExecutionEnv}
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hcanon : (approveSpenderWord I).toNat < EVM.addressModulus) :
-    decodeCalldataWithMode DecodeMode.vyper (ERC20.approveTransition.params.map Param.name)
-      (transitionSignature ERC20.approveTransition).paramTypes I.calldata = some (approveStore I) := by
-  show decodeCalldataWithMode DecodeMode.vyper ["spender", "value"] [addr, uint256] I.calldata = _
-  simpa [addr, uint256, abiUInt256, approveStore, approveSpenderValue, approveValueValue,
-    approveSpenderWord, approveValueWord, calldataWord]
-    using decodeCalldataWithMode_vyper_addr_uint256_ok
-      (cd := I.calldata) (x := "spender") (y := "value") hsz68 hcanon
-
-theorem erc20Decode_approve_none_short {I : ExecutionEnv}
-    (hsz4 : 4 ≤ I.calldata.size) (hshort : I.calldata.size < 68) :
-    decodeCalldataWithMode DecodeMode.vyper (ERC20.approveTransition.params.map Param.name)
-      (transitionSignature ERC20.approveTransition).paramTypes I.calldata = none := by
-  show decodeCalldataWithMode DecodeMode.vyper ["spender", "value"] [addr, uint256] I.calldata = none
-  simpa [addr, uint256, abiUInt256]
-    using decodeCalldataWithMode_vyper_addr_uint256_none_short
-      (cd := I.calldata) (x := "spender") (y := "value") hsz4 hshort
-
-theorem erc20Decode_approve_none_noncanon {I : ExecutionEnv}
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hnc : ¬ (approveSpenderWord I).toNat < EVM.addressModulus) :
-    decodeCalldataWithMode DecodeMode.vyper (ERC20.approveTransition.params.map Param.name)
-      (transitionSignature ERC20.approveTransition).paramTypes I.calldata = none := by
-  show decodeCalldataWithMode DecodeMode.vyper ["spender", "value"] [addr, uint256] I.calldata = none
-  simpa [addr, uint256, abiUInt256, calldataWord, approveSpenderWord]
-    using decodeCalldataWithMode_vyper_addr_uint256_none_noncanon
-      (cd := I.calldata) (x := "spender") (y := "value") hsz68 hnc
-
-theorem erc20ApproveBodyReturns (evm : EVM.State) (I : ExecutionEnv)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) (hperm : evm.executionEnv.perm = true) :
-    ExecTransitionBody fork vyperERC20Config erc20Contract evm (approveStore I) ERC20.approveTransition.body
-      (.returned { contract := erc20Contract, locals := approveStore I }
-        (approvePostState evm I) (some [(.bool true)])) := by
-  refine ExecFuncBody.execBlockRet ?_
-  refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true h)) ?_
-  refine ExecBlock.consNormal (ExecStmt.assign
-    (hperm := Or.inr hperm)
-    (evalExpr_approve_value evm I) (approveAssign evm I)) ?_
-  refine ExecBlock.consNormal (ExecStmt.emit
-    (hperm := by simpa [approvePostState] using hperm)
-    (evalExprs_approve_event (approvePostState evm I) I)) ?_
-  exact ExecBlock.consReturn (ExecStmt.return (by simp [evalExprs?, evalExpr?, EvalResult.bind, bind, pure]))
-
-/-- Static mode: the body halts at the allowance write. -/
-theorem erc20ApproveBodyStatic (evm : EVM.State) (I : ExecutionEnv)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) (hperm : evm.executionEnv.perm = false) :
-    ExecTransitionBody fork vyperERC20Config erc20Contract evm (approveStore I)
-      ERC20.approveTransition.body .staticViolation := by
-  refine ExecFuncBody.execBlockStatic ?_
-  refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true h)) ?_
-  exact ExecBlock.consStatic
-    (ExecStmt.assignStatic (evalExpr_approve_value evm I) (approveAssign evm I) hperm)
-
-def approveDispatchMem : ByteArray :=
-  vyperERC20Bytecode.write 807 ByteArray.empty 30 2
-
-theorem approveDispatchMem_size : approveDispatchMem.size = 32 := by
-  native_decide
-
-def approveSpenderArgMem (spender : UInt256) : ByteArray :=
-  (UInt256.toByteArray spender).write 0 approveDispatchMem 64 32
-
-def approveInnerKeyMem (owner spender : UInt256) : ByteArray :=
-  wordAt32Mem owner (approveSpenderArgMem spender)
-
-def approveInnerHashMem (owner spender : UInt256) : ByteArray :=
-  wordAt0Mem ⟨1⟩ (approveInnerKeyMem owner spender)
-
-def approveInnerSlotWord (owner spender : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((approveInnerHashMem owner spender).readWithPadding 0 64)))
-
-def approveOuterKeyMem (owner spender : UInt256) : ByteArray :=
-  wordAt32Mem spender (approveInnerHashMem owner spender)
-
-def approveOuterHashMem (owner spender : UInt256) : ByteArray :=
-  wordAt0Mem (approveInnerSlotWord owner spender) (approveOuterKeyMem owner spender)
-
-def approveLogMem (owner spender val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 (approveOuterHashMem owner spender) 96 32
-
-def approveReturnMem (owner spender val : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 (approveLogMem owner spender val) 96 32
-
-theorem approveSpenderArgMem_size (spender : UInt256) :
-    (approveSpenderArgMem spender).size = 96 := by
-  unfold approveSpenderArgMem
-  rw [toByteArray_write_eq _ _ _ (by rw [approveDispatchMem_size]; omega)
-      (by rw [approveDispatchMem_size]; exact lt_usize 32 (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, approveDispatchMem_size, ByteArray_zeroes_size,
-    toByteArray_size]
-
-theorem approveInnerKeyMem_size (owner spender : UInt256) :
-    (approveInnerKeyMem owner spender).size = 96 := by
-  unfold approveInnerKeyMem
-  exact wordAt32Mem_size_96 owner (approveSpenderArgMem_size spender)
-
-theorem approveInnerHashMem_size (owner spender : UInt256) :
-    (approveInnerHashMem owner spender).size = 96 := by
-  unfold approveInnerHashMem
-  exact wordAt0Mem_size_96 ⟨1⟩ (approveInnerKeyMem_size owner spender)
-
-theorem approveOuterKeyMem_size (owner spender : UInt256) :
-    (approveOuterKeyMem owner spender).size = 96 := by
-  unfold approveOuterKeyMem
-  exact wordAt32Mem_size_96 spender (approveInnerHashMem_size owner spender)
-
-theorem approveOuterHashMem_size (owner spender : UInt256) :
-    (approveOuterHashMem owner spender).size = 96 := by
-  unfold approveOuterHashMem
-  exact wordAt0Mem_size_96 (approveInnerSlotWord owner spender)
-    (approveOuterKeyMem_size owner spender)
-
-theorem approveLogMem_size (owner spender val : UInt256) :
-    (approveLogMem owner spender val).size = 128 := by
-  unfold approveLogMem
-  simpa [approveOuterHashMem_size] using
-    write_end_size_from (UInt256.toByteArray val) (approveOuterHashMem owner spender) 0 32
-      (by decide)
-      (by rw [toByteArray_size])
-
-theorem approveSpenderArgMem_read64 (spender : UInt256) :
-    (approveSpenderArgMem spender).readWithPadding 64 32 = UInt256.toByteArray spender := by
-  unfold approveSpenderArgMem
-  exact toByteArray_write_read_back_of_gap spender approveDispatchMem 64
-    (by rw [approveDispatchMem_size]; exact lt_usize 32 (by norm_num))
-
-theorem approveInnerKeyMem_read32 (owner spender : UInt256) :
-    (approveInnerKeyMem owner spender).readWithPadding 32 32 = UInt256.toByteArray owner := by
-  unfold approveInnerKeyMem wordAt32Mem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [approveSpenderArgMem_size spender]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray owner).size ≤ 32
-    rw [toByteArray_size])
-
-theorem approveInnerHashMem_read0 (owner spender : UInt256) :
-    (approveInnerHashMem owner spender).readWithPadding 0 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold approveInnerHashMem
-  exact wordAt0Mem_read0 ⟨1⟩ (approveInnerKeyMem owner spender)
-
-theorem approveInnerHashMem_read32 (owner spender : UInt256) :
-    (approveInnerHashMem owner spender).readWithPadding 32 32 = UInt256.toByteArray owner := by
-  unfold approveInnerHashMem wordAt0Mem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size])
-    (by rw [approveInnerKeyMem_size owner spender]; omega)
-    (by omega)
-    (by rw [approveInnerKeyMem_size owner spender]; omega)]
-  exact approveInnerKeyMem_read32 owner spender
-
-theorem approveInnerHashMem_read64 (owner spender : UInt256) :
-    (approveInnerHashMem owner spender).readWithPadding 64 32 = UInt256.toByteArray spender := by
-  unfold approveInnerHashMem wordAt0Mem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-    (by rw [approveInnerKeyMem_size owner spender]; omega)
-    (by omega)
-    (by rw [approveInnerKeyMem_size owner spender])]
-  unfold approveInnerKeyMem wordAt32Mem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-    (by rw [approveSpenderArgMem_size spender]; omega)
-    (by omega)
-    (by rw [approveSpenderArgMem_size spender])]
-  exact approveSpenderArgMem_read64 spender
-
-theorem approveInnerHashMem_read0_64 (owner spender : UInt256) :
-    (approveInnerHashMem owner spender).readWithPadding 0 64 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) ++ UInt256.toByteArray owner := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [approveInnerHashMem_size owner spender]; omega)]
-  have hleft :
-      (approveInnerHashMem owner spender).extract 0 32 =
-        UInt256.toByteArray (⟨1⟩ : UInt256) := by
-    rw [← readWithPadding_eq_extract _ 0
-        (by rw [approveInnerHashMem_size owner spender]; omega),
-      approveInnerHashMem_read0 owner spender]
-  have hright :
-      (approveInnerHashMem owner spender).extract 32 64 = UInt256.toByteArray owner := by
-    rw [← readWithPadding_eq_extract _ 32
-        (by rw [approveInnerHashMem_size owner spender]; omega),
-      approveInnerHashMem_read32 owner spender]
-  rw [show (approveInnerHashMem owner spender).extract 0 64 =
-      (approveInnerHashMem owner spender).extract 0 32 ++
-        (approveInnerHashMem owner spender).extract 32 64 by
-      rw [ByteArray.extract_append_extract]
-      norm_num]
-  rw [hleft, hright]
-
-theorem approveInnerKeccakSlot (I : ExecutionEnv)
-    (hcanonOwner : (approveOwnerWord I).toNat < EVM.addressModulus) :
-    approveInnerSlotWord (approveOwnerWord I) (approveSpenderWord I) =
-      erc20AllowanceOwnerSlot
-        (.address (AccountAddress.ofNat (approveOwnerWord I).toNat)) := by
-  unfold approveInnerSlotWord
-  rw [approveInnerHashMem_read0_64]
-  unfold erc20AllowanceOwnerSlot vyperMappingSlot
-  rw [keyValueToWord_address_of_canonical _ hcanonOwner]
-  exact keccakSlot_eq _
-
-theorem approveOuterKeyMem_read32 (owner spender : UInt256) :
-    (approveOuterKeyMem owner spender).readWithPadding 32 32 =
-      UInt256.toByteArray spender := by
-  unfold approveOuterKeyMem wordAt32Mem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [approveInnerHashMem_size owner spender]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray spender).size ≤ 32
-    rw [toByteArray_size])
-
-theorem approveOuterHashMem_read0 (owner spender : UInt256) :
-    (approveOuterHashMem owner spender).readWithPadding 0 32 =
-      UInt256.toByteArray (approveInnerSlotWord owner spender) := by
-  unfold approveOuterHashMem
-  exact wordAt0Mem_read0 (approveInnerSlotWord owner spender) (approveOuterKeyMem owner spender)
-
-theorem approveOuterHashMem_read32 (owner spender : UInt256) :
-    (approveOuterHashMem owner spender).readWithPadding 32 32 =
-      UInt256.toByteArray spender := by
-  unfold approveOuterHashMem wordAt0Mem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size])
-    (by rw [approveOuterKeyMem_size owner spender]; omega)
-    (by omega)
-    (by rw [approveOuterKeyMem_size owner spender]; omega)]
-  exact approveOuterKeyMem_read32 owner spender
-
-theorem approveOuterHashMem_read64 (owner spender : UInt256) :
-    (approveOuterHashMem owner spender).readWithPadding 64 32 = UInt256.toByteArray spender := by
-  unfold approveOuterHashMem wordAt0Mem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-    (by rw [approveOuterKeyMem_size owner spender]; omega)
-    (by omega)
-    (by rw [approveOuterKeyMem_size owner spender])]
-  unfold approveOuterKeyMem wordAt32Mem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-    (by rw [approveInnerHashMem_size owner spender]; omega)
-    (by omega)
-    (by rw [approveInnerHashMem_size owner spender])]
-  exact approveInnerHashMem_read64 owner spender
-
-theorem approveOuterHashMem_read0_64 (owner spender : UInt256) :
-    (approveOuterHashMem owner spender).readWithPadding 0 64 =
-      UInt256.toByteArray (approveInnerSlotWord owner spender) ++ UInt256.toByteArray spender := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [approveOuterHashMem_size owner spender]; omega)]
-  have hleft :
-      (approveOuterHashMem owner spender).extract 0 32 =
-        UInt256.toByteArray (approveInnerSlotWord owner spender) := by
-    rw [← readWithPadding_eq_extract _ 0
-        (by rw [approveOuterHashMem_size owner spender]; omega),
-      approveOuterHashMem_read0 owner spender]
-  have hright :
-      (approveOuterHashMem owner spender).extract 32 64 = UInt256.toByteArray spender := by
-    rw [← readWithPadding_eq_extract _ 32
-        (by rw [approveOuterHashMem_size owner spender]; omega),
-      approveOuterHashMem_read32 owner spender]
-  rw [show (approveOuterHashMem owner spender).extract 0 64 =
-      (approveOuterHashMem owner spender).extract 0 32 ++
-        (approveOuterHashMem owner spender).extract 32 64 by
-      rw [ByteArray.extract_append_extract]
-      norm_num]
-  rw [hleft, hright]
-
-theorem approveOuterKeccakSlot (I : ExecutionEnv)
-    (hcanonSpender : (approveSpenderWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((approveOuterHashMem (approveOwnerWord I) (approveSpenderWord I))
-          |>.readWithPadding 0 64)))
-      = approveSlotI I := by
-  rw [approveOuterHashMem_read0_64, approveInnerKeccakSlot I (approveOwnerWord_canonical I)]
-  unfold approveSlotI erc20AllowanceSlot erc20AllowanceOwnerSlot vyperMappingSlot
-  rw [approveOwner_ofNat I, keyValueToWord_address_of_canonical _ hcanonSpender]
-  exact keccakSlot_eq _
-
-theorem approveLogMem_read96 (owner spender val : UInt256) :
-    (approveLogMem owner spender val).readWithPadding 96 32 = UInt256.toByteArray val := by
-  unfold approveLogMem
-  exact toByteArray_write_read_back_of_gap val (approveOuterHashMem owner spender) 96
-    (by rw [approveOuterHashMem_size]; exact lt_usize 0 (by norm_num))
-
-theorem approveReturnMem_read96 (owner spender val : UInt256) :
-    (approveReturnMem owner spender val).readWithPadding 96 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold approveReturnMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [approveLogMem_size owner spender val]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem approveDispatchMem_mload0 :
-    (if (⟨0⟩ : UInt256).toNat ≥ approveDispatchMem.size
-      then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian (approveDispatchMem.readWithPadding (⟨0⟩ : UInt256).toNat 32)))
-      = (⟨206⟩ : UInt256) := by
-  native_decide
-
-macro "vyper_erc20_approve_decode" : tactic =>
-  `(tactic| native_decide)
-
-theorem erc20X_approveFromEntry {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hsize : I.calldata.size < UInt256.size)
-    (hcanonSpender : (approveSpenderWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork vyperERC20Bytecode I g (initState σ σ₀ g A I) ⟨206⟩
-      [approveSelectorWord] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty σ k C) :
-    (I.perm = true ∧ RDret fork vyperERC20Bytecode g (initState σ σ₀ g A I)
-      (sstoreAccountMap I.codeOwner σ (approveSlotI I) (approveValueWord I))
-      (UInt256.toByteArray (⟨1⟩ : UInt256)))
-    ∨ (I.perm = false ∧ RDstatic fork vyperERC20Bytecode g (initState σ σ₀ g A I)) := by
-  obtain ⟨k, C, rd206⟩ := hreach
-  have hslot := approveOuterKeccakSlot I hcanonSpender
-  have hsizeGuard := calldataSizeGuard68 (n := I.calldata.size) hsz68 hsize
-  have hcanonSpenderGuard : UInt256.shiftRight (approveSpenderWord I) ⟨160⟩ = ⟨0⟩ :=
-    u256_shiftRight160_zero_of_lt (approveSpenderWord I) hcanonSpender
-  have rdBeforeStore := evm_run rd206 with [
-    jumpdest,
-    raw push4 approveSelectorWord (by vyper_erc20_approve_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiNT (by rw [hsizeGuard, hwv]; decide),
-    push1 ⟨4⟩, calldataload, dup1, push1 ⟨160⟩, shr, push2 ⟨801⟩,
-    jumpiNT (by simpa [approveSpenderWord, calldataWord] using hcanonSpenderGuard),
-    push1 ⟨64⟩,
-    raw mstore 6 (approveSpenderArgMem (approveSpenderWord I)) (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push1 ⟨36⟩, calldataload,
-    push1 ⟨1⟩, caller, push1 ⟨32⟩,
-    raw mstore 0 (approveInnerKeyMem (approveOwnerWord I) (approveSpenderWord I))
-      (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push0,
-    raw mstore 0 (approveInnerHashMem (approveOwnerWord I) (approveSpenderWord I))
-      (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (approveInnerSlotWord (approveOwnerWord I) (approveSpenderWord I))
-      (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    dup1, push1 ⟨64⟩,
-    raw mload 0 (approveSpenderWord I) (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost
-      (by
-        exact mloadWordValue_of_readWithPadding
-          (mem := approveInnerHashMem (approveOwnerWord I) (approveSpenderWord I)) (off := ⟨64⟩) (v := approveSpenderWord I)
-          (by rw [approveInnerHashMem_size]; decide)
-          (approveInnerHashMem_read64 (approveOwnerWord I) (approveSpenderWord I)))
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩,
-    raw mstore 0 (approveOuterKeyMem (approveOwnerWord I) (approveSpenderWord I))
-      (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push0,
-    raw mstore 0 (approveOuterHashMem (approveOwnerWord I) (approveSpenderWord I))
-      (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (approveSlotI I) (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost hslot (by decide) (by evm_ov),
-    swap1, pop]
-  by_cases hp : I.perm = true
-  swap
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rdBeforeStore.sstoreStatic hpf (by vyper_erc20_approve_decode) (by evm_ov)⟩
-  refine Or.inl ⟨hp, ?_⟩
-  obtain ⟨k1, C1, rdAfterStore⟩ :=
-    rdBeforeStore.sstore hp (by vyper_erc20_approve_decode) (by evm_ov)
-  have rdAfterTopic := (evm_run rdAfterStore with [
-    push1 ⟨64⟩,
-    raw mload 0 (approveSpenderWord I) (UInt256.ofNat 3)
-      (by vyper_erc20_approve_decode) mem_cost
-      (by
-        exact mloadWordValue_of_readWithPadding
-          (mem := approveOuterHashMem (approveOwnerWord I) (approveSpenderWord I)) (off := ⟨64⟩) (v := approveSpenderWord I)
-          (by rw [approveOuterHashMem_size]; decide)
-          (approveOuterHashMem_read64 (approveOwnerWord I) (approveSpenderWord I)))
-      (by decide) (by evm_ov),
-    caller]).pushConst ERC20.approveApprovalTopic (width := 32) (op := .PUSH32)
-      (by decide) (by vyper_erc20_approve_decode) (by evm_ov)
-  have rdBeforeLog := evm_run rdAfterTopic with [
-    push1 ⟨36⟩, calldataload,
-    push1 ⟨96⟩,
-    raw mstore 3 (approveLogMem (approveOwnerWord I) (approveSpenderWord I) (approveValueWord I))
-      (UInt256.ofNat 4)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨96⟩]
-  have rdAfterLog := rdBeforeLog.log3 0 (UInt256.ofNat 4)
-    (by vyper_erc20_approve_decode) hp mem_cost (by decide) (by evm_ov)
-  have rdBeforeReturn := evm_run rdAfterLog with [
-    push1 ⟨1⟩, push1 ⟨96⟩,
-    raw mstore 0 (approveReturnMem (approveOwnerWord I) (approveSpenderWord I) (approveValueWord I))
-      (UInt256.ofNat 4)
-      (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨96⟩]
-  exact rdBeforeReturn.ret 0 (UInt256.toByteArray (⟨1⟩ : UInt256))
-    (by vyper_erc20_approve_decode)
-    mem_cost
-    (approveReturnMem_read96 (approveOwnerWord I) (approveSpenderWord I) (approveValueWord I))
-    (by evm_ov)
-
-theorem erc20ApproveX_shortarg {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hsize : I.calldata.size < UInt256.size)
-    (hshort : I.calldata.size < 68)
-    (hreach : ∃ k C, RD fork vyperERC20Bytecode I g (initState σ σ₀ g A I) ⟨206⟩
-      [approveSelectorWord] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty σ k C) :
-    RDrev fork vyperERC20Bytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd206⟩ := hreach
-  have hsizeGuard := calldataSizeGuardShort (n := I.calldata.size) (m := 68)
-    hsize (by norm_num [UInt256.size]) hshort
-  have hsizeGuard68 : UInt256.lt (UInt256.ofNat I.calldata.size) ⟨68⟩ = ⟨1⟩ := by
-    simpa using hsizeGuard
-  have rd801 := evm_run rd206 with [
-    jumpdest,
-    raw push4 approveSelectorWord (by vyper_erc20_approve_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by rw [hwv, hsizeGuard68]; decide) (by jump_dest)]
-  exact vyperRuntimeRevert801 (σ := σ) (σ₀ := σ₀)
-    (A := A) (g := g) rd801 rfl (by norm_num)
-
-theorem erc20ApproveX_noncanon_spender {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hsize : I.calldata.size < UInt256.size)
-    (hnc : ¬ (approveSpenderWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork vyperERC20Bytecode I g (initState σ σ₀ g A I) ⟨206⟩
-      [approveSelectorWord] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty σ k C) :
-    RDrev fork vyperERC20Bytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd206⟩ := hreach
-  have hsizeGuard := calldataSizeGuard68 (n := I.calldata.size) hsz68 hsize
-  have hcanonSpenderGuard : UInt256.shiftRight (approveSpenderWord I) ⟨160⟩ ≠ ⟨0⟩ := by
-    intro hzero
-    exact hnc (u256_lt_addressModulus_of_shiftRight160_zero (approveSpenderWord I) hzero)
-  have rd801 := evm_run rd206 with [
-    jumpdest,
-    raw push4 approveSelectorWord (by vyper_erc20_approve_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiNT (by rw [hwv, hsizeGuard]; decide),
-    push1 ⟨4⟩, calldataload, dup1, push1 ⟨160⟩, shr, push2 ⟨801⟩,
-    jumpiT (by
-      simp [approveSpenderWord, calldataWord]
-      exact hcanonSpenderGuard) (by jump_dest)]
-  exact vyperRuntimeRevert801 (σ := σ) (σ₀ := σ₀)
-    (A := A) (g := g) rd801 rfl (by simp only [List.length_cons, List.length_nil]; omega)
-
-theorem erc20ApproveSelector_size {I : ExecutionEnv}
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    4 ≤ I.calldata.size := by
-  have hs := byteArray_size_eq_of_beq hsel
-  have hleft : (⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray).size = 4 := rfl
-  rw [hleft, ByteArray.size_extract] at hs
-  omega
-
-theorem approveSelectorWord_of_calldata {I : ExecutionEnv}
-    (hsz : 4 ≤ I.calldata.size)
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩ =
-      approveSelectorWord := by
-  have h := evmSelectorDecode hsz 0x09 0x5e 0xa7 0xb3 approveSelectorWord (by native_decide)
-  rw [hsel] at h
-  unfold UInt256.eq at h
-  by_cases heq :
-      approveSelectorWord =
-        UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
-  · exact heq.symm
-  · simp [heq] at h
-    have hne : UInt256.ofNat 0 ≠ (⟨1⟩ : UInt256) := by decide
-    exact False.elim (hne h)
-
-theorem erc20X_approveReach {σ σ₀ A I} {g : Sat256}
-    (hcode : I.code = vyperERC20Bytecode)
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    ∃ k C, RD fork vyperERC20Bytecode I g (initState σ σ₀ g A I) ⟨206⟩
-      [approveSelectorWord] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have hsz := erc20ApproveSelector_size hsel
-  have hword := approveSelectorWord_of_calldata (I := I) hsz hsel
-  have rd0 := RD.initState (fork := fork) (σ := σ) (σ₀ := σ₀)
-    (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdBeforeCopy := by
-    simpa [hword, approveSelectorWord] using rdBeforeCopy0
-  have rdAfterCopy := rdBeforeCopy.codecopy 3 approveDispatchMem (UInt256.ofNat 1)
-    (by vyper_erc20_approve_decode) mem_cost (by native_decide) (by decide) (by evm_ov)
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨206⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_approve_decode)
-      mem_cost
-      approveDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_approve_decode) (by jump_dest) (by evm_ov)⟩
-
-theorem erc20Dispatch_approve {cd : ByteArray}
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == cd.extract 0 4) = true) :
-    dispatchMsg erc20Contract cd = some ERC20.approveTransition :=
-  dispatchMsg_eq_some_of_split (contract := erc20Contract)
-    (pre := []) (post := [ERC20.totalSupplyTransition, transferFromTransition,
-      ERC20.balanceOfTransition, transferTransition, ERC20.allowanceTransition])
-    rfl rfl (by simp) (by rw [selectorOf, vyperERC20ApproveSelectorBytes]; exact hsel)
-
-theorem erc20ApproveBodyCore
-    {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsize : I.calldata.size < UInt256.size)
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true)
-    (hreach : ∃ k C, RD fork vyperERC20Bytecode I (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ⟨206⟩
-      [approveSelectorWord] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C) :
-    runtimeRefinementFor fork vyperERC20Config erc20Contract
-      σ σ₀ g A I := by
-  have hd := erc20Dispatch_approve (cd := I.calldata) hsel
-  let evm := initState σ σ₀ (Sat256.ofUInt256 g) A I
-  have hsz4 := erc20ApproveSelector_size hsel
-  by_cases hsz68 : 68 ≤ I.calldata.size
-  · by_cases hcanonSpender : (approveSpenderWord I).toNat < EVM.addressModulus
-    · have hdec0 := erc20Decode_approve_ok (I := I) hsz68 hcanonSpender
-      have hdec :
-          vyperERC20Config.externalABI.decodeCalldata?
-            (ERC20.approveTransition.params.map Param.name)
-            (transitionSignature ERC20.approveTransition).paramTypes I.calldata =
-              some (approveStore I) := by
-        simpa [vyperERC20Config] using hdec0
-      by_cases hperm : I.perm = true
-      · have hbody := erc20ApproveBodyReturns (fork := fork) evm I
-          (by simp only [evm, initState]; exact hwv) hperm
-        exact (permSplit_true hperm (erc20X_approveFromEntry (g := Sat256.ofUInt256 g)
-            hwv hsz68 hsize hcanonSpender hreach))
-          |>.reEquivExecutionGen hcode hd hdec hbody
-            (by simp [evm, approvePostState, approveSlot, approveSlotI, initState,
-              storageStore_accountMap])
-            (returnEquiv_of_encode Reasoning.Theory.boolTrueReturnEncoding)
-      · have hpf : I.perm = false := by simpa using hperm
-        exact (permSplit_false hpf (erc20X_approveFromEntry (g := Sat256.ofUInt256 g)
-            hwv hsz68 hsize hcanonSpender hreach))
-          |>.reEquivStaticHalt hcode hd hdec
-            (erc20ApproveBodyStatic evm I (by simp only [evm, initState]; exact hwv)
-              (by simp only [evm, initState]; exact hpf))
-    · have hdec0 := erc20Decode_approve_none_noncanon (I := I) hsz68 hcanonSpender
-      have hdec :
-          vyperERC20Config.externalABI.decodeCalldata?
-            (ERC20.approveTransition.params.map Param.name)
-            (transitionSignature ERC20.approveTransition).paramTypes I.calldata = none := by
-        simpa [vyperERC20Config] using hdec0
-      exact (erc20ApproveX_noncanon_spender (g := Sat256.ofUInt256 g)
-          hwv hsz68 hsize hcanonSpender hreach)
-        |>.reEquivDecodingFailed hcode hd hdec
-  · have hshort : I.calldata.size < 68 := by omega
-    have hdec0 := erc20Decode_approve_none_short (I := I) hsz4 hshort
-    have hdec :
-        vyperERC20Config.externalABI.decodeCalldata?
-          (ERC20.approveTransition.params.map Param.name)
-          (transitionSignature ERC20.approveTransition).paramTypes I.calldata = none := by
-      simpa [vyperERC20Config] using hdec0
-    exact (erc20ApproveX_shortarg (g := Sat256.ofUInt256 g) hwv hsize hshort hreach)
-      |>.reEquivDecodingFailed hcode hd hdec
-
-theorem erc20ApproveRuntimeSuccess
-    {σ σ₀ A I} {g : UInt256}
-    (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsize : I.calldata.size < UInt256.size)
-    (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    runtimeRefinementFor fork vyperERC20Config erc20Contract
-      σ σ₀ g A I := by
-  exact erc20ApproveBodyCore hcode hwv hsize hsel
-    (erc20X_approveReach (fork := fork) (σ := σ)
-      (σ₀ := σ₀) (A := A) (g := Sat256.ofUInt256 g) hcode hsel)
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.Evm.Logic (Holds)
+open EthLib.Execution.State (TransactionState)
+open Examples.VyperERC20.RuntimeBlocks
+
+set_option maxRecDepth 100000
+
+variable {fork : Fork}
+
+/-- The raw ABI words of the `spender` and `value` arguments. -/
+abbrev approveSpenderWord (cd : ByteArray) : U256 := calldataWord cd 4
+abbrev approveValueWord (cd : ByteArray) : U256 := calldataWord cd 36
+
+abbrev approveStore (cd : ByteArray) : Store :=
+  ((∅ : Store).insert "spender" (.address (toAddressMasked (approveSpenderWord cd)))).insert
+    "value" (.int (Int.ofNat (approveValueWord cd).toNat))
+
+/-- The allowance slot of the caller and the `spender` argument. -/
+abbrev approveSlot (caller : Address) (cd : ByteArray) : U256 :=
+  erc20AllowanceSlot (.address caller) (.address (toAddressMasked (approveSpenderWord cd)))
+
+theorem vyperERC20Decode_approve_ok {cd : ByteArray} (hsz : 68 ≤ cd.size)
+    (hc : (approveSpenderWord cd).toNat < 2 ^ 160) :
+    vyperERC20Config.externalABI.decodeCalldata? (ERC20.approveTransition.params.map Param.name)
+      (transitionSignature ERC20.approveTransition).paramTypes cd = some (approveStore cd) := by
+  show decodeCalldataWithMode .vyper ["spender", "value"] [.elem .address, abiUInt256] cd = _
+  rw [decodeCalldataWithMode_vyper_addr_uint256_ok hsz hc, toBE_twenty_eq_toAddressMasked]
+
+theorem vyperERC20Decode_approve_short {cd : ByteArray} (hsz4 : 4 ≤ cd.size)
+    (hsz : cd.size < 68) :
+    vyperERC20Config.externalABI.decodeCalldata? (ERC20.approveTransition.params.map Param.name)
+      (transitionSignature ERC20.approveTransition).paramTypes cd = none :=
+  decodeCalldataWithMode_vyper_addr_uint256_none_short hsz4 hsz
+
+theorem vyperERC20Decode_approve_noncanon {cd : ByteArray} (hsz : 68 ≤ cd.size)
+    (hnc : ¬ (approveSpenderWord cd).toNat < 2 ^ 160) :
+    vyperERC20Config.externalABI.decodeCalldata? (ERC20.approveTransition.params.map Param.name)
+      (transitionSignature ERC20.approveTransition).paramTypes cd = none :=
+  decodeCalldataWithMode_vyper_addr_uint256_none_noncanon hsz hnc
+
+/-! ## The Stele body -/
+
+section Stele
+
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter] {imms : Store}
+
+abbrev approveF (cd : ByteArray) (imms : Store) : Frame :=
+  { contract := erc20Contract, locals := approveStore cd, immutables := imms }
+
+omit [GasMeter Meter] [LawfulGasMeter Meter] in
+theorem evalExpr_approve_value (evm : Evm fork Meter) (cd : ByteArray) :
+    evalExpr? vyperERC20Config (approveF cd imms) evm (.var "value") =
+      .ok (.int (Int.ofNat (approveValueWord cd).toNat)) := by
+  simp [evalExpr?, EvalResult.ofOption]
+
+theorem approveAssign (evm : Evm fork Meter) (cd : ByteArray) :
+    assignStorageRef? vyperERC20Config (approveF cd imms) evm .storage
+        (allowanceRef sender (.var "spender")) (.int (Int.ofNat (approveValueWord cd).toNat)) =
+      .ok (approveF cd imms, setOwnStorage evm ((ownStorage evm).store
+        (approveSlot evm.message.caller cd) (approveValueWord cd))) :=
+  assign_allowance rfl (by simp) (evalExpr_sender evm)
+    (by simp [evalExpr?, EvalResult.ofOption, Std.HashMap.getElem_insert]) _
+
+omit [GasMeter Meter] [LawfulGasMeter Meter] in
+theorem evalExprs_approve_event (evm : Evm fork Meter) (cd : ByteArray) :
+    evalExprs? vyperERC20Config (approveF cd imms) evm [sender, .var "spender", .var "value"] =
+      .ok [.address evm.message.caller, .address (toAddressMasked (approveSpenderWord cd)),
+        .int (Int.ofNat (approveValueWord cd).toNat)] := by
+  simp [evalExprs?, sender, ERC20.sender, evalExpr?, envValue, EvalResult.ofOption,
+    EvalResult.bind, bind, pure, Std.HashMap.getElem_insert]
+
+theorem vyperERC20ApproveBodyReturns (evm : Evm fork Meter) (cd : ByteArray)
+    (h : evm.message.value = 0) (hs : evm.message.isStatic = false) :
+    ExecTransitionBody fork vyperERC20Config erc20Contract evm (approveStore cd)
+      ERC20.approveTransition.body
+      (.returned (approveF cd imms) (setOwnStorage evm ((ownStorage evm).store
+        (approveSlot evm.message.caller cd) (approveValueWord cd))) (some [(.bool true)])) imms :=
+  ExecFuncBody.execBlockRet <|
+    ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true h)) <|
+    ExecBlock.consNormal (ExecStmt.assign (Or.inr hs) (evalExpr_approve_value _ cd)
+      (approveAssign evm cd)) <|
+    ExecBlock.consNormal (ExecStmt.emit (by exact hs) (evalExprs_approve_event _ cd)) <|
+    ExecBlock.consReturn (ExecStmt.return (by simp [evalExprs?, evalExpr?, EvalResult.bind, bind,
+      pure]))
+
+/-- Static mode: the body halts at its storage write. -/
+theorem vyperERC20ApproveBodyStatic (evm : Evm fork Meter) (cd : ByteArray)
+    (h : evm.message.value = 0) (hs : evm.message.isStatic = true) :
+    ExecTransitionBody fork vyperERC20Config erc20Contract evm (approveStore cd)
+      ERC20.approveTransition.body .staticViolation imms :=
+  ExecFuncBody.execBlockStatic <|
+    ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true h)) <|
+    ExecBlock.consStatic (ExecStmt.assignStatic (evalExpr_approve_value _ cd) (approveAssign evm cd)
+      hs)
+
+end Stele
+
+/-! ## The bytecode runs -/
+
+/-- Block 239 in a static frame: its prefix up to the `SSTORE`, which halts. -/
+theorem vyperERC20Approve_static239 (hF : Fork.dencun ≤ fork) {msg : Message fork} {g : Nat}
+    {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256}
+    {R : List U256} {kb256 : ByteArray} {m260 : U256} {kb269 : ByteArray}
+    (hstack : R.length + 5 ≤ 1024)
+    (hk256 : Holds (writeWord (writeWord (writeWord mem (64 : U256) x0) (32 : U256)
+      msg.caller.toU256) (0 : U256) (1 : U256)) 0 kb256)
+    (hks256 : kb256.size = 64)
+    (hm260 : Holds (writeWord (writeWord (writeWord mem (64 : U256) x0) (32 : U256)
+      msg.caller.toU256) (0 : U256) (1 : U256)) 64 (wordBytes m260))
+    (hk269 : Holds (writeWord (writeWord (writeWord (writeWord (writeWord mem (64 : U256) x0)
+      (32 : U256) msg.caller.toU256) (0 : U256) (1 : U256)) (32 : U256) m260) (0 : U256)
+      (keccak kb256)) 0 kb269)
+    (hks269 : kb269.size = 64)
+    (hs : msg.isStatic = true)
+    (h : RD fork vyperERC20Bytecode msg g e0 239 (x0 :: R) mem rdata st C) :
+    RDstatic fork msg e0 := by
+  have r0 := h
+  have d0 := (Examples.VyperERC20.Bytecode.decodes_code hF (t := 206) rfl).drop 20 239 rfl
+  have r1 := r0.push1 (64 : U256) d0.head d0.data (by rd_ov)
+  have d1 := d0.next 2 rfl
+  have r2 := r1.mstoreW d1.head
+  have d2 := d1.next 1 rfl
+  have r3 := r2.push1 (36 : U256) d2.head d2.data (by rd_ov)
+  have d3 := d2.next 2 rfl
+  have r4 := r3.calldataload d3.head
+  have d4 := d3.next 1 rfl
+  have r5 := r4.push1 (1 : U256) d4.head d4.data (by rd_ov)
+  have d5 := d4.next 2 rfl
+  have r6 := r5.caller d5.head (by rd_ov)
+  have d6 := d5.next 1 rfl
+  have r7 := r6.push1 (32 : U256) d6.head d6.data (by rd_ov)
+  have d7 := d6.next 2 rfl
+  have r8 := r7.mstoreW d7.head
+  have d8 := d7.next 1 rfl
+  have r9 := r8.push0 d8.head (by rd_ov)
+  have d9 := d8.next 1 rfl
+  have r10 := r9.mstoreW d9.head
+  have d10 := d9.next 1 rfl
+  have r11 := r10.push1 (64 : U256) d10.head d10.data (by rd_ov)
+  have d11 := d10.next 2 rfl
+  have r12 := r11.push0 d11.head (by rd_ov)
+  have d12 := d11.next 1 rfl
+  have r13 := r12.keccakHolds d12.head hk256 hks256 rfl
+  have d13 := d12.next 1 rfl
+  have r14 := r13.dup1 d13.head (by rd_ov)
+  have d14 := d13.next 1 rfl
+  have r15 := r14.push1 (64 : U256) d14.head d14.data (by rd_ov)
+  have d15 := d14.next 2 rfl
+  have r16 := r15.mloadHolds d15.head hm260
+  have d16 := d15.next 1 rfl
+  have r17 := r16.push1 (32 : U256) d16.head d16.data (by rd_ov)
+  have d17 := d16.next 2 rfl
+  have r18 := r17.mstoreW d17.head
+  have d18 := d17.next 1 rfl
+  have r19 := r18.push0 d18.head (by rd_ov)
+  have d19 := d18.next 1 rfl
+  have r20 := r19.mstoreW d19.head
+  have d20 := d19.next 1 rfl
+  have r21 := r20.push1 (64 : U256) d20.head d20.data (by rd_ov)
+  have d21 := d20.next 2 rfl
+  have r22 := r21.push0 d21.head (by rd_ov)
+  have d22 := d21.next 1 rfl
+  have r23 := r22.keccakHolds d22.head hk269 hks269 rfl
+  have d23 := d22.next 1 rfl
+  have r24 := r23.swap1 d23.head
+  have d24 := d23.next 1 rfl
+  have r25 := r24.pop d24.head
+  have d25 := d24.next 1 rfl
+  exact r25.sstoreStatic d25.head hs
+
+section Runs
+
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat}
+include hF
+
+/-- Past the guards: at block 239, the `spender` word on the stack, stored at 64 next. -/
+theorem vyperERC20ApproveX_at239 (hwv : msg.value = 0) (hsz : 68 ≤ msg.data.size)
+    (hsize : msg.data.size < 2 ^ 256) (hc : (approveSpenderWord msg.data).toNat < 2 ^ 160)
+    (hreach : AtEntry fork msg state substate g 218 1) :
+    ∃ C, RD fork vyperERC20Bytecode msg g (startFrame msg state substate g) 239
+      (approveSpenderWord msg.data :: [solcSelectorWord msg]) (dispMem 1) .empty state C :=
+  let ⟨_, h⟩ := hreach
+  ⟨_, vyperERC20_block_228_fallthrough hF (by rd_ov) (shr160_eq_zero hc)
+    (vyperERC20_block_218_fallthrough hF (by rd_ov) (guard_eq_zero (by decide) hwv hsz hsize) h)⟩
+
+/-- The memories of block 239. -/
+abbrev approveMem1 (msg : Message fork) : ByteArray :=
+  writeWord (writeWord (writeWord (dispMem 1) (64 : U256) (approveSpenderWord msg.data)) (32 : U256)
+    msg.caller.toU256) (0 : U256) (1 : U256)
+
+abbrev approveMem2 (msg : Message fork) : ByteArray :=
+  writeWord (writeWord (approveMem1 msg) (32 : U256) (approveSpenderWord msg.data)) (0 : U256)
+    (keccak (wordBytes 1 ++ wordBytes msg.caller.toU256))
+
+omit hF in
+theorem approveMem1_mod (msg : Message fork) : (approveMem1 msg).size % 32 = 0 := by
+  have := dispMem_mod 1 (by decide); mem_mod
+
+omit hF in
+theorem approveMem1_holds64 (msg : Message fork) :
+    Holds (approveMem1 msg) 64 (wordBytes (approveSpenderWord msg.data)) := by
+  have hmod := dispMem_mod 1 (by decide)
+  exact (((holds_writeWord hmod 64 _).writeWord (by mem_mod) _ (by simp)).writeWord
+    (by mem_mod) _ (by simp))
+
+omit hF in
+theorem approveMem2_holds64 (msg : Message fork) :
+    Holds (approveMem2 msg) 64 (wordBytes (approveSpenderWord msg.data)) :=
+  ((approveMem1_holds64 msg).writeWord (approveMem1_mod msg) _ (by simp)).writeWord
+    (by have := approveMem1_mod msg; mem_mod) _ (by simp)
+
+omit hF in
+/-- The two hash inputs of block 239. -/
+theorem approve_keys (msg : Message fork) :
+    Holds (approveMem1 msg) 0 (wordBytes 1 ++ wordBytes msg.caller.toU256) ∧
+    Holds (approveMem2 msg) 0 (wordBytes (keccak (wordBytes 1 ++ wordBytes msg.caller.toU256)) ++
+      wordBytes (approveSpenderWord msg.data)) := by
+  have hmod := dispMem_mod 1 (by decide)
+  have m1 := approveMem1_mod msg
+  exact ⟨holds_writeWord_slot_key (by mem_mod), holds_writeWord_slot_key (by mem_mod)⟩
+
+omit hF in
+theorem approveSlot_keccak (msg : Message fork) (hc : (approveSpenderWord msg.data).toNat < 2 ^ 160) :
+    keccak (wordBytes (keccak (wordBytes 1 ++ wordBytes msg.caller.toU256)) ++
+      wordBytes (approveSpenderWord msg.data)) = approveSlot msg.caller msg.data := by
+  rw [vyperMapSlot_caller 1 msg.caller]
+  exact allowanceSlot_word msg.caller hc
+
+/-- Non-static: the `SSTORE`, the event, and `return true`. -/
+theorem vyperERC20X_approve (hwv : msg.value = 0) (hsz : 68 ≤ msg.data.size)
+    (hsize : msg.data.size < 2 ^ 256) (hc : (approveSpenderWord msg.data).toNat < 2 ^ 160)
+    (hs : msg.isStatic = false) (hreach : AtEntry fork msg state substate g 218 1) :
+    RDret fork msg (startFrame msg state substate g)
+      (sstoreState state msg.currentTarget (U256.toBeBytes (approveSlot msg.caller msg.data))
+        (approveValueWord msg.data))
+      (wordBytes 1) := by
+  obtain ⟨_, h⟩ := vyperERC20ApproveX_at239 hF hwv hsz hsize hc hreach
+  obtain ⟨hk1, hk2⟩ := approve_keys msg
+  have h2 := vyperERC20_block_239 hF (by rd_ov) hk1 (by simp) (approveMem1_holds64 msg) hk2
+    (by simp) hs (approveMem2_holds64 msg)
+    (holds_writeWord (size_grow_mod (by have := approveMem1_mod msg; mem_mod) _) 96 1)
+    (size_wordBytes _) h
+  rwa [approveSlot_keccak msg hc] at h2
+
+/-- Static: the `SSTORE` halts. -/
+theorem vyperERC20ApproveX_static (hwv : msg.value = 0) (hsz : 68 ≤ msg.data.size)
+    (hsize : msg.data.size < 2 ^ 256) (hc : (approveSpenderWord msg.data).toNat < 2 ^ 160)
+    (hs : msg.isStatic = true) (hreach : AtEntry fork msg state substate g 218 1) :
+    RDstatic fork msg (startFrame msg state substate g) := by
+  obtain ⟨_, h⟩ := vyperERC20ApproveX_at239 hF hwv hsz hsize hc hreach
+  obtain ⟨hk1, hk2⟩ := approve_keys msg
+  exact vyperERC20Approve_static239 hF (by rd_ov) hk1 (by simp) (approveMem1_holds64 msg) hk2
+    (by simp) hs h
+
+theorem vyperERC20ApproveX_guard (hg : msg.value ≠ 0 ∨ msg.data.size < 68)
+    (hreach : AtEntry fork msg state substate g 218 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := hreach
+  vyperERC20_block_801 hF (by rd_ov) (vyperERC20_block_218_taken hF (by rd_ov)
+    (hg.elim guard_ne_zero_value (guard_ne_zero_short (by decide))) h)
+
+theorem vyperERC20ApproveX_noncanon (hwv : msg.value = 0) (hsz : 68 ≤ msg.data.size)
+    (hsize : msg.data.size < 2 ^ 256) (hnc : ¬ (approveSpenderWord msg.data).toNat < 2 ^ 160)
+    (hreach : AtEntry fork msg state substate g 218 1) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := hreach
+  vyperERC20_block_801 hF (by rd_ov) (vyperERC20_block_228_taken hF (by rd_ov) (shr160_ne_zero hnc)
+    (vyperERC20_block_218_fallthrough hF (by rd_ov) (guard_eq_zero (by decide) hwv hsz hsize) h))
+
+end Runs
+
+/-! ## Refinement -/
+
+theorem vyperERC20Dispatch_approve {cd : ByteArray} (hsel : (approveSel == cd.extract 0 4) = true) :
+    dispatchMsg erc20Contract cd = some ERC20.approveTransition := by
+  have hcd : cd.extract 0 4 = approveSel := (byteArray_eq_of_beq hsel).symm
+  rw [vyperERC20Dispatch_eq, hcd]; decide +kernel
+
+/-- `approve(address,uint256)` refines its transition. -/
+theorem vyperERC20ApproveBody (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas} (hcode : msg.code = vyperERC20Bytecode)
+    (hsize : msg.data.size < 2 ^ 256) (hsel : selIs msg approveSel) :
+    runtimeRefinementFor fork vyperERC20Config erc20Contract msg state substate g held := by
+  have hreach := vyperERC20ReachApprove hF (state := state) (substate := substate) hcode held hsel
+  have hd := vyperERC20Dispatch_approve hsel
+  have hsz4 := selIs_size rfl hsel
+  by_cases hwv : msg.value = 0
+  · by_cases hsz : 68 ≤ msg.data.size
+    · by_cases hc : (approveSpenderWord msg.data).toNat < 2 ^ 160
+      · have hdec := vyperERC20Decode_approve_ok hsz hc
+        cases hs : msg.isStatic
+        · exact (vyperERC20X_approve hF hwv hsz hsize hc hs hreach).reEquivExecutionGen hd hdec
+            (vyperERC20ApproveBodyReturns (imms := ∅) (startFrame msg state substate g) msg.data
+              hwv hs)
+            (StateEquiv.symm (setOwnStorage_storage_store_stateEquiv _ _ _))
+            (returnEquiv_of_encode boolTrueReturnEncoding)
+        · exact (vyperERC20ApproveX_static hF hwv hsz hsize hc hs hreach).reEquivStaticHalt hd
+            hdec (vyperERC20ApproveBodyStatic (startFrame msg state substate g) msg.data hwv hs)
+      · exact (vyperERC20ApproveX_noncanon hF hwv hsz hsize hc hreach).reEquivDecodingFailed hd
+          (vyperERC20Decode_approve_noncanon hsz hc)
+    · exact (vyperERC20ApproveX_guard hF (Or.inr (by omega)) hreach).reEquivDecodingFailed hd
+        (vyperERC20Decode_approve_short hsz4 (by omega))
+  · exact Reasoning.VyperDispatch.RDrev.reEquivOfDispatch hd
+      (fun _ => vyperERC20BodyReverts_nonPayable _ (by simp [erc20Contract]) _ _ hwv)
+      (vyperERC20ApproveX_guard hF (Or.inl hwv) hreach)
 
 end VyperERC20

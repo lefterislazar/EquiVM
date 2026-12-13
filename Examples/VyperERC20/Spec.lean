@@ -17,7 +17,7 @@ For `HashMap`, Vyper derives entries as `keccak256(baseSlot ++ key)`, unlike Sol
 `keccak256(key ++ baseSlot)`.
 -/
 
-open Stele ABI
+open Stele ABI EthLib.Base
 
 namespace VyperERC20
 
@@ -101,34 +101,34 @@ def erc20Contract : ContractDecl :=
         transferTransition,
         ERC20.allowanceTransition ] }
 
-def erc20BalanceOfSlot (owner : KeyValue) : Ethereum.UInt256 :=
-  vyperMappingSlot ⟨0⟩ owner
+def erc20BalanceOfSlot (owner : KeyValue) : U256 :=
+  vyperMappingSlot 0 owner
 
-def erc20AllowanceOwnerSlot (owner : KeyValue) : Ethereum.UInt256 :=
-  vyperMappingSlot ⟨1⟩ owner
+def erc20AllowanceOwnerSlot (owner : KeyValue) : U256 :=
+  vyperMappingSlot 1 owner
 
-def erc20AllowanceSlot (owner spender : KeyValue) : Ethereum.UInt256 :=
+def erc20AllowanceSlot (owner spender : KeyValue) : U256 :=
   vyperMappingSlot (erc20AllowanceOwnerSlot owner) spender
 
 def erc20StorageLayout : StorageLayout :=
   vyperLayout! [erc20StorageDecls]
 
 @[simp] theorem erc20BalanceOfSlot_eq (owner : KeyValue) :
-    erc20BalanceOfSlot owner = vyperMappingSlot ⟨0⟩ owner :=
+    erc20BalanceOfSlot owner = vyperMappingSlot 0 owner :=
   rfl
 
 @[simp] theorem erc20AllowanceOwnerSlot_eq (owner : KeyValue) :
-    erc20AllowanceOwnerSlot owner = vyperMappingSlot ⟨1⟩ owner :=
+    erc20AllowanceOwnerSlot owner = vyperMappingSlot 1 owner :=
   rfl
 
 @[simp] theorem erc20AllowanceSlot_eq (owner spender : KeyValue) :
     erc20AllowanceSlot owner spender =
-      vyperMappingSlot (vyperMappingSlot ⟨1⟩ owner) spender :=
+      vyperMappingSlot (vyperMappingSlot 1 owner) spender :=
   rfl
 
 @[simp] theorem erc20StorageLayout_totalSupply :
     erc20StorageLayout { base := "totalSupply", steps := [] } =
-      some (.leaf (vyperUint256Loc ⟨2⟩)) :=
+      some (.leaf (vyperUint256Loc 2)) :=
   rfl
 
 @[simp] theorem erc20StorageLayout_balanceOf (owner : KeyValue) :
@@ -152,7 +152,7 @@ def vyperERC20Config : Config :=
 
 @[simp] theorem vyperERC20Config_storage_totalSupply :
     vyperERC20Config.storageBackend.locate? { base := "totalSupply", steps := [] } =
-      some (.leaf (vyperUint256Loc ⟨2⟩)) :=
+      some (.leaf (vyperUint256Loc 2)) :=
   rfl
 
 @[simp] theorem vyperERC20Config_storage_balanceOf (owner : KeyValue) :
