@@ -189,6 +189,46 @@ theorem memoryReadBytes_writeWord_of_disjoint {mem : ByteArray} {a : U256} {s k 
       (by rw [size_wordBytes]; exact le_size_grow_word hmod a) (by rw [size_wordBytes]; exact hd),
     memoryReadBytes_grow _ hwin]
 
+/-! ## Words that memory holds
+
+EthLib's `Holds mem a bytes` says memory covers `bytes` at `a` and reads as them.  A memory built by
+MSTOREs is described by the words it holds: MSTORE holds the word it wrote and keeps those it does
+not overlap, and MLOAD of a held word grows nothing and gives the word. -/
+
+/-- MSTORE holds the word it wrote. -/
+theorem holds_writeWord {mem : ByteArray} (hmod : mem.size % 32 = 0) (a w : U256) :
+    Holds (writeWord mem a w) a.toNat (wordBytes w) :=
+  ⟨by rw [size_wordBytes]; exact add_le_size_writeWord hmod a w,
+    by rw [size_wordBytes]; exact memoryReadBytes_writeWord_self hmod a w⟩
+
+/-- MSTORE keeps a range it does not overlap. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.writeWord {mem bytes : ByteArray} {b : Nat} (h : Holds mem b bytes)
+    (hmod : mem.size % 32 = 0) {a : U256} (w : U256)
+    (hd : b + bytes.size ≤ a.toNat ∨ a.toNat + 32 ≤ b) :
+    Holds (Reasoning.Theory.writeWord mem a w) b bytes :=
+  ⟨Nat.le_trans h.1 (le_size_writeWord hmod a w),
+    by rw [memoryReadBytes_writeWord_of_disjoint hmod w h.1 hd, h.2]⟩
+
+/-- Growth keeps every range. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.grow {mem bytes : ByteArray} {b : Nat} (h : Holds mem b bytes)
+    (r : List (U256 × U256)) : Holds (Reasoning.Reach.grow mem r) b bytes :=
+  h.memoryExtend _
+
+/-- MLOAD of a held word grows nothing. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.grow_word {mem : ByteArray} {a v : U256} (h : Holds mem a.toNat (wordBytes v)) :
+    Reasoning.Reach.grow mem [(a, 32)] = mem :=
+  grow_of_le (by have := h.1; rw [size_wordBytes] at this; exact this)
+
+/-- MLOAD of a held word costs nothing for memory. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.growCost_word {mem : ByteArray} {a v : U256} (h : Holds mem a.toNat (wordBytes v)) :
+    growCost mem [(a, 32)] = 0 :=
+  growCost_of_le (by have := h.1; rw [size_wordBytes] at this; exact this)
+
+/-- MLOAD of a held word gives the word: the value `RD.mloadWord` asks for. -/
+theorem _root_.EthLib.Execution.Evm.Logic.Holds.mload {mem : ByteArray} {a v : U256} (h : Holds mem a.toNat (wordBytes v)) :
+    loadWord (memoryReadBytes (Reasoning.Reach.grow mem [(a, 32)]) a.toNat 32) 0 32 = v := by
+  rw [h.grow_word]; exact h.loadWord
+
 /-! ## Scratch memory hashed for mapping slots
 
 solc writes a mapping key at offset 0 and the mapping's slot at offset 32, then hashes the 64

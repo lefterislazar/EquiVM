@@ -174,6 +174,12 @@ theorem u256_mul_two_ofNat (a : U256) : a * 2 = BitVec.ofNat 256 (a.toNat * 2) :
 
 /-! ## The word functions of the instructions -/
 
+/-- ADD, SUB and MUL are the ring operations of `BitVec 256`; simp rewrites the steppers' word
+    functions to them so the `BitVec` arithmetic facts apply. -/
+@[simp] theorem add_eq_add (a b : U256) : add a b = a + b := rfl
+@[simp] theorem sub_eq_sub (a b : U256) : sub a b = a - b := rfl
+@[simp] theorem mul_eq_mul (a b : U256) : mul a b = a * b := rfl
+
 /-- DIV is the quotient of the numbers, and 0 for a divisor of 0. -/
 theorem udiv_toNat (a b : U256) : (div a b).toNat = a.toNat / b.toNat := by
   unfold div
