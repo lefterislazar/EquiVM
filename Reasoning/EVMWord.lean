@@ -50,6 +50,8 @@ theorem pow_lt_size {m : Nat} (h : m < 256) : (2 : Nat) ^ m < 2 ^ 256 :=
 theorem ofNat_pow_toNat {m : Nat} (h : m < 256) : (BitVec.ofNat 256 (2 ^ m)).toNat = 2 ^ m :=
   ulit_toNat' _ (pow_lt_size h)
 
+theorem u256_ofNat_toNat (a : U256) : BitVec.ofNat 256 a.toNat = a := by simp
+
 /-- A word whose number is 0 is the zero word.  (Used to discharge `callvalue = 0` tests.) -/
 theorem uint256_toNat_eq_zero {a : U256} (h : a.toNat = 0) : a = 0 :=
   BitVec.eq_of_toNat_eq (by simp [h])
@@ -312,6 +314,11 @@ theorem slt_ofNat_lit_one_low {n m : Nat} (hm : m < 2 ^ 255) (hlo : n < m) :
   slt_lit_one_low hm (by rw [ulit_toNat' _ (by omega)]; exact hlo)
 
 /-! ## Word equality -/
+
+theorem isZero_eq_zero_of_ne {x : U256} (h : x ≠ 0) : isZero x = 0 := by
+  unfold isZero; exact if_neg h
+
+theorem isZero_zero : isZero (0 : U256) = 1 := by simp [isZero]
 
 /-- EQ of a word with itself is `1`. -/
 theorem uInt256_eq_self (a : U256) : equal a a = 1 := by simp [equal]

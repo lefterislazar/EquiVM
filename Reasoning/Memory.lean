@@ -22,6 +22,33 @@ open EthLib.Base EthLib.Execution.Evm EthLib.Execution.Evm.Logic Reasoning.Reach
 
 namespace Reasoning.Theory
 
+/-! ## Byte arrays -/
+
+theorem byteArray_toList_eq (b : ByteArray) : b.toList = b.data.toList := by
+  show ByteArray.toList.loop b 0 [] = _
+  suffices h : ∀ i r, ByteArray.toList.loop b i r = r.reverse ++ b.data.toList.drop i by
+    simpa using h 0 []
+  intro i r
+  induction i, r using ByteArray.toList.loop.induct (bs := b) with
+  | case1 i r hlt ih =>
+    rw [ByteArray.toList.loop, if_pos hlt, ih, List.reverse_cons, List.append_assoc]
+    congr 1
+    have hi : i < b.data.size := hlt
+    have hlen : i < b.data.toList.length := by rw [Array.length_toList]; exact hi
+    have hget : b.get! i = b.data.toList[i]'hlen := by
+      rw [Array.getElem_toList]; exact getElem!_pos b.data i hi
+    rw [hget, List.singleton_append, List.getElem_cons_drop]
+  | case2 i r hge =>
+    rw [ByteArray.toList.loop, if_neg hge]
+    have : b.data.toList.length ≤ i := by rw [Array.length_toList]; exact Nat.le_of_not_lt hge
+    simp [List.drop_eq_nil_of_le this]
+
+theorem length_toList (b : ByteArray) : b.toList.length = b.size := by
+  rw [byteArray_toList_eq]; rfl
+
+theorem mk_toArray_eq (l : List UInt8) : (⟨l.toArray⟩ : ByteArray) = l.toByteArray := by
+  rw [← List.data_toByteArray]
+
 /-! ## Growth -/
 
 /-- A range inside memory grows nothing. -/
