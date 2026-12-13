@@ -573,3 +573,19 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - The generic `RDrev.reEquivOfDispatch` lives in `VyperDispatch.lean` and should move to
     `Dispatch.lean`. Lemmas to promote: `loadWord_padded`, `dataWords_succ`, the
     `currentWrite_*` backend lemmas.
+- **SimpleAuction** is rebuilt on generated summaries, with its constructor proved
+  (`typedConstructorRefinementNat`), using only the standard axioms. **It is conditional:**
+  `simpleAuctionCorrect`/`simpleAuctionContractCorrect` assume `SimpleAuctionCallsRefine`. That
+  hypothesis covers only the messages that reach the value-sending CALL in `withdraw()` or
+  `auctionEnd()`. On main the theorem was unconditional. *(to discuss: the main open point
+  of the port)*
+  - There is no RD stepper for a value-sending CALL. EthLib's `callStep_value*` assume
+    enough gas and no delegation. This part is fixable on our side.
+  - The deeper issue is the same as Caller's. Stele runs the call's `processMessage` from its
+    own frame, which is `setOwnStorage(startFrame …)` with the initial substate. The EVM frame
+    has `sstoreState` and warm keys. EthLib has no congruence of `processMessage` over
+    `StateEquiv` or the substate, and a re-entering callee can observe warm/cold gas.
+    Options: make Stele's frame at a call be the EVM's frame, or prove the congruence up to
+    gas.
+  - Generator: `--creation-code` must get only the constructor prefix. Given the full creation
+    code, the summaries cover the whole runtime and the check blows up in memory.

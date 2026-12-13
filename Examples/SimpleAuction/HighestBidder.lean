@@ -1,158 +1,97 @@
-import Examples.SimpleAuction.Storage
+import Examples.SimpleAuction.Common
+import Examples.SimpleAuction.RuntimeBlocks_002
+import Reasoning.Storage
 import Reasoning.SteleBody
 
-variable {fork : Ethereum.Fork}
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option maxRecDepth 2000000
+/-! # SimpleAuction — the `highestBidder()` getter -/
 
 namespace SimpleAuction
 
-/-! ## `highestBidder()` getter -/
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open RuntimeBlocks
 
-def highestBidderWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩)
+set_option maxRecDepth 100000
 
-abbrev highestBidderReturnWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  UInt256.land (highestBidderWord σ I) solcAddrMask
+variable {fork : Fork}
 
-theorem simpleAuctionHighestBidderBodyReturns (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩)
-    (hlocals : locals.get? "highestBidder" = none) :
-    ExecTransitionBody fork simpleAuctionConfig simpleAuctionContract evm locals highestBidderGetter.body
-      (.returned { contract := simpleAuctionContract, locals := locals } evm
-        (some [(.address (AccountAddress.ofNat
-          (UInt256.land (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner ⟨2⟩)
-            solcAddrMask).toNat))])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      have her : evalStorageRef simpleAuctionConfig
-          { contract := simpleAuctionContract, locals := locals } evm highestBidderRef =
-          .ok { base := "highestBidder", steps := [] } := by
-        simp [evalStorageRef, evalStorageRefSteps, highestBidderRef, EvalResult.bind, pure, bind]
-      have hty : storageTypeAt? simpleAuctionContract.storage
-          ({ base := "highestBidder", steps := [] } : EvaledStorageRef) =
-          some (.elem .address) := by
-        decide
-      erw [evalExpr_storage_scalar (hbackend := rfl) (t := .address) (hbase := hlocals) (her := her)
-        (hty := hty) (hloc := simpleAuctionConfig_storage_highestBidder),
-        storageLocLoad_address_offset0])
+/-- The word the getter returns: slot 2, masked to an address. -/
+abbrev highestBidderReturnWord (σ : TransactionState) (msg : Message fork) : U256 :=
+  bitwiseAnd (solcSlotWord σ msg 2) solcAddrMask
 
-theorem simpleAuctionHighestBidderSelector_size {I : ExecutionEnv}
-    (hsel : selIs I ⟨#[0x91, 0xf9, 0x01, 0x57]⟩) :
-    4 ≤ I.calldata.size := by
-  have hs := byteArray_size_eq_of_beq hsel
-  have hleft : (⟨#[0x91, 0xf9, 0x01, 0x57]⟩ : ByteArray).size = 4 := rfl
-  rw [hleft, ByteArray.size_extract] at hs
-  omega
+/-- With zero call value, the body returns the address in slot 2. -/
+theorem simpleAuctionHighestBidderBodyReturns {Meter : Type} [GasMeter Meter]
+    [LawfulGasMeter Meter] {imms : Store} (evm : Evm fork Meter) (locals : Store)
+    (h : evm.message.value = 0) (hlocals : locals.get? "highestBidder" = none) :
+    ExecTransitionBody fork simpleAuctionConfig simpleAuctionContract evm locals
+      highestBidderGetter.body
+      (.returned { contract := simpleAuctionContract, locals := locals, immutables := imms } evm
+        (some [(.address (toAddressMasked (bitwiseAnd ((ownStorage evm).load 2) solcAddrMask)))]))
+      imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns
+      (evalExpr_storage_scalar_value (layout := simpleAuctionStorageLayout)
+        (er := { base := "highestBidder", steps := [] }) (hbase := hlocals) (t := .address)
+        (her := by simp [evalStorageRef, evalStorageRefSteps, highestBidderRef, EvalResult.bind,
+          pure, bind])
+        (hty := rfl) (hbackend := rfl) (hloc := simpleAuctionConfig_storage_highestBidder)
+        (storageLocLoad_address_offset0 (ownStorage evm) 2))
+
+section Runs
+
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat}
+include hF
+
+/-- `callvalue = 0`: the getter returns the masked slot-2 word, the state untouched. -/
+theorem simpleAuctionX_highestBidder (hwv : msg.value = 0)
+    (hreach : AtEntry fork msg state substate g 274) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (highestBidderReturnWord state msg)) := by
+  obtain ⟨_, h274⟩ := hreach
+  obtain ⟨_, -, h174⟩ := simpleAuction_block_285 hF (by rd_ov)
+    (simpleAuction_block_274_taken hF (by rd_ov) (by rw [hwv]; decide) h274)
+  have hret := simpleAuctionReturnAddress hF (by simp) h174
+  simp only [solcAddrMask_build'] at hret
+  rwa [show bitwiseAnd (bitwiseAnd solcAddrMask (solcSlotWord state msg 2)) solcAddrMask =
+      highestBidderReturnWord state msg from by
+    rw [u256_land_comm solcAddrMask, solcAddrMask_clean (solcAddrMask_result_canonical _)]] at hret
+
+/-- `callvalue ≠ 0`: the non-payable guard reverts. -/
+theorem simpleAuctionX_highestBidder_nonzero (hwv : msg.value ≠ 0)
+    (hreach : AtEntry fork msg state substate g 274) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h274⟩ := hreach
+  simpleAuction_block_282 hF (by rd_ov)
+    (simpleAuction_block_274_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv) h274)
+
+end Runs
 
 theorem simpleAuctionDispatch_highestBidder {cd : ByteArray}
-    (hsel : ((⟨#[0x91, 0xf9, 0x01, 0x57]⟩ : ByteArray) == cd.extract 0 4) = true) :
+    (hsel : (highestBidderSel == cd.extract 0 4) = true) :
     dispatchMsg simpleAuctionContract cd = some highestBidderGetter := by
-  have hcd : cd.extract 0 4 = (⟨#[0x91, 0xf9, 0x01, 0x57]⟩ : ByteArray) :=
-    (byteArray_eq_of_beq hsel).symm
-  refine dispatchMsg_eq_some_of_split
-    (pre := [bidTransition, withdrawTransition, auctionEndTransition, beneficiaryGetter,
-      auctionEndTimeGetter])
-    (post := [highestBidGetter])
-    rfl rfl ?_ (by rw [selectorOf, simpleAuctionHighestBidderSelectorBytes]; exact hsel)
-  intro t ht
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl | rfl | rfl
-  · rw [selectorOf, simpleAuctionBidSelectorBytes, hcd]; decide
-  · rw [selectorOf, simpleAuctionWithdrawSelectorBytes, hcd]; decide
-  · rw [selectorOf, simpleAuctionAuctionEndSelectorBytes, hcd]; decide
-  · rw [selectorOf, simpleAuctionBeneficiarySelectorBytes, hcd]; decide
-  · rw [selectorOf, simpleAuctionAuctionEndTimeSelectorBytes, hcd]; decide
+  have hcd : cd.extract 0 4 = highestBidderSel := (byteArray_eq_of_beq hsel).symm
+  rw [simpleAuctionDispatch_eq, hcd]; decide +kernel
 
-theorem simpleAuctionDecode_highestBidder {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
-    decodeCalldata (highestBidderGetter.params.map Param.name)
-      (transitionSignature highestBidderGetter).paramTypes I.calldata = some ∅ := by
-  show decodeCalldata [] [] I.calldata = some ∅
-  exact decodeCalldata_empty_ok hsz
-
-theorem simpleAuctionX_highestBidder {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ σ₀ g A I) ⟨274⟩
-      [sel] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork simpleAuctionBytecode g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (highestBidderReturnWord σ I)) := by
-  obtain ⟨_, _, rd274⟩ := hreach
-  have rd285 := evm_run rd274 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨285⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest)]
-  have rd289 := evm_run rd285 with [jumpdest, pop, push1 ⟨2⟩]
-  obtain ⟨_, _, rd290⟩ := rd289.sload (by decide) (by evm_ov)
-  have rd174 := evm_run rd290 with [
-    push2 ⟨174⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd194⟩ := RD.simpleAuctionRoutineEncodeAddress
-    (val := UInt256.land solcAddrMask (highestBidderWord σ I)) (ret := ⟨174⟩) (R := [sel])
-    rd174 (by simp only [List.length_singleton]; omega)
-  have hval : UInt256.land solcAddrMask (highestBidderWord σ I) =
-      UInt256.land (highestBidderWord σ I) solcAddrMask :=
-    u256_land_comm solcAddrMask (highestBidderWord σ I)
-  have hclean :
-      UInt256.land (UInt256.land solcAddrMask (highestBidderWord σ I)) solcAddrMask =
-        UInt256.land (highestBidderWord σ I) solcAddrMask := by
-    rw [hval]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (highestBidderWord σ I))
-  have hret := RD.simpleAuctionReturnOneWord194 (R := [⟨174⟩, sel]) rd194
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [highestBidderReturnWord, hclean] using hret
-
-theorem simpleAuctionHighestBidderX_nonpayable {σ σ₀ A I} {g : Sat256}
-    {sel : UInt256}
-    (hwv : I.weiValue ≠ ⟨0⟩)
-    (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ σ₀ g A I) ⟨274⟩
-      [sel] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork simpleAuctionBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd274⟩ := hreach
-  have rd282 := evm_run rd274 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨285⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd282.revertStub (by decide) (by decide) (by decide) (by simp)
-
-theorem simpleAuctionHighestBidderBody {σ σ₀ A I}
-    {g : UInt256}
-    (hcode : I.code = simpleAuctionBytecode) (_hsize : I.calldata.size < UInt256.size)
-    (hsel : selIs I ⟨#[0x91, 0xf9, 0x01, 0x57]⟩)
-    (hreach : ∃ k C, RD fork simpleAuctionBytecode I (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ⟨274⟩
-      [simpleAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-      σ k C) :
-    runtimeRefinementFor fork simpleAuctionConfig simpleAuctionContract
-      σ σ₀ g A I := by
-  have hsz := simpleAuctionHighestBidderSelector_size hsel
-  have hd := simpleAuctionDispatch_highestBidder (cd := I.calldata) hsel
-  have hdec := simpleAuctionDecode_highestBidder (I := I) hsz
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · have hbody :
-        ExecTransitionBody fork simpleAuctionConfig simpleAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          highestBidderGetter.body
-          (.returned { contract := simpleAuctionContract, locals := ∅ }
-            (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-            (some [(.address (AccountAddress.ofNat (highestBidderReturnWord σ I).toNat))])) := by
-      simpa [highestBidderWord, highestBidderReturnWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using simpleAuctionHighestBidderBodyReturns
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          (by simp only [initState]; exact hwv) (by simp)
-    exact (simpleAuctionX_highestBidder (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionGen hcode hd hdec hbody (by rfl)
-        (returnEquiv_of_encode (solcAddressReturnEncoding (addrTy := addr) rfl (highestBidderWord σ I)))
-  · have hbody :
-        ExecTransitionBody fork simpleAuctionConfig simpleAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          highestBidderGetter.body .reverted := by
-      simpa [highestBidderGetter, initState] using
-        (bodyReverts_nonPayable (cfg := simpleAuctionConfig) (contract := simpleAuctionContract)
-          (evm := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          (locals := (∅ : Store))
-          (rest := [.return [(.storage highestBidderRef)]])
-          (by simp only [initState]; exact hwv))
-    exact (simpleAuctionHighestBidderX_nonpayable (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionRevert hcode hd hdec hbody
+/-- `highestBidder()` refines its transition. -/
+theorem simpleAuctionHighestBidderBody (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hsel : selIs msg highestBidderSel) (hreach : AtEntry fork msg state substate g 274) :
+    runtimeRefinementFor fork simpleAuctionConfig simpleAuctionContract msg state substate g
+      held := by
+  have hsz := selIs_size rfl hsel
+  have hd := simpleAuctionDispatch_highestBidder hsel
+  have hdec : decodeCalldata (highestBidderGetter.params.map Param.name)
+      (transitionSignature highestBidderGetter).paramTypes msg.data = some ∅ :=
+    decodeCalldata_empty_ok hsz
+  by_cases hwv : msg.value = 0
+  · have hbody := simpleAuctionHighestBidderBodyReturns (imms := ∅)
+      (startFrame msg state substate g) ∅ hwv (by simp)
+    rw [storage_initState_load] at hbody
+    exact (simpleAuctionX_highestBidder hF hwv hreach).reEquivExecution hd hdec hbody
+      (returnEquiv_of_encode (solcAddressReturnEncoding _))
+  · exact (simpleAuctionX_highestBidder_nonzero hF hwv hreach).reEquivExecutionRevert hd hdec
+      (bodyReverts_nonPayable hwv)
 
 end SimpleAuction

@@ -1,5 +1,6 @@
 import Stele.Semantics
 import Stele.SolidityLayout
+import Stele.SolidityStorage
 import Stele.MetaSolidityLayout
 
 /-!
@@ -25,7 +26,8 @@ The generated storage layout matches the deployed solc bytecode: scalar slots 0.
 The external-call ABI uses the generic empty-call helper.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI EthLib.Base
+open EthLib.Execution.Evm (wordBytes)
 
 namespace SimpleAuction
 
@@ -171,20 +173,20 @@ def simpleAuctionContract : ContractDecl :=
 
 /-! ## Generated storage layout -/
 
-def simpleAuctionUint256Loc (slot : Ethereum.UInt256) : StorageLoc :=
+def simpleAuctionUint256Loc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
 
-def simpleAuctionAddrLoc (slot : Ethereum.UInt256) : StorageLoc :=
+def simpleAuctionAddrLoc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 20, hbound := by decide, type := .address }
 
-def simpleAuctionBoolLoc (slot : Ethereum.UInt256) : StorageLoc :=
+def simpleAuctionBoolLoc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 1, hbound := by decide, type := .bool }
 
-def simpleAuctionMappingSlot (key baseSlot : Ethereum.UInt256) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (KEC (key.toByteArray ++ baseSlot.toByteArray))
+def simpleAuctionMappingSlot (key baseSlot : U256) : U256 :=
+  EthLib.Execution.Evm.keccak (wordBytes key ++ wordBytes baseSlot)
 
-def pendingReturnsSlot (owner : KeyValue) : Ethereum.UInt256 :=
-  simpleAuctionMappingSlot (keyValueToWord owner) ⟨4⟩
+def pendingReturnsSlot (owner : KeyValue) : U256 :=
+  simpleAuctionMappingSlot (keyValueToWord owner) 4
 
 def simpleAuctionStorageLayout : StorageLayout :=
   solidityLayout! [([] : List StructDecl)] [storageDecls]
@@ -199,22 +201,22 @@ def simpleAuctionConfig : Config :=
 
 @[simp] theorem simpleAuctionConfig_storage_beneficiary :
     simpleAuctionConfig.storageBackend.locate? { base := "beneficiary", steps := [] } =
-      some (.leaf (SimpleAuction.simpleAuctionAddrLoc ⟨0⟩)) :=
+      some (.leaf (SimpleAuction.simpleAuctionAddrLoc 0)) :=
   rfl
 
 @[simp] theorem simpleAuctionConfig_storage_auctionEndTime :
     simpleAuctionConfig.storageBackend.locate? { base := "auctionEndTime", steps := [] } =
-      some (.leaf (SimpleAuction.simpleAuctionUint256Loc ⟨1⟩)) :=
+      some (.leaf (SimpleAuction.simpleAuctionUint256Loc 1)) :=
   rfl
 
 @[simp] theorem simpleAuctionConfig_storage_highestBidder :
     simpleAuctionConfig.storageBackend.locate? { base := "highestBidder", steps := [] } =
-      some (.leaf (SimpleAuction.simpleAuctionAddrLoc ⟨2⟩)) :=
+      some (.leaf (SimpleAuction.simpleAuctionAddrLoc 2)) :=
   rfl
 
 @[simp] theorem simpleAuctionConfig_storage_highestBid :
     simpleAuctionConfig.storageBackend.locate? { base := "highestBid", steps := [] } =
-      some (.leaf (SimpleAuction.simpleAuctionUint256Loc ⟨3⟩)) :=
+      some (.leaf (SimpleAuction.simpleAuctionUint256Loc 3)) :=
   rfl
 
 @[simp] theorem simpleAuctionConfig_storage_pendingReturns (owner : KeyValue) :
@@ -224,5 +226,5 @@ def simpleAuctionConfig : Config :=
 
 @[simp] theorem simpleAuctionConfig_storage_ended :
     simpleAuctionConfig.storageBackend.locate? { base := "ended", steps := [] } =
-      some (.leaf (SimpleAuction.simpleAuctionBoolLoc ⟨5⟩)) :=
+      some (.leaf (SimpleAuction.simpleAuctionBoolLoc 5)) :=
   rfl
