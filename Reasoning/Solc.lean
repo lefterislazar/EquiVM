@@ -886,6 +886,11 @@ theorem solcAddressReturnEncoding (w : U256) :
         decide)
     (by simp [encodeABIValue?, encodeABIWord?, solcAddrMask_toU256])
 
+/-- The executing account's address word is left unchanged by the solc address mask. -/
+theorem solcTargetWord_clean (msg : Message fork) :
+    bitwiseAnd msg.currentTarget.toU256 solcAddrMask = msg.currentTarget.toU256 :=
+  solcAddrMask_clean (Address.toNat_toU256_lt _)
+
 /-- An address depends only on the low 160 bits of its word, so applying solc's address-cleanup
     mask first gives the same address. -/
 theorem solcAddressValue_masked (w : U256) :

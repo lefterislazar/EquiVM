@@ -286,3 +286,11 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
 - **Inlined address decoder**: the 19 per-pc `solcInlinedDecodeAddrPcN` defs became one
   `solcInlinedDecodeAddrHeadWf` with literal offsets; the jump target is `pc + 22`, needing
   `pc + 22 < 2^256` to identify the pushed word with the Nat pc.
+- **Solc Theory tail dropped** (old memory model only): the `m_return_*`/`m_copy_*` active-word
+  counts (`MachineState.M`; memory size is now the `ByteArray` size), the `readWithPadding`/KEC
+  slot facts (`twoWordHashMem_solcMappingSlot*`, `wordAt0Mem_*`, `wordAt32Mem_*`,
+  `twoWordHashMemAt_slot`, `nestedHashMem_*`, `scratchMem_mload64`; KECCAK256 now goes through
+  `RD.keccakHolds`), `solcErrorStringMem*_size_grown`, `shortL1/L2_size`. `sourceWord_canonical`
+  and `addressValue_masked` were duplicates of `solcSourceWord_canonical`/`solcAddressValue_masked`;
+  `codeOwnerWord_clean` is now `solcTargetWord_clean`; `addressValueTransport` is subsumed by
+  `toAddressMasked_toU256`.
