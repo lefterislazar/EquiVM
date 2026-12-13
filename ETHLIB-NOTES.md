@@ -434,3 +434,14 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     likely dead. *(drop once SolcRoutines/StringStoreLite are ported?)*
   - **The zero address is `toAddressMasked 0`.** EthLib has no named zero `Address`.
     *(add one?)*
+- **StorageLoops is rebuilt on `sstoreState`.** The loops are equalities of states. Matching
+  Stele still goes through `clearSolidityBytesDataWordsFrom_stateEquiv`.
+  - Open points:
+  - **The copy loop reads from memory as it was before the loop.** The EVM's MLOAD reads memory
+    grown at each step. The two agree because growing only appends zeros, but a "loadWord over
+    grow" lemma is still missing from Memory. *(to discuss: add it, or state the loop over grown
+    memory?)*
+  - **No active-word count.** `longDataWordsLoopAw*` is dropped (§10). StringStoreLite's
+    `*_setHelper_*` and `*MloadCost*` lemmas need restating over memory size and `growCost`.
+  - **`longDataWordsForwardFrom_absent_same` is dropped:** `sstoreState` writes even without an
+    account.
