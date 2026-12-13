@@ -8,33 +8,33 @@ buffer by a chronological list of 32-byte word writes.  The single-write byte fa
 `Reasoning.Memory`; this file composes them over a write list.
 -/
 
-open Ethereum Ethereum.EVM Stele ABI
+open EthLib.Base EthLib.Execution.Evm Stele ABI
 
 namespace Reasoning.Theory
 
 /-- A single EVM-style 32-byte word write. -/
-def writeWord (mem : ByteArray) (off : Nat) (word : UInt256) : ByteArray :=
-  (UInt256.toByteArray word).write 0 mem off 32
+def writeWord (mem : ByteArray) (off : Nat) (word : U256) : ByteArray :=
+  (wordBytes word).write 0 mem off 32
 
 /-- Chronological cascade of 32-byte word writes. -/
-def writeCascade (mem : ByteArray) : List (Nat × UInt256) → ByteArray
+def writeCascade (mem : ByteArray) : List (Nat × U256) → ByteArray
   | [] => mem
   | (off, word) :: rest => writeCascade (writeWord mem off word) rest
 
 /-- The expected memory size after the same chronological cascade, ignoring byte contents. -/
-def writeCascadeSize : Nat → List (Nat × UInt256) → Nat
+def writeCascadeSize : Nat → List (Nat × U256) → Nat
   | size, [] => size
   | size, (off, _) :: rest => writeCascadeSize (max size (off + 32)) rest
 
 /-- No word write in the cascade wraps the platform `USize` gap. -/
-def WriteGapsOk : Nat → List (Nat × UInt256) → Prop
+def WriteGapsOk : Nat → List (Nat × U256) → Prop
   | _, [] => True
   | size, (off, _) :: rest =>
       off - size < USize.size ∧ WriteGapsOk (max size (off + 32)) rest
 
 /-- A read window is disjoint from every write in the cascade and already lies inside the memory
     available at each step. -/
-def WindowDisjointFromWrites : Nat → Nat → Nat → List (Nat × UInt256) → Prop
+def WindowDisjointFromWrites : Nat → Nat → Nat → List (Nat × U256) → Prop
   | _, _, _, [] => True
   | size, read, len, (off, _) :: rest =>
       off - size < USize.size ∧
@@ -45,11 +45,11 @@ def WindowDisjointFromWrites : Nat → Nat → Nat → List (Nat × UInt256) →
 @[simp] theorem writeCascade_nil (mem : ByteArray) :
     writeCascade mem [] = mem := rfl
 
-@[simp] theorem writeCascade_cons (mem : ByteArray) (off : Nat) (word : UInt256)
-    (rest : List (Nat × UInt256)) :
+@[simp] theorem writeCascade_cons (mem : ByteArray) (off : Nat) (word : U256)
+    (rest : List (Nat × U256)) :
     writeCascade mem ((off, word) :: rest) = writeCascade (writeWord mem off word) rest := rfl
 
-theorem writeCascade_append (mem : ByteArray) (before after : List (Nat × UInt256)) :
+theorem writeCascade_append (mem : ByteArray) (before after : List (Nat × U256)) :
     writeCascade mem (before ++ after) = writeCascade (writeCascade mem before) after := by
   induction before generalizing mem with
   | nil => rfl
@@ -60,12 +60,12 @@ theorem writeCascade_append (mem : ByteArray) (before after : List (Nat × UInt2
 @[simp] theorem writeCascadeSize_nil (size : Nat) :
     writeCascadeSize size [] = size := rfl
 
-@[simp] theorem writeCascadeSize_cons (size off : Nat) (word : UInt256)
-    (rest : List (Nat × UInt256)) :
+@[simp] theorem writeCascadeSize_cons (size off : Nat) (word : U256)
+    (rest : List (Nat × U256)) :
     writeCascadeSize size ((off, word) :: rest) =
       writeCascadeSize (max size (off + 32)) rest := rfl
 
-theorem writeWord_size (mem : ByteArray) (off : Nat) (word : UInt256)
+theorem writeWord_size (mem : ByteArray) (off : Nat) (word : U256)
     (hgap : off - mem.size < USize.size) :
     (writeWord mem off word).size = max mem.size (off + 32) := by
   unfold writeWord
@@ -80,7 +80,7 @@ theorem writeWord_size (mem : ByteArray) (off : Nat) (word : UInt256)
       toByteArray_size]
     omega
 
-theorem writeCascade_size (mem : ByteArray) (writes : List (Nat × UInt256))
+theorem writeCascade_size (mem : ByteArray) (writes : List (Nat × U256))
     (hok : WriteGapsOk mem.size writes) :
     (writeCascade mem writes).size = writeCascadeSize mem.size writes := by
   induction writes generalizing mem with
@@ -98,7 +98,7 @@ theorem writeCascade_size (mem : ByteArray) (writes : List (Nat × UInt256))
         _ = writeCascadeSize (max mem.size (off + 32)) rest := by rw [hsize]
 
 theorem writeCascade_size_of_base
-    (mem : ByteArray) (writes : List (Nat × UInt256)) {base out : Nat}
+    (mem : ByteArray) (writes : List (Nat × U256)) {base out : Nat}
     (hbase : mem.size = base)
     (hok : WriteGapsOk base writes)
     (hsize : writeCascadeSize base writes = out) :
@@ -107,7 +107,7 @@ theorem writeCascade_size_of_base
   rw [writeCascade_size mem writes hok', hbase, hsize]
 
 theorem writeWord_read_preserved_len
-    (mem : ByteArray) (off read len : Nat) (word : UInt256)
+    (mem : ByteArray) (off read len : Nat) (word : U256)
     (hgap : off - mem.size < USize.size)
     (hdisj :
       (read + len ≤ off ∧ read + len ≤ mem.size) ∨
@@ -123,7 +123,7 @@ theorem writeWord_read_preserved_len
       habove.1 habove.2 hpos hlen64
 
 theorem writeWord_read_preserved
-    (mem : ByteArray) (off read : Nat) (word : UInt256)
+    (mem : ByteArray) (off read : Nat) (word : U256)
     (hgap : off - mem.size < USize.size)
     (hdisj :
       (read + 32 ≤ off ∧ read + 32 ≤ mem.size) ∨
@@ -132,23 +132,23 @@ theorem writeWord_read_preserved
   writeWord_read_preserved_len mem off read 32 word hgap hdisj (by norm_num) (by norm_num)
 
 theorem writeWord_read_window
-    (mem : ByteArray) (off start len : Nat) (word : UInt256)
+    (mem : ByteArray) (off start len : Nat) (word : U256)
     (hwithin : start + len ≤ 32) (hpos : 0 < len) (hlen64 : len < 2 ^ 64)
     (hgap : off - mem.size < USize.size) :
     (writeWord mem off word).readWithPadding (off + start) len =
-      (UInt256.toByteArray word).extract start (start + len) := by
+      (wordBytes word).extract start (start + len) := by
   unfold writeWord
   exact toByteArray_write_read_window_of_gap word mem off start len hwithin hpos hlen64 hgap
 
-theorem writeWord_read_back (mem : ByteArray) (off : Nat) (word : UInt256)
+theorem writeWord_read_back (mem : ByteArray) (off : Nat) (word : U256)
     (hgap : off - mem.size < USize.size) :
-    (writeWord mem off word).readWithPadding off 32 = UInt256.toByteArray word := by
-  change (writeWord mem off word).readWithPadding (off + 0) 32 = UInt256.toByteArray word
+    (writeWord mem off word).readWithPadding off 32 = wordBytes word := by
+  change (writeWord mem off word).readWithPadding (off + 0) 32 = wordBytes word
   rw [writeWord_read_window mem off 0 32 word (by norm_num) (by norm_num) (by norm_num) hgap]
   exact toByteArray_extract_all word
 
 theorem writeCascade_read_preserved_len
-    (mem : ByteArray) (writes : List (Nat × UInt256)) (read len : Nat)
+    (mem : ByteArray) (writes : List (Nat × U256)) (read len : Nat)
     (hwin : WindowDisjointFromWrites mem.size read len writes)
     (hpos : 0 < len) (hlen64 : len < 2 ^ 64) :
     (writeCascade mem writes).readWithPadding read len = mem.readWithPadding read len := by
@@ -164,27 +164,27 @@ theorem writeCascade_read_preserved_len
       exact writeWord_read_preserved_len mem off read len word hgap hdisj hpos hlen64
 
 theorem writeCascade_read_preserved
-    (mem : ByteArray) (writes : List (Nat × UInt256)) (read : Nat)
+    (mem : ByteArray) (writes : List (Nat × U256)) (read : Nat)
     (hwin : WindowDisjointFromWrites mem.size read 32 writes) :
     (writeCascade mem writes).readWithPadding read 32 = mem.readWithPadding read 32 :=
   writeCascade_read_preserved_len mem writes read 32 hwin (by norm_num) (by norm_num)
 
 theorem writeCascade_read_preserved_of_base
-    (mem : ByteArray) (writes : List (Nat × UInt256)) {base read : Nat}
+    (mem : ByteArray) (writes : List (Nat × U256)) {base read : Nat}
     (hbase : mem.size = base)
     (hwin : WindowDisjointFromWrites base read 32 writes) :
     (writeCascade mem writes).readWithPadding read 32 = mem.readWithPadding read 32 := by
   exact writeCascade_read_preserved mem writes read (by simpa [hbase] using hwin)
 
 theorem writeCascade_read_window_of_head
-    (mem : ByteArray) (off start len : Nat) (word : UInt256)
-    (rest : List (Nat × UInt256))
+    (mem : ByteArray) (off start len : Nat) (word : U256)
+    (rest : List (Nat × U256))
     (hgap : off - mem.size < USize.size)
     (hlater :
       WindowDisjointFromWrites (max mem.size (off + 32)) (off + start) len rest)
     (hwithin : start + len ≤ 32) (hpos : 0 < len) (hlen64 : len < 2 ^ 64) :
     (writeCascade mem ((off, word) :: rest)).readWithPadding (off + start) len =
-      (UInt256.toByteArray word).extract start (start + len) := by
+      (wordBytes word).extract start (start + len) := by
   rw [writeCascade_cons]
   have hsize : (writeWord mem off word).size = max mem.size (off + 32) :=
     writeWord_size mem off word hgap
@@ -193,36 +193,36 @@ theorem writeCascade_read_window_of_head
   exact writeWord_read_window mem off start len word hwithin hpos hlen64 hgap
 
 theorem writeCascade_read_word_of_head
-    (mem : ByteArray) (off : Nat) (word : UInt256) (rest : List (Nat × UInt256))
+    (mem : ByteArray) (off : Nat) (word : U256) (rest : List (Nat × U256))
     (hgap : off - mem.size < USize.size)
     (hlater : WindowDisjointFromWrites (max mem.size (off + 32)) off 32 rest) :
     (writeCascade mem ((off, word) :: rest)).readWithPadding off 32 =
-      UInt256.toByteArray word := by
+      wordBytes word := by
   change (writeCascade mem ((off, word) :: rest)).readWithPadding (off + 0) 32 =
-    UInt256.toByteArray word
+    wordBytes word
   rw [writeCascade_read_window_of_head mem off 0 32 word rest hgap hlater
     (by norm_num) (by norm_num) (by norm_num)]
   exact toByteArray_extract_all word
 
 theorem writeCascade_read_word_of_head_of_base
-    (mem : ByteArray) {base off : Nat} (word : UInt256) (rest : List (Nat × UInt256))
+    (mem : ByteArray) {base off : Nat} (word : U256) (rest : List (Nat × U256))
     (hbase : mem.size = base)
     (hgap : off - base < USize.size)
     (hlater : WindowDisjointFromWrites (max base (off + 32)) off 32 rest) :
     (writeCascade mem ((off, word) :: rest)).readWithPadding off 32 =
-      UInt256.toByteArray word := by
+      wordBytes word := by
   exact writeCascade_read_word_of_head mem off word rest
     (by simpa [hbase] using hgap)
     (by simpa [hbase] using hlater)
 
 theorem writeCascade_mload_word_of_head
-    (mem : ByteArray) (off : Nat) (offWord word : UInt256) (rest : List (Nat × UInt256))
+    (mem : ByteArray) (off : Nat) (offWord word : U256) (rest : List (Nat × U256))
     (hgap : off - mem.size < USize.size)
     (hlater : WindowDisjointFromWrites (max mem.size (off + 32)) off 32 rest)
     (hoffWord : offWord.toNat = off)
     (hmem : off < (writeCascade mem ((off, word) :: rest)).size) :
-    (if offWord.toNat ≥ (writeCascade mem ((off, word) :: rest)).size then ⟨0⟩
-     else UInt256.ofNat
+    (if offWord.toNat ≥ (writeCascade mem ((off, word) :: rest)).size then (0 : U256)
+     else BitVec.ofNat 256
        (fromByteArrayBigEndian
         ((writeCascade mem ((off, word) :: rest)).readWithPadding offWord.toNat 32))) = word := by
   apply mloadWordValue_of_readWithPadding
@@ -236,13 +236,13 @@ end Reasoning.Theory
 
 namespace Reasoning.Theory
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory
 
 set_option autoImplicit false
 set_option maxRecDepth 2000000
 set_option maxHeartbeats 2000000
 
-theorem writeWord_sparse_eq (mem : ByteArray) (off : Nat) (word : UInt256)
+theorem writeWord_sparse_eq (mem : ByteArray) (off : Nat) (word : U256)
     (hoff : mem.size ≤ off) :
     writeWord mem off word = mem ++ ByteArray.zeroes (off - mem.size) ++ word.toByteArray := by
   have hsz : word.toByteArray.data.size = 32 := word.toByteArrayWithSizeProof.2
@@ -266,7 +266,7 @@ theorem writeWord_sparse_eq (mem : ByteArray) (off : Nat) (word : UInt256)
     Array.extract_eq_self_of_le (show word.toByteArray.data.size ≤ 0 + (32 + 0) by rw [hsz]),
     Array.extract_eq_empty_of_le (by rw [hdsz]; omega), Array.append_empty]
 
-theorem writeWord_sparse_size (mem : ByteArray) (off : Nat) (word : UInt256) :
+theorem writeWord_sparse_size (mem : ByteArray) (off : Nat) (word : U256) :
     (writeWord mem off word).size = max mem.size (off + 32) := by
   by_cases hle : off ≤ mem.size
   · exact writeWord_size mem off word (by have hu := lt_usize 0 (by decide); omega)
@@ -274,7 +274,7 @@ theorem writeWord_sparse_size (mem : ByteArray) (off : Nat) (word : UInt256) :
       ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size]
     omega
 
-theorem writeWord_sparse_read_preserved (mem : ByteArray) (off read : Nat) (word : UInt256)
+theorem writeWord_sparse_read_preserved (mem : ByteArray) (off read : Nat) (word : U256)
     (hdisj : (read + 32 ≤ off ∧ read + 32 ≤ mem.size) ∨
       (off + 32 ≤ read ∧ read + 32 ≤ mem.size)) :
     (writeWord mem off word).readWithPadding read 32 = mem.readWithPadding read 32 := by
@@ -291,7 +291,7 @@ theorem writeWord_sparse_read_preserved (mem : ByteArray) (off read : Nat) (word
       omega), extract_append_left _ _ _ _ hread]
     exact (readWithPadding_eq_extract _ read hread).symm
 
-theorem writeWord_sparse_read_window (mem : ByteArray) (off start len : Nat) (word : UInt256)
+theorem writeWord_sparse_read_window (mem : ByteArray) (off start len : Nat) (word : U256)
     (hwithin : start + len ≤ 32) (hpos : 0 < len) (hlen : len < 2 ^ 64) :
     (writeWord mem off word).readWithPadding (off + start) len =
       word.toByteArray.extract start (start + len) := by
@@ -308,7 +308,7 @@ theorem writeWord_sparse_read_window (mem : ByteArray) (off start len : Nat) (wo
     rw [extract_append_right_window _ _ _ _ (by rw [hprefix]; omega), hprefix]
     congr 1 <;> omega
 
-theorem writeWord_sparse_read_back (mem : ByteArray) (off : Nat) (word : UInt256) :
+theorem writeWord_sparse_read_back (mem : ByteArray) (off : Nat) (word : U256) :
     (writeWord mem off word).readWithPadding off 32 = word.toByteArray := by
   have h := writeWord_sparse_read_window mem off 0 32 word (by decide) (by decide) (by decide)
   simpa only [Nat.add_zero, Nat.zero_add,
@@ -316,7 +316,7 @@ theorem writeWord_sparse_read_back (mem : ByteArray) (off : Nat) (word : UInt256
       rw [← toByteArray_size word]
       exact byteArray_extract_self _] using h
 
-theorem sparseCascade_read_below (mem : ByteArray) (writes : List (Nat × UInt256)) (read : Nat)
+theorem sparseCascade_read_below (mem : ByteArray) (writes : List (Nat × U256)) (read : Nat)
     (hin : read + 32 ≤ mem.size) (hbelow : ∀ w ∈ writes, read + 32 ≤ w.1) :
     (writeCascade mem writes).readWithPadding read 32 = mem.readWithPadding read 32 := by
   induction writes generalizing mem with
@@ -330,23 +330,23 @@ theorem sparseCascade_read_below (mem : ByteArray) (writes : List (Nat × UInt25
     exact writeWord_sparse_read_preserved mem w.1 read w.2
       (Or.inl ⟨hbelow w List.mem_cons_self, hin⟩)
 
-theorem sparseCascade_read_word (mem : ByteArray) (off : Nat) (word : UInt256)
-    (rest : List (Nat × UInt256)) (hlater : ∀ w ∈ rest, off + 32 ≤ w.1) :
+theorem sparseCascade_read_word (mem : ByteArray) (off : Nat) (word : U256)
+    (rest : List (Nat × U256)) (hlater : ∀ w ∈ rest, off + 32 ≤ w.1) :
     (writeCascade mem ((off, word) :: rest)).readWithPadding off 32 = word.toByteArray := by
   rw [writeCascade_cons, sparseCascade_read_below _ rest off
     (by rw [writeWord_sparse_size]; exact Nat.le_max_right _ _) hlater]
   exact writeWord_sparse_read_back _ _ _
 
 /-- A low read `[read, read+32)` is unchanged by a later word write at `off ≥ read+32`. -/
-theorem writeWord_read_preserved_below_of_read {mem : ByteArray} {off read : Nat} {word w : UInt256}
-    (hbase : mem.readWithPadding read 32 = UInt256.toByteArray w)
+theorem writeWord_read_preserved_below_of_read {mem : ByteArray} {off read : Nat} {word w : U256}
+    (hbase : mem.readWithPadding read 32 = wordBytes w)
     (hsz : read + 32 ≤ mem.size) (_hoff : mem.size ≤ off) (hgap : off - mem.size < USize.size)
     (hro : read + 32 ≤ off) :
-    (writeWord mem off word).readWithPadding read 32 = UInt256.toByteArray w := by
+    (writeWord mem off word).readWithPadding read 32 = wordBytes w := by
   rw [writeWord_read_preserved mem off read word hgap (Or.inl ⟨hro, hsz⟩)]; exact hbase
 
 theorem writeCascade_extract_preserved_len
-    (mem : ByteArray) (writes : List (Nat × UInt256)) (read len : Nat)
+    (mem : ByteArray) (writes : List (Nat × U256)) (read len : Nat)
     (hwin : WindowDisjointFromWrites mem.size read len writes)
     (hpos : 0 < len) (hlen64 : len < 2 ^ 64)
     (hout : read + len ≤ (writeCascade mem writes).size)
@@ -358,14 +358,14 @@ theorem writeCascade_extract_preserved_len
   exact writeCascade_read_preserved_len mem writes read len hwin hpos hlen64
 
 theorem writeCascade_size_of_eq
-    (base : ByteArray) (writes : List (Nat × UInt256)) (baseSize finalSize : Nat)
+    (base : ByteArray) (writes : List (Nat × U256)) (baseSize finalSize : Nat)
     (hbase : base.size = baseSize) (hgaps : WriteGapsOk base.size writes)
     (hwritesSize : writeCascadeSize baseSize writes = finalSize) :
     (writeCascade base writes).size = finalSize := by
   rw [writeCascade_size base writes hgaps, hbase]
   exact hwritesSize
 
-theorem writeWord_read64_preserved_of_ge96 {mem : ByteArray} {off : Nat} {word : UInt256}
+theorem writeWord_read64_preserved_of_ge96 {mem : ByteArray} {off : Nat} {word : U256}
     (hsize : 96 ≤ mem.size) (hoff : 96 ≤ off) (hgap : off - mem.size < USize.size) :
     (writeWord mem off word).readWithPadding 64 32 =
       mem.readWithPadding 64 32 := by
@@ -373,7 +373,7 @@ theorem writeWord_read64_preserved_of_ge96 {mem : ByteArray} {off : Nat} {word :
     Reasoning.Theory.writeWord_read_preserved mem off 64 word hgap
       (Or.inl ⟨by omega, by omega⟩)
 
-theorem writeWord_read_preserved_of_disjoint {mem : ByteArray} {off read : Nat} {word : UInt256}
+theorem writeWord_read_preserved_of_disjoint {mem : ByteArray} {off read : Nat} {word : U256}
     (hgap : off - mem.size < USize.size)
     (hdisj :
       (read + 32 ≤ off ∧ read + 32 ≤ mem.size) ∨
@@ -384,7 +384,7 @@ theorem writeWord_read_preserved_of_disjoint {mem : ByteArray} {off read : Nat} 
     Reasoning.Theory.writeWord_read_preserved mem off read word hgap hdisj
 
 theorem writeWord_read_preserved_len_of_disjoint {mem : ByteArray} {off read len : Nat}
-    {word : UInt256}
+    {word : U256}
     (hgap : off - mem.size < USize.size)
     (hdisj :
       (read + len ≤ off ∧ read + len ≤ mem.size) ∨
@@ -396,17 +396,17 @@ theorem writeWord_read_preserved_len_of_disjoint {mem : ByteArray} {off read len
     Reasoning.Theory.writeWord_read_preserved_len mem off read len word hgap hdisj hpos hlen64
 
 abbrev twoWordHashMemAt
-    (mem : ByteArray) (key slot : UInt256) : ByteArray :=
+    (mem : ByteArray) (key slot : U256) : ByteArray :=
   writeWord (writeWord mem 0 key) 32 slot
 
 /-- The store's output buffer keeps the free pointer at `[64,96)` (writes at `[0,64)` and `[128,164)`
     don't touch it). -/
-theorem twoWordHashMem_read64_preserve (key slot : UInt256) {mem : ByteArray} (h : 96 ≤ mem.size)
-    (hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
-    (twoWordHashMem key slot mem).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
+theorem twoWordHashMem_read64_preserve (key slot : U256) {mem : ByteArray} (h : 96 ≤ mem.size)
+    (hread64 : mem.readWithPadding 64 32 = wordBytes (128 : U256)) :
+    (twoWordHashMem key slot mem).readWithPadding 64 32 = wordBytes (128 : U256) := by
   unfold twoWordHashMem wordAt32Mem wordAt0Mem
-  have hinner : ((UInt256.toByteArray key).write 0 mem 0 32).size = mem.size := by
-    rw [write32_eq (UInt256.toByteArray key) mem 0 (by rw [toByteArray_size]) (by omega),
+  have hinner : ((wordBytes key).write 0 mem 0 32).size = mem.size := by
+    rw [write32_eq (wordBytes key) mem 0 (by rw [toByteArray_size]) (by omega),
       ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
       ByteArray.size_extract, toByteArray_size]
     omega
@@ -415,7 +415,7 @@ theorem twoWordHashMem_read64_preserve (key slot : UInt256) {mem : ByteArray} (h
     write32_read_above _ _ 0 64 (by rw [toByteArray_size]) (by omega) (by omega) (by omega),
       hread64]
 
-theorem twoWordHashMem_size_ge_64_of_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_size_ge_64_of_ge {mem : ByteArray} (key slot : U256)
     (_hmem : 64 ≤ mem.size) :
     64 ≤ (twoWordHashMem key slot mem).size := by
   have hword0 : 32 ≤ (wordAt0Mem key mem).size := by
@@ -425,15 +425,15 @@ theorem twoWordHashMem_size_ge_64_of_ge {mem : ByteArray} (key slot : UInt256)
     toByteArray_write_size_ge_off_add32 slot (wordAt0Mem key mem) 32
       (lt_usize (32 - (wordAt0Mem key mem).size) (by omega))
 
-theorem twoWordHashMem_size_of_ge_64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_size_of_ge_64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).size = mem.size := by
   exact Reasoning.Theory.twoWordHashMem_size_of_ge_64' key slot hmem
 
-theorem twoWordHashMem_read0_of_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_of_ge {mem : ByteArray} (key slot : U256)
     (_hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 32 =
-      UInt256.toByteArray key := by
+      wordBytes key := by
   unfold twoWordHashMem wordAt32Mem
   rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
       (by
@@ -446,10 +446,10 @@ theorem twoWordHashMem_read0_of_ge {mem : ByteArray} (key slot : UInt256)
   rw [write32_read_back _ _ 0 (by rw [toByteArray_size]) (by omega)]
   rw [toByteArray_extract_all]
 
-theorem twoWordHashMem_read32_of_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read32_of_ge {mem : ByteArray} (key slot : U256)
     (_hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 32 32 =
-      UInt256.toByteArray slot := by
+      wordBytes slot := by
   unfold twoWordHashMem wordAt32Mem
   rw [write32_read_back _ _ 32 (by rw [toByteArray_size])
       (by
@@ -460,33 +460,33 @@ theorem twoWordHashMem_read32_of_ge {mem : ByteArray} (key slot : UInt256)
   rw [toByteArray_extract_all]
 
 set_option maxHeartbeats 800000 in
-theorem twoWordHashMem_read0_64_of_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_64_of_ge {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray slot := by
+      wordBytes key ++ wordBytes slot := by
   rw [byteArray_readWithPadding_split _ 0 32 32 (by norm_num) (by norm_num)
       (by norm_num) (by norm_num) (by norm_num)
       (twoWordHashMem_size_ge_64_of_ge key slot hmem)]
   rw [twoWordHashMem_read0_of_ge key slot hmem, twoWordHashMem_read32_of_ge key slot hmem]
 
-theorem twoWordHashMem_read64_of_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read64_of_ge {mem : ByteArray} (key slot : U256)
     (hmem : 96 ≤ mem.size)
-    (hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
+    (hread64 : mem.readWithPadding 64 32 = wordBytes (128 : U256)) :
     (twoWordHashMem key slot mem).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
+      wordBytes (128 : U256) := by
   exact Reasoning.Theory.twoWordHashMem_read64_of_ge_96 key slot hmem hread64
 
 theorem wordAt32TwoWordHashMem_read0_64 {mem : ByteArray}
-    (key oldSlot newSlot : UInt256) (hmem : mem.size = 96) :
+    (key oldSlot newSlot : U256) (hmem : mem.size = 96) :
     (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray newSlot := by
+      wordBytes key ++ wordBytes newSlot := by
   rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
       (by
         rw [wordAt32Mem_size_96 newSlot (twoWordHashMem_size_96 key oldSlot hmem)]
         omega)]
   have hleft :
       (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).extract 0 32 =
-        UInt256.toByteArray key := by
+        wordBytes key := by
     rw [← readWithPadding_eq_extract _ 0
         (by
           rw [wordAt32Mem_size_96 newSlot (twoWordHashMem_size_96 key oldSlot hmem)]
@@ -497,7 +497,7 @@ theorem wordAt32TwoWordHashMem_read0_64 {mem : ByteArray}
     exact twoWordHashMem_read0 key oldSlot hmem
   have hright :
       (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).extract 32 64 =
-        UInt256.toByteArray newSlot := by
+        wordBytes newSlot := by
     rw [← readWithPadding_eq_extract _ 32
         (by
           rw [wordAt32Mem_size_96 newSlot (twoWordHashMem_size_96 key oldSlot hmem)]
@@ -508,7 +508,7 @@ theorem wordAt32TwoWordHashMem_read0_64 {mem : ByteArray}
     apply ByteArray.ext
     rw [ByteArray.data_extract]
     exact Array.extract_eq_self_of_le (by
-      change (UInt256.toByteArray newSlot).size ≤ 32
+      change (wordBytes newSlot).size ≤ 32
       rw [toByteArray_size])
   rw [show (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).extract 0 64 =
       (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).extract 0 32 ++
@@ -518,10 +518,10 @@ theorem wordAt32TwoWordHashMem_read0_64 {mem : ByteArray}
   rw [hleft, hright]
 
 theorem wordAt32TwoWordHashMem_read64 {mem : ByteArray}
-    (key oldSlot newSlot : UInt256) (hmem : mem.size = 96)
-    (hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
+    (key oldSlot newSlot : U256) (hmem : mem.size = 96)
+    (hread64 : mem.readWithPadding 64 32 = wordBytes (128 : U256)) :
     (wordAt32Mem newSlot (twoWordHashMem key oldSlot mem)).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
+      wordBytes (128 : U256) := by
   unfold wordAt32Mem
   rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
     (by rw [twoWordHashMem_size_96 key oldSlot hmem]; omega) (by omega)
@@ -529,13 +529,13 @@ theorem wordAt32TwoWordHashMem_read64 {mem : ByteArray}
   exact twoWordHashMem_read64 key oldSlot hmem hread64
 
 theorem wordAt0Mem_read64_of_size96 {mem : ByteArray}
-    (word : UInt256) (hmem : mem.size = 96)
-    (hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
+    (word : U256) (hmem : mem.size = 96)
+    (hread64 : mem.readWithPadding 64 32 = wordBytes (128 : U256)) :
     (wordAt0Mem word mem).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
+      wordBytes (128 : U256) := by
   exact Reasoning.Theory.wordAt0Mem_read64 word hmem hread64
 
-theorem twoWordHashMemAt_size {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMemAt_size {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMemAt mem key slot).size = mem.size := by
   have hzero : 0 < USize.size := lt_usize 0 (by norm_num)
@@ -550,7 +550,7 @@ theorem twoWordHashMemAt_size {mem : ByteArray} (key slot : UInt256)
   · rw [hkey]
     omega
 
-theorem twoWordHashMemAt_read64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMemAt_read64 {mem : ByteArray} (key slot : U256)
     (hmem : 96 ≤ mem.size) :
     (twoWordHashMemAt mem key slot).readWithPadding 64 32 =
       mem.readWithPadding 64 32 := by
@@ -575,10 +575,10 @@ theorem twoWordHashMemAt_read64 {mem : ByteArray} (key slot : UInt256)
           (hdisj := Or.inr ⟨by norm_num, by omega⟩)
 
 set_option maxHeartbeats 800000 in
-theorem twoWordHashMemAt_read0_64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMemAt_read0_64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMemAt mem key slot).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray slot := by
+      wordBytes key ++ wordBytes slot := by
   have hzero : 0 < USize.size := lt_usize 0 (by norm_num)
   have hkeySize : (writeWord mem 0 key).size = mem.size := by
     rw [writeWord_size]
@@ -588,7 +588,7 @@ theorem twoWordHashMemAt_read0_64 {mem : ByteArray} (key slot : UInt256)
     twoWordHashMemAt_size key slot hmem
   have hread0 :
       (twoWordHashMemAt mem key slot).readWithPadding 0 32 =
-        UInt256.toByteArray key := by
+        wordBytes key := by
     calc
       (twoWordHashMemAt mem key slot).readWithPadding 0 32 =
           (writeWord mem 0 key).readWithPadding 0 32 := by
@@ -597,21 +597,21 @@ theorem twoWordHashMemAt_read0_64 {mem : ByteArray} (key slot : UInt256)
             (mem := writeWord mem 0 key) (off := 32) (read := 0) (word := slot)
             (hgap := by rw [hkeySize]; omega)
             (hdisj := Or.inl ⟨by norm_num, by rw [hkeySize]; omega⟩)
-      _ = UInt256.toByteArray key := by
+      _ = wordBytes key := by
         simpa using writeWord_read_back mem 0 key (by omega)
   have hread32 :
       (twoWordHashMemAt mem key slot).readWithPadding 32 32 =
-        UInt256.toByteArray slot := by
+        wordBytes slot := by
     simpa [twoWordHashMemAt] using
       writeWord_read_back (writeWord mem 0 key) 32 slot
         (by rw [hkeySize]; omega)
   rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
       (by rw [hhashSize]; omega)]
   have hleft :
-      (twoWordHashMemAt mem key slot).extract 0 32 = UInt256.toByteArray key := by
+      (twoWordHashMemAt mem key slot).extract 0 32 = wordBytes key := by
     rw [← readWithPadding_eq_extract _ 0 (by rw [hhashSize]; omega), hread0]
   have hright :
-      (twoWordHashMemAt mem key slot).extract 32 64 = UInt256.toByteArray slot := by
+      (twoWordHashMemAt mem key slot).extract 32 64 = wordBytes slot := by
     rw [← readWithPadding_eq_extract _ 32 (by rw [hhashSize]; omega), hread32]
   rw [show (twoWordHashMemAt mem key slot).extract 0 64 =
       (twoWordHashMemAt mem key slot).extract 0 32 ++
@@ -620,14 +620,14 @@ theorem twoWordHashMemAt_read0_64 {mem : ByteArray} (key slot : UInt256)
       norm_num]
   rw [hleft, hright]
 
-theorem wordAt0Mem_read64_of_size_96 {mem : ByteArray} (word : UInt256)
+theorem wordAt0Mem_read64_of_size_96 {mem : ByteArray} (word : U256)
     (hmem : mem.size = 96) :
     (wordAt0Mem word mem).readWithPadding 64 32 = mem.readWithPadding 64 32 := by
   unfold wordAt0Mem
   rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
     (by rw [hmem]; omega) (by omega) (by rw [hmem])]
 
-theorem wordAt0Mem_size_of_ge64 {mem : ByteArray} (word : UInt256)
+theorem wordAt0Mem_size_of_ge64 {mem : ByteArray} (word : U256)
     (hmem : 64 ≤ mem.size) :
     (wordAt0Mem word mem).size = mem.size := by
   unfold wordAt0Mem
@@ -636,15 +636,15 @@ theorem wordAt0Mem_size_of_ge64 {mem : ByteArray} (word : UInt256)
     ByteArray.size_extract, ByteArray.size_extract, toByteArray_size]
   omega
 
-theorem twoWordHashMem_size_of_ge64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_size_of_ge64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).size = mem.size := by
   exact Reasoning.Theory.twoWordHashMem_size_of_ge_64' key slot hmem
 
-theorem twoWordHashMem_read0_of_ge64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_of_ge64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 32 =
-      UInt256.toByteArray key := by
+      wordBytes key := by
   unfold twoWordHashMem wordAt32Mem
   rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
       (by rw [wordAt0Mem_size_of_ge64 key hmem]; omega) (by omega)]
@@ -652,45 +652,45 @@ theorem twoWordHashMem_read0_of_ge64 {mem : ByteArray} (key slot : UInt256)
   rw [write32_read_back _ _ 0 (by rw [toByteArray_size]) (by omega)]
   rw [toByteArray_extract_all]
 
-theorem twoWordHashMem_read32_of_ge64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read32_of_ge64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 32 32 =
-      UInt256.toByteArray slot := by
+      wordBytes slot := by
   unfold twoWordHashMem wordAt32Mem
   rw [write32_read_back _ _ 32 (by rw [toByteArray_size])
       (by rw [wordAt0Mem_size_of_ge64 key hmem]; omega)]
   rw [toByteArray_extract_all]
 
-theorem twoWordHashMem_read0_64_of_ge64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_64_of_ge64 {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray slot := by
+      wordBytes key ++ wordBytes slot := by
   exact Reasoning.Theory.twoWordHashMem_read0_64_of_ge key slot hmem
 
-theorem twoWordHashMem_read0_of_size_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_of_size_ge {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 32 =
-      UInt256.toByteArray key := by
+      wordBytes key := by
   exact Reasoning.Theory.twoWordHashMem_read0_of_ge64 key slot hmem
 
-theorem twoWordHashMem_read32_of_size_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read32_of_size_ge {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 32 32 =
-      UInt256.toByteArray slot := by
+      wordBytes slot := by
   exact Reasoning.Theory.twoWordHashMem_read32_of_ge64 key slot hmem
 
-theorem twoWordHashMem_size_of_size_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_size_of_size_ge {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).size = mem.size := by
   exact Reasoning.Theory.twoWordHashMem_size_of_ge_64' key slot hmem
 
-theorem twoWordHashMem_read0_64_of_size_ge {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read0_64_of_size_ge {mem : ByteArray} (key slot : U256)
     (hmem : 64 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray slot := by
+      wordBytes key ++ wordBytes slot := by
   exact Reasoning.Theory.twoWordHashMem_read0_64_of_ge key slot hmem
 
-theorem twoWordHashMem_size_ge_64 (key slot : UInt256) (mem : ByteArray) :
+theorem twoWordHashMem_size_ge_64 (key slot : U256) (mem : ByteArray) :
     64 ≤ (twoWordHashMem key slot mem).size := by
   have hkeySize : 32 ≤ (wordAt0Mem key mem).size := by
     unfold wordAt0Mem
@@ -703,9 +703,9 @@ theorem twoWordHashMem_size_ge_64 (key slot : UInt256) (mem : ByteArray) :
       rw [hzero]
       exact lt_usize 0 (by norm_num))
 
-theorem twoWordHashMem_read0_any (key slot : UInt256) (mem : ByteArray) :
+theorem twoWordHashMem_read0_any (key slot : U256) (mem : ByteArray) :
     (twoWordHashMem key slot mem).readWithPadding 0 32 =
-      UInt256.toByteArray key := by
+      wordBytes key := by
   have hkeySize : 32 ≤ (wordAt0Mem key mem).size := by
     unfold wordAt0Mem
     simpa using
@@ -714,9 +714,9 @@ theorem twoWordHashMem_read0_any (key slot : UInt256) (mem : ByteArray) :
   rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size]) hkeySize (by omega)]
   exact wordAt0Mem_read0 key mem
 
-theorem twoWordHashMem_read32_any (key slot : UInt256) (mem : ByteArray) :
+theorem twoWordHashMem_read32_any (key slot : U256) (mem : ByteArray) :
     (twoWordHashMem key slot mem).readWithPadding 32 32 =
-      UInt256.toByteArray slot := by
+      wordBytes slot := by
   have hkeySize : 32 ≤ (wordAt0Mem key mem).size := by
     unfold wordAt0Mem
     simpa using
@@ -724,16 +724,16 @@ theorem twoWordHashMem_read32_any (key slot : UInt256) (mem : ByteArray) :
   unfold twoWordHashMem wordAt32Mem
   exact toByteArray_write32_read_back (wordAt0Mem key mem) slot 32 hkeySize
 
-theorem twoWordHashMem_read0_64_any (key slot : UInt256) (mem : ByteArray) :
+theorem twoWordHashMem_read0_64_any (key slot : U256) (mem : ByteArray) :
     (twoWordHashMem key slot mem).readWithPadding 0 64 =
-      UInt256.toByteArray key ++ UInt256.toByteArray slot := by
+      wordBytes key ++ wordBytes slot := by
   rw [byteArray_readWithPadding_split (twoWordHashMem key slot mem) 0 32 32
     (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
     (by simpa using twoWordHashMem_size_ge_64 key slot mem)]
   rw [twoWordHashMem_read0_any, twoWordHashMem_read32_any]
 
 /-- Read the two-word preimage when the second word is stored before the first. -/
-theorem wordAt0Mem_wordAt32Mem_read0_64 (first second : UInt256)
+theorem wordAt0Mem_wordAt32Mem_read0_64 (first second : U256)
     {mem : ByteArray} (hmem : 64 ≤ mem.size) :
     (wordAt0Mem first (wordAt32Mem second mem)).readWithPadding 0 64 =
       first.toByteArray ++ second.toByteArray := by
@@ -752,13 +752,13 @@ theorem wordAt0Mem_wordAt32Mem_read0_64 (first second : UInt256)
     exact toByteArray_write32_read_back mem second 32 (by omega)
   exact congrArg (fun b : ByteArray => first.toByteArray ++ b) hsecond
 
-theorem wordAt0Mem_read64_preserved_key (key : UInt256) {mem : ByteArray} (hmem : mem.size = 96) :
+theorem wordAt0Mem_read64_preserved_key (key : U256) {mem : ByteArray} (hmem : mem.size = 96) :
     (wordAt0Mem key mem).readWithPadding 64 32 = mem.readWithPadding 64 32 := by
   unfold wordAt0Mem
   rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
     (by omega) (by omega) (by rw [hmem])]
 
-theorem twoWordHashMem_read64_preserved_of_ge96 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read64_preserved_of_ge96 {mem : ByteArray} (key slot : U256)
     (hmem : 96 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding 64 32 =
       mem.readWithPadding 64 32 := by
@@ -770,7 +770,7 @@ theorem twoWordHashMem_read64_preserved_of_ge96 {mem : ByteArray} (key slot : UI
   rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
       (by omega) (by omega) (by omega)]
 
-theorem twoWordHashMem_read32_above64 {mem : ByteArray} (key slot : UInt256)
+theorem twoWordHashMem_read32_above64 {mem : ByteArray} (key slot : U256)
     {readOff : Nat} (habove : 64 ≤ readOff) (hin : readOff + 32 ≤ mem.size) :
     (twoWordHashMem key slot mem).readWithPadding readOff 32 =
       mem.readWithPadding readOff 32 := by
@@ -785,7 +785,7 @@ theorem twoWordHashMem_read32_above64 {mem : ByteArray} (key slot : UInt256)
       (by omega) (by omega) (by omega)]
 
 theorem twoWordHashMem_twoWordHashMem_ge64 {mem : ByteArray}
-    (key₁ slot₁ key₂ slot₂ : UInt256) (hmem : 64 ≤ mem.size) :
+    (key₁ slot₁ key₂ slot₂ : U256) (hmem : 64 ≤ mem.size) :
     64 ≤ (twoWordHashMem key₁ slot₁ (twoWordHashMem key₂ slot₂ mem)).size := by
   have hinner : 64 ≤ (twoWordHashMem key₂ slot₂ mem).size := by
     rw [twoWordHashMem_size_of_ge64 key₂ slot₂ hmem]
@@ -795,24 +795,24 @@ theorem twoWordHashMem_twoWordHashMem_ge64 {mem : ByteArray}
 
 /-- `wordAt0Mem` leaves the free-pointer slot (bytes 64–95) untouched (local copy of the private
     `TransferFrom.wtf_wordAt0Mem_read64`). -/
-theorem wordAt0Mem_read64_preserved_word (word : UInt256) {mem : ByteArray} (hmem : mem.size = 96) :
+theorem wordAt0Mem_read64_preserved_word (word : U256) {mem : ByteArray} (hmem : mem.size = 96) :
     (wordAt0Mem word mem).readWithPadding 64 32 = mem.readWithPadding 64 32 := by
   unfold wordAt0Mem
   rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size]) (by rw [hmem]; omega) (by omega)
     (by rw [hmem])]
 
 /-- `wordAt0Mem` leaves the free-pointer slot (bytes 64–95) untouched. -/
-theorem wordAt0Mem_read64_preserved_of_size96 {m : ByteArray} (word : UInt256) (hm : m.size = 96) :
+theorem wordAt0Mem_read64_preserved_of_size96 {m : ByteArray} (word : U256) (hm : m.size = 96) :
     (wordAt0Mem word m).readWithPadding 64 32 = m.readWithPadding 64 32 := by
   unfold wordAt0Mem
   rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size]) (by rw [hm]; omega) (by omega)
     (by rw [hm])]
 
-def writeWordMem (off : Nat) (word : UInt256) (mem : ByteArray) :
+def writeWordMem (off : Nat) (word : U256) (mem : ByteArray) :
     ByteArray :=
-  (UInt256.toByteArray word).write 0 mem off 32
+  (wordBytes word).write 0 mem off 32
 
-theorem writeWordMem_size_of_contains {mem : ByteArray} {off : Nat} {word : UInt256}
+theorem writeWordMem_size_of_contains {mem : ByteArray} {off : Nat} {word : U256}
     (hcontains : off + 32 ≤ mem.size) :
     (writeWordMem off word mem).size = mem.size := by
   unfold writeWordMem
@@ -821,7 +821,7 @@ theorem writeWordMem_size_of_contains {mem : ByteArray} {off : Nat} {word : UInt
     ByteArray.size_extract, ByteArray.size_extract, toByteArray_size]
   omega
 
-theorem writeWordMem_size_at_end {mem : ByteArray} {off : Nat} {word : UInt256}
+theorem writeWordMem_size_at_end {mem : ByteArray} {off : Nat} {word : U256}
     (hend : mem.size = off) :
     (writeWordMem off word mem).size = off + 32 := by
   unfold writeWordMem
@@ -833,7 +833,7 @@ theorem writeWordMem_size_at_end {mem : ByteArray} {off : Nat} {word : UInt256}
     toByteArray_size]
   omega
 
-theorem writeWordMem_read64_below {mem : ByteArray} {off : Nat} {word : UInt256}
+theorem writeWordMem_read64_below {mem : ByteArray} {off : Nat} {word : U256}
     (hcontains : 64 + 32 ≤ mem.size) (hsep : 64 + 32 ≤ off)
     (hgap : off - mem.size < USize.size) :
     (writeWordMem off word mem).readWithPadding 64 32 =
@@ -841,7 +841,7 @@ theorem writeWordMem_read64_below {mem : ByteArray} {off : Nat} {word : UInt256}
   unfold writeWordMem
   exact toByteArray_write_read_below_of_gap word mem off 64 hcontains hsep hgap
 
-theorem writeWordMem_read32_below {mem : ByteArray} {off readOff : Nat} {word : UInt256}
+theorem writeWordMem_read32_below {mem : ByteArray} {off readOff : Nat} {word : U256}
     (hcontains : readOff + 32 ≤ mem.size) (hsep : readOff + 32 ≤ off)
     (hgap : off - mem.size < USize.size) :
     (writeWordMem off word mem).readWithPadding readOff 32 =
@@ -849,7 +849,7 @@ theorem writeWordMem_read32_below {mem : ByteArray} {off readOff : Nat} {word : 
   unfold writeWordMem
   exact toByteArray_write_read_below_of_gap word mem off readOff hcontains hsep hgap
 
-theorem writeWordMem_read32_above {mem : ByteArray} {off readOff : Nat} {word : UInt256}
+theorem writeWordMem_read32_above {mem : ByteArray} {off readOff : Nat} {word : U256}
     (hlo : off ≤ mem.size) (habove : off + 32 ≤ readOff)
     (hin : readOff + 32 ≤ mem.size) :
     (writeWordMem off word mem).readWithPadding readOff 32 =
@@ -858,15 +858,15 @@ theorem writeWordMem_read32_above {mem : ByteArray} {off readOff : Nat} {word : 
   exact write32_read_above _ _ off readOff (by rw [toByteArray_size]) hlo habove hin
 
 theorem threeScratchWrites_preserve_fp {mem : ByteArray}
-    {fp key slot data : UInt256}
-    (hread : mem.readWithPadding 64 32 = UInt256.toByteArray fp)
+    {fp key slot data : U256}
+    (hread : mem.readWithPadding 64 32 = wordBytes fp)
     (hmem96 : 96 ≤ mem.size) :
-    let mem1 := (UInt256.toByteArray key).write 0 mem 0 32
-    let mem2 := (UInt256.toByteArray slot).write 0 mem1 32 32
-    let mem3 := (UInt256.toByteArray data).write 0 mem2 0 32
-    mem3.readWithPadding 64 32 = UInt256.toByteArray fp ∧ mem3.size = mem.size := by
+    let mem1 := (wordBytes key).write 0 mem 0 32
+    let mem2 := (wordBytes slot).write 0 mem1 32 32
+    let mem3 := (wordBytes data).write 0 mem2 0 32
+    mem3.readWithPadding 64 32 = wordBytes fp ∧ mem3.size = mem.size := by
   intro mem1 mem2 mem3
-  have hmem1_read : mem1.readWithPadding 64 32 = UInt256.toByteArray fp := by
+  have hmem1_read : mem1.readWithPadding 64 32 = wordBytes fp := by
     dsimp [mem1]
     rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size]) (by omega)
       (by omega) (by omega)]
@@ -877,7 +877,7 @@ theorem threeScratchWrites_preserve_fp {mem : ByteArray}
     rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
       ByteArray.size_extract, ByteArray.size_extract, toByteArray_size]
     omega
-  have hmem2_read : mem2.readWithPadding 64 32 = UInt256.toByteArray fp := by
+  have hmem2_read : mem2.readWithPadding 64 32 = wordBytes fp := by
     dsimp [mem2]
     rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])]
     · exact hmem1_read
@@ -892,7 +892,7 @@ theorem threeScratchWrites_preserve_fp {mem : ByteArray}
     rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
       ByteArray.size_extract, ByteArray.size_extract, toByteArray_size, hmem1_size]
     omega
-  have hmem3_read : mem3.readWithPadding 64 32 = UInt256.toByteArray fp := by
+  have hmem3_read : mem3.readWithPadding 64 32 = wordBytes fp := by
     dsimp [mem3]
     rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])]
     · exact hmem2_read

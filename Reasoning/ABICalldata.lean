@@ -12,7 +12,7 @@ parameter names only (`decodeCalldata_get?_none`).
 
 namespace Reasoning.Theory
 
-open Ethereum Ethereum.EVM Stele ABI
+open EthLib.Base EthLib.Execution.Evm Stele ABI
 
 attribute [-simp] Std.ExtTreeMap.get?_eq_getElem?
 
@@ -47,7 +47,7 @@ theorem encodeABIValue?_elem_length {t : ElemType} {v : Value} {bs : List UInt8}
     | some word =>
       simp only [hw, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at h
       subst h
-      exact Reasoning.Theory.word_toBytesBE_length_32 word
+      exact Reasoning.Theory.length_toBytesBE word
 
 /-- The encoding of elementary values is one word each. -/
 theorem encodeABIValuesFrom?_elems_length {tys : List ABIType}
@@ -83,7 +83,7 @@ theorem encodeABIValuesFrom?_elems_length {tys : List ABIType}
 /-- The calldata of a call whose arguments are all elementary: the selector and one word for each
 argument. -/
 theorem encodeCallWithSelector?_size {sel : ByteArray} {tys : List ABIType}
-    (helems : ∀ ty ∈ tys, ∃ t, ty = .elem t) {args : List Value} {calldata : EVM.Bytes}
+    (helems : ∀ ty ∈ tys, ∃ t, ty = .elem t) {args : List Value} {calldata : ByteArray}
     (h : encodeCallWithSelector? sel tys args = some calldata) :
     calldata.size = sel.size + 32 * tys.length := by
   unfold encodeCallWithSelector? at h

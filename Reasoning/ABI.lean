@@ -56,9 +56,6 @@ theorem ofBE_natBytes (n : Nat) (hn : n < 2 ^ 256) : ByteOrder.ofBE (ABI.natByte
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hn]; exact lt_of_lt_of_eq hn (by norm_num)),
     BitVec.toNat_ofNat, Nat.mod_eq_of_lt hn]
 
-/-- The 32 bytes of a word, as a list. -/
-theorem length_toBytesBE (w : U256) : (U256.toBeBytes w).toList.length = 32 := by simp
-
 /-- A word read from its own bytes. -/
 theorem bytesToWord_toBytesBE (w : U256) : ABI.bytesToWord (U256.toBeBytes w).toList = w := by
   unfold ABI.bytesToWord

@@ -50,6 +50,9 @@ theorem pow_lt_size {m : Nat} (h : m < 256) : (2 : Nat) ^ m < 2 ^ 256 :=
 theorem ofNat_pow_toNat {m : Nat} (h : m < 256) : (BitVec.ofNat 256 (2 ^ m)).toNat = 2 ^ m :=
   ulit_toNat' _ (pow_lt_size h)
 
+/-- The 32 bytes of a word, as a list. -/
+theorem length_toBytesBE (w : U256) : (U256.toBeBytes w).toList.length = 32 := by simp
+
 theorem u256_ofNat_toNat (a : U256) : BitVec.ofNat 256 a.toNat = a := by simp
 
 /-- A word whose number is 0 is the zero word.  (Used to discharge `callvalue = 0` tests.) -/
@@ -107,6 +110,7 @@ theorem u256_one_add_ofNat (i : Nat) :
   simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
   rw [show (1 : U256).toNat = 1 from rfl]
   omega
+
 
 theorem u256_ofNat_toNat_add_eq_add_of_lt (a b : U256)
     (hfit : a.toNat + b.toNat < 2 ^ 256) :
