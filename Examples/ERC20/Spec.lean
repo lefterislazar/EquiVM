@@ -13,7 +13,7 @@ compound assignment. Logs and revert messages are not compared by the refinement
 The checked-in creation wrapper is hand assembled and does not emit the constructor event.
 -/
 
-open Stele ABI
+open Stele ABI EthLib.Base
 
 namespace ERC20
 
@@ -43,33 +43,34 @@ def erc20StorageDecls : List StorageDecl :=
     { name := "allowance", ty := .mapping .address (.mapping .address uint256Storage) },
     { name := "totalSupply", ty := uint256Storage } ]
 
-def erc20Uint256Loc (slot : Ethereum.UInt256) : StorageLoc :=
+def erc20Uint256Loc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
 
-def erc20MappingSlot (key baseSlot : Ethereum.UInt256) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (Ethereum.KEC (key.toByteArray ++ baseSlot.toByteArray))
+/-- Solidity's mapping slot: `keccak256(key ++ baseSlot)`, both as 32-byte words. -/
+def erc20MappingSlot (key baseSlot : U256) : U256 :=
+  EthLib.Execution.Evm.keccak (EthLib.Execution.Evm.wordBytes key ++ EthLib.Execution.Evm.wordBytes baseSlot)
 
-def erc20BalanceOfSlot (owner : KeyValue) : Ethereum.UInt256 :=
-  erc20MappingSlot (keyValueToWord owner) ⟨0⟩
+def erc20BalanceOfSlot (owner : KeyValue) : U256 :=
+  erc20MappingSlot (keyValueToWord owner) 0
 
-def erc20AllowanceOwnerSlot (owner : KeyValue) : Ethereum.UInt256 :=
-  erc20MappingSlot (keyValueToWord owner) ⟨1⟩
+def erc20AllowanceOwnerSlot (owner : KeyValue) : U256 :=
+  erc20MappingSlot (keyValueToWord owner) 1
 
-def erc20AllowanceSlot (owner spender : KeyValue) : Ethereum.UInt256 :=
+def erc20AllowanceSlot (owner spender : KeyValue) : U256 :=
   erc20MappingSlot (keyValueToWord spender) (erc20AllowanceOwnerSlot owner)
 
 @[simp] theorem erc20BalanceOfSlot_eq (owner : KeyValue) :
-    erc20BalanceOfSlot owner = erc20MappingSlot (keyValueToWord owner) ⟨0⟩ :=
+    erc20BalanceOfSlot owner = erc20MappingSlot (keyValueToWord owner) 0 :=
   rfl
 
 @[simp] theorem erc20AllowanceOwnerSlot_eq (owner : KeyValue) :
-    erc20AllowanceOwnerSlot owner = erc20MappingSlot (keyValueToWord owner) ⟨1⟩ :=
+    erc20AllowanceOwnerSlot owner = erc20MappingSlot (keyValueToWord owner) 1 :=
   rfl
 
 @[simp] theorem erc20AllowanceSlot_eq (owner spender : KeyValue) :
     erc20AllowanceSlot owner spender =
       erc20MappingSlot (keyValueToWord spender)
-        (erc20MappingSlot (keyValueToWord owner) ⟨1⟩) :=
+        (erc20MappingSlot (keyValueToWord owner) 1) :=
   rfl
 
 /-!
@@ -81,7 +82,7 @@ def erc20StorageLayout : StorageLayout :=
   solidityLayout! [([] : List StructDecl)] [erc20StorageDecls]
 
 @[simp] theorem erc20StorageLayout_totalSupply :
-    erc20StorageLayout { base := "totalSupply", steps := [] } = some (.leaf (erc20Uint256Loc ⟨2⟩)) :=
+    erc20StorageLayout { base := "totalSupply", steps := [] } = some (.leaf (erc20Uint256Loc 2)) :=
   rfl
 
 @[simp] theorem erc20StorageLayout_balanceOf (owner : KeyValue) :
@@ -199,7 +200,7 @@ def erc20Config : Config :=
 
 @[simp] theorem erc20Config_storage_totalSupply :
     erc20Config.storageBackend.locate? { base := "totalSupply", steps := [] } =
-      some (.leaf (ERC20.erc20Uint256Loc ⟨2⟩)) :=
+      some (.leaf (ERC20.erc20Uint256Loc 2)) :=
   rfl
 
 @[simp] theorem erc20Config_storage_balanceOf (owner : KeyValue) :

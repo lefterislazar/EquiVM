@@ -1,519 +1,185 @@
 import Examples.ERC20.Common
-import Reasoning.Storage
 
-variable {fork : Ethereum.Fork}
+/-! # ERC20 — `balanceOf(address)`
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option maxRecDepth 2000000
+The bytecode run is 226 → the `(address)` decoder (2178) → 247 → 1345 (hash `owner ++ 0`,
+`SLOAD`) → 252 → the `uint256` encoder → 265 `RETURN`, all generated block summaries; a short,
+oversized or non-canonical argument reverts in the decoder. -/
 
 namespace ERC20
 
-/-! ## ABI decode and source-level body for `balanceOf(address)` -/
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open Examples.ERC20.RuntimeBlocks
 
-/-- The raw ABI word for `balanceOf`'s `owner` argument. -/
-abbrev balanceOfOwnerWord (I : ExecutionEnv) : UInt256 :=
-  uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ + ⟨0⟩ : UInt256).toNat 32)
+set_option maxRecDepth 100000
 
-abbrev balanceOfOwnerValue (I : ExecutionEnv) : Value :=
-  .address (AccountAddress.ofNat (balanceOfOwnerWord I).toNat)
+variable {fork : Fork}
 
-abbrev balanceOfStore (I : ExecutionEnv) : Store :=
-  (∅ : Store).insert "owner" (balanceOfOwnerValue I)
+/-! ## Arguments and the Stele body -/
 
-def balanceOfSlot (I : ExecutionEnv) : UInt256 :=
-  erc20BalanceOfSlot (.address (AccountAddress.ofNat (balanceOfOwnerWord I).toNat))
+/-- The raw ABI word of `balanceOf`'s `owner` argument. -/
+abbrev balanceOfOwnerWord (cd : ByteArray) : U256 := calldataWord cd 4
 
-def balanceOfWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD (balanceOfSlot I) ⟨0⟩)
+abbrev balanceOfOwnerValue (cd : ByteArray) : Value :=
+  .address (toAddressMasked (balanceOfOwnerWord cd))
 
-theorem erc20Decode_balanceOf_ok {I : ExecutionEnv}
-    (hsz36 : 36 ≤ I.calldata.size) (hbig : I.calldata.size < 2 ^ 255 + 4)
-    (hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus) :
+abbrev balanceOfStore (cd : ByteArray) : Store :=
+  (∅ : Store).insert "owner" (balanceOfOwnerValue cd)
+
+/-- The slot of `balanceOf[owner]`. -/
+def balanceOfSlot (cd : ByteArray) : U256 :=
+  erc20BalanceOfSlot (.address (toAddressMasked (balanceOfOwnerWord cd)))
+
+/-- The word `balanceOf(owner)` returns. -/
+abbrev balanceOfWord (state : TransactionState) (msg : Message fork) : U256 :=
+  solcSlotWord state msg (balanceOfSlot msg.data)
+
+theorem erc20Decode_balanceOf_ok {cd : ByteArray}
+    (hsz36 : 36 ≤ cd.size) (hbig : cd.size < 2 ^ 255 + 4)
+    (hcanon : (balanceOfOwnerWord cd).toNat < 2 ^ 160) :
     decodeCalldata (balanceOfTransition.params.map Param.name)
-      (transitionSignature balanceOfTransition).paramTypes I.calldata = some (balanceOfStore I) := by
-  show decodeCalldata ["owner"] [addr] I.calldata = _
-  simpa [balanceOfStore, balanceOfOwnerValue, balanceOfOwnerWord, calldataWord]
-    using decodeCalldata_address_ok (cd := I.calldata) (x := "owner") hsz36 hbig hcanon
+      (transitionSignature balanceOfTransition).paramTypes cd = some (balanceOfStore cd) := by
+  show decodeCalldata ["owner"] [.elem .address] cd = _
+  rw [decodeCalldata_address_ok hsz36 hbig (addressModulus_eq ▸ hcanon),
+    toBE_twenty_eq_toAddressMasked]
 
-theorem erc20Decode_balanceOf_none_short {I : ExecutionEnv}
-    (hsz4 : 4 ≤ I.calldata.size) (hshort : I.calldata.size < 36) :
+theorem erc20Decode_balanceOf_none_short {cd : ByteArray}
+    (hsz4 : 4 ≤ cd.size) (hshort : cd.size < 36) :
     decodeCalldata (balanceOfTransition.params.map Param.name)
-      (transitionSignature balanceOfTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["owner"] [addr] I.calldata = none
-  simpa [addr] using decodeCalldata_address_none_short (cd := I.calldata) (x := "owner") hsz4 hshort
+      (transitionSignature balanceOfTransition).paramTypes cd = none :=
+  decodeCalldata_address_none_short hsz4 hshort
 
-theorem erc20Decode_balanceOf_none_noncanon {I : ExecutionEnv}
-    (hsz36 : 36 ≤ I.calldata.size) (hbig : I.calldata.size < 2 ^ 255 + 4)
-    (hnc : ¬ (balanceOfOwnerWord I).toNat < EVM.addressModulus) :
+theorem erc20Decode_balanceOf_none_noncanon {cd : ByteArray}
+    (hsz36 : 36 ≤ cd.size) (hbig : cd.size < 2 ^ 255 + 4)
+    (hnc : ¬ (balanceOfOwnerWord cd).toNat < 2 ^ 160) :
     decodeCalldata (balanceOfTransition.params.map Param.name)
-      (transitionSignature balanceOfTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["owner"] [addr] I.calldata = none
-  simpa [addr, balanceOfOwnerWord, calldataWord]
-    using decodeCalldata_address_none_noncanon (cd := I.calldata) (x := "owner") hsz36 hbig hnc
+      (transitionSignature balanceOfTransition).paramTypes cd = none :=
+  decodeCalldata_address_none_noncanon hsz36 hbig (addressModulus_eq ▸ hnc)
 
-theorem erc20Decode_balanceOf_none_huge {I : ExecutionEnv}
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size) :
+theorem erc20Decode_balanceOf_none_huge {cd : ByteArray} (hbig : 2 ^ 255 + 4 ≤ cd.size) :
     decodeCalldata (balanceOfTransition.params.map Param.name)
-      (transitionSignature balanceOfTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["owner"] [addr] I.calldata = none
-  simpa [addr] using decodeCalldata_address_none_huge (cd := I.calldata) (x := "owner") hbig
+      (transitionSignature balanceOfTransition).paramTypes cd = none :=
+  decodeCalldata_address_none_huge hbig
 
-theorem balanceOfStore_owner (I : ExecutionEnv) :
-    (balanceOfStore I).get? "owner" = some (balanceOfOwnerValue I) := by
-  simp [balanceOfStore, balanceOfOwnerValue]
+theorem balanceOfStore_owner (cd : ByteArray) :
+    (balanceOfStore cd).get? "owner" = some (balanceOfOwnerValue cd) := by
+  simp [balanceOfStore]
 
-theorem erc20BalanceOfBodyReturns (evm : EVM.State) (I : ExecutionEnv)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
-    ExecTransitionBody fork erc20Config erc20Contract evm (balanceOfStore I) balanceOfTransition.body
-      (.returned { contract := erc20Contract, locals := balanceOfStore I } evm
-        (some [(.int (Int.ofNat
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner (balanceOfSlot I)).toNat))])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      rw [evalExpr_storage_scalar (hbackend := rfl) (t := .int uint256Int)
-        (hbase := by simp [balanceOfStore, balanceOfRef])
+/-- The Stele `balanceOf(owner)` body returns the word at `owner`'s balance slot. -/
+theorem erc20BalanceOfBodyReturns {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    {imms : Store} (evm : Evm fork Meter) (cd : ByteArray) (h : evm.message.value = 0) :
+    ExecTransitionBody fork erc20Config erc20Contract evm (balanceOfStore cd)
+      balanceOfTransition.body
+      (.returned { contract := erc20Contract, locals := balanceOfStore cd, immutables := imms } evm
+        (some [(.int (Int.ofNat ((ownStorage evm).load (balanceOfSlot cd)).toNat))]))
+      imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns
+      (evalExpr_storage_scalar_value (layout := erc20StorageLayout)
+        (hbase := by simp [balanceOfRef]) (t := .int uint256Int)
         (her := by
-          simp [evalStorageRef, evalStorageRefStep, balanceOfRef, balanceOfStore,
-            balanceOfOwnerValue, valueToKey?, EvalResult.seqList, EvalResult.bind,
-            EvalResult.ofOption, bind, pure, evalExpr?])
-        (hty := by simp [storageTypeAt?, erc20Contract, erc20StorageDecls, uint256Storage,
-          storageTypeStep?])
-        (hloc := erc20Config_storage_balanceOf
-          (.address (AccountAddress.ofNat (balanceOfOwnerWord I).toNat)))]
-      simp [show erc20Uint256Loc = uint256Loc from rfl,
-        balanceOfSlot, storageLocLoad_uint256])
+          simp [evalStorageRef, evalStorageRefSteps, evalStorageRefStep, balanceOfRef,
+            balanceOfStore, valueToKey?, EvalResult.bind, EvalResult.ofOption, bind, pure,
+            evalExpr?])
+        (hty := rfl) (hbackend := rfl) (hloc := erc20Config_storage_balanceOf _)
+        (storageLocLoad_uint256 (ownStorage evm) _))
 
-/-! ## EVM scratch memory for the `balanceOf` mapping access -/
+/-! ## The bytecode run -/
 
-/-- Memory after `balanceOf` stores base slot `0` at scratch offset `0x20`. -/
-def balanceOfBaseSlotMem : ByteArray :=
-  (UInt256.toByteArray (⟨0⟩ : UInt256)).write 0 solcFreePtrMem 32 32
+section Runs
 
-/-- Memory after `balanceOf` stores the owner key at scratch offset `0x00`. -/
-def balanceOfHashMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray owner).write 0 balanceOfBaseSlotMem 0 32
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat}
+include hF
 
-theorem balanceOfBaseSlotMem_size : balanceOfBaseSlotMem.size = 96 := by
-  unfold balanceOfBaseSlotMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, solcFreePtrMem_size, toByteArray_size]
-  omega
+/-- At the `(address)` decoder (pc 2178), returning to 247. -/
+theorem erc20BalanceOfX_toDecoder (hreach : AtEntry fork msg state substate g 226) :
+    ∃ C, RD fork erc20Bytecode msg g (startFrame msg state substate g) 2178
+      (4 :: erc20CalldataEnd msg :: 247 :: 252 :: [solcSelectorWord msg]) solcFreePtrMem .empty
+      state C :=
+  let ⟨_, h⟩ := hreach
+  ⟨_, erc20_block_226 hF (by rd_ov) h⟩
 
-theorem balanceOfHashMem_size (owner : UInt256) : (balanceOfHashMem owner).size = 96 := by
-  unfold balanceOfHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [balanceOfBaseSlotMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, balanceOfBaseSlotMem_size, toByteArray_size]
-  omega
+/-- A canonical `owner`: the getter returns its balance word, the state untouched. -/
+theorem erc20X_balanceOf (hsz36 : 36 ≤ msg.data.size) (hbig : msg.data.size < 2 ^ 255 + 4)
+    (hsize : msg.data.size < 2 ^ 256) (hcanon : (balanceOfOwnerWord msg.data).toNat < 2 ^ 160)
+    (hreach : AtEntry fork msg state substate g 226) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (balanceOfWord state msg)) := by
+  obtain ⟨_, h⟩ := erc20BalanceOfX_toDecoder hF hreach
+  obtain ⟨_, h247⟩ := erc20DecAddrOk hF h (erc20LenCheckOk msg (n := 1) hsz36 hbig hsize)
+    hcanon (by jump_dest) (by simp)
+  obtain ⟨_, -, h252⟩ := erc20_block_1345 hF (by rd_ov)
+    (holds_writeWord_slot_key solcFreePtrMem_mod)
+    (by rw [ByteArray.size_append, size_wordBytes, size_wordBytes]) (by jump_dest)
+    (erc20_block_247 hF (by rd_ov) h247)
+  have hm : MemOk (writeWord (writeWord solcFreePtrMem 32 0) 0 (balanceOfOwnerWord msg.data)) :=
+    (memOk_solcFreePtrMem.writeWord (a := 32) _ (by decide)).writeWord (a := 0) _ (by decide)
+  have hret := erc20ReturnUint252 hF hm h252 (by simp)
+  rwa [balanceOfKeccakSlot hcanon] at hret
 
-theorem balanceOfBaseSlotMem_read32 :
-    balanceOfBaseSlotMem.readWithPadding 32 32 = UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold balanceOfBaseSlotMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega),
-    show (UInt256.toByteArray (⟨0⟩ : UInt256)).extract 0 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) from by
-        apply ByteArray.ext
-        rw [ByteArray.data_extract]
-        exact Array.extract_eq_self_of_le (by
-          change (UInt256.toByteArray (⟨0⟩ : UInt256)).size ≤ 32
-          rw [toByteArray_size])]
+/-- Call data shorter than one argument word: the decoder reverts. -/
+theorem erc20BalanceOfX_shortarg (hsz4 : 4 ≤ msg.data.size) (hshort : msg.data.size < 36)
+    (hsize : msg.data.size < 2 ^ 256) (hreach : AtEntry fork msg state substate g 226) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := erc20BalanceOfX_toDecoder hF hreach
+  erc20DecAddrShort hF h (erc20LenCheckShort msg (n := 1) hsz4 hshort hsize (by decide))
+    (by simp)
 
-theorem balanceOfBaseSlotMem_read64 :
-    balanceOfBaseSlotMem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold balanceOfBaseSlotMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-      (by rw [solcFreePtrMem_size]; omega) (by omega)
-      (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
+/-- Call data of at least `2^255 + 4` bytes: the decoder's signed length check reverts. -/
+theorem erc20BalanceOfX_hugearg (hbig : 2 ^ 255 + 4 ≤ msg.data.size)
+    (hsize : msg.data.size < 2 ^ 256) (hreach : AtEntry fork msg state substate g 226) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := erc20BalanceOfX_toDecoder hF hreach
+  erc20DecAddrShort hF h (erc20LenCheckHuge msg (n := 1) hbig hsize (by decide)) (by simp)
 
-theorem balanceOfHashMem_read0 (owner : UInt256) :
-    (balanceOfHashMem owner).readWithPadding 0 32 = UInt256.toByteArray owner := by
-  unfold balanceOfHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by omega),
-    show (UInt256.toByteArray owner).extract 0 32 = UInt256.toByteArray owner from by
-      apply ByteArray.ext
-      rw [ByteArray.data_extract]
-      exact Array.extract_eq_self_of_le (by
-        change (UInt256.toByteArray owner).size ≤ 32
-        rw [toByteArray_size])]
+/-- A non-canonical `owner` word: the decoder reverts. -/
+theorem erc20BalanceOfX_noncanon (hsz36 : 36 ≤ msg.data.size)
+    (hbig : msg.data.size < 2 ^ 255 + 4) (hsize : msg.data.size < 2 ^ 256)
+    (hnc : ¬ (balanceOfOwnerWord msg.data).toNat < 2 ^ 160)
+    (hreach : AtEntry fork msg state substate g 226) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h⟩ := erc20BalanceOfX_toDecoder hF hreach
+  erc20DecAddrNoncanon hF h (erc20LenCheckOk msg (n := 1) hsz36 hbig hsize) hnc (by simp)
 
-theorem balanceOfHashMem_read32 (owner : UInt256) :
-    (balanceOfHashMem owner).readWithPadding 32 32 = UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold balanceOfHashMem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size]) (by omega)
-      (by omega) (by rw [balanceOfBaseSlotMem_size]; omega),
-    balanceOfBaseSlotMem_read32]
+end Runs
 
-theorem balanceOfHashMem_read64 (owner : UInt256) :
-    (balanceOfHashMem owner).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold balanceOfHashMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size]) (by omega)
-      (by omega) (by rw [balanceOfBaseSlotMem_size]),
-    balanceOfBaseSlotMem_read64]
+/-! ## Refinement -/
 
-theorem balanceOfHashMem_mload64 (owner : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (balanceOfHashMem owner).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((balanceOfHashMem owner).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [balanceOfHashMem_size]; decide)
-    (balanceOfHashMem_read64 owner)
+theorem erc20BalanceOfSelector_size {msg : Message fork} (hsel : selIs msg balanceOfSel) :
+    4 ≤ msg.data.size :=
+  selIs_size rfl hsel
 
-theorem balanceOfHashMem_read0_64 (owner : UInt256) :
-    (balanceOfHashMem owner).readWithPadding 0 64 =
-      UInt256.toByteArray owner ++ UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [balanceOfHashMem_size]; omega)]
-  unfold balanceOfHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by omega)]
-  have hownerFull :
-      (UInt256.toByteArray owner).extract 0 32 = UInt256.toByteArray owner := by
-    apply ByteArray.ext
-    rw [ByteArray.data_extract]
-    exact Array.extract_eq_self_of_le (by
-      change (UInt256.toByteArray owner).size ≤ 32
-      rw [toByteArray_size])
-  have hbase32 :
-      (balanceOfBaseSlotMem.extract 32 (balanceOfBaseSlotMem.size)).extract 0 32 =
-        UInt256.toByteArray (⟨0⟩ : UInt256) := by
-    rw [extract_extract_BA, show 32 + 0 = 32 from rfl,
-      show min (32 + 32) balanceOfBaseSlotMem.size = 64 from by
-        rw [balanceOfBaseSlotMem_size]; rfl]
-    have hread := balanceOfBaseSlotMem_read32
-    rw [readWithPadding_eq_extract _ 32 (by rw [balanceOfBaseSlotMem_size]; omega)] at hread
-    exact hread
-  have hleft0 : balanceOfBaseSlotMem.extract 0 0 = ByteArray.empty := by
-    apply ByteArray.ext
-    rw [ByteArray.data_extract]
-    show balanceOfBaseSlotMem.data.extract 0 0 = #[]
-    exact Array.extract_eq_empty_of_le (by omega)
-  rw [hleft0, ByteArray.empty_append, hownerFull]
-  rw [extract_append_span (UInt256.toByteArray owner)
-      (balanceOfBaseSlotMem.extract 32 balanceOfBaseSlotMem.size) 0 64
-      (by omega) (by rw [toByteArray_size]; omega)]
-  rw [show (UInt256.toByteArray owner).size = 32 from toByteArray_size owner]
-  rw [show 64 - 32 = 32 from rfl]
-  rw [hownerFull, hbase32]
-
-theorem balanceOfKeccakSlot (I : ExecutionEnv)
-    (hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (Ethereum.KEC ((balanceOfHashMem (balanceOfOwnerWord I)).readWithPadding 0 64)))
-      = balanceOfSlot I := by
-  rw [balanceOfHashMem_read0_64]
-  unfold balanceOfSlot erc20BalanceOfSlot erc20MappingSlot
-  rw [keyValueToWord_address_of_canonical _ hcanon]
-  exact mappingSlot_single (balanceOfOwnerWord I) ⟨0⟩
-
-/-- Memory after the shared uint256 encoder writes the `balanceOf` return word at `0x80`. -/
-def balanceOfReturnMem (owner val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 (balanceOfHashMem owner) 128 32
-
-theorem balanceOfReturnMem_size (owner val : UInt256) :
-    (balanceOfReturnMem owner val).size = 160 := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem balanceOfReturnMem_read64 (owner val : UInt256) :
-    (balanceOfReturnMem owner val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [balanceOfHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [balanceOfHashMem_size]),
-    balanceOfHashMem_read64]
-
-theorem balanceOfReturnMem_mload64 (owner val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (balanceOfReturnMem owner val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((balanceOfReturnMem owner val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [balanceOfReturnMem_size]; decide)
-    (balanceOfReturnMem_read64 owner val)
-
-theorem balanceOfReturnMem_read128 (owner val : UInt256) :
-    (balanceOfReturnMem owner val).readWithPadding 128 32 = UInt256.toByteArray val := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      )]
-  rw [extract_append_right_window
-      (balanceOfHashMem owner ++ ByteArray.zeroes (128 - (balanceOfHashMem owner).size))
-      (UInt256.toByteArray val) 128 160 (by
-        rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num]
-        )]
-  rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray val).size ≤ 32
-    rw [toByteArray_size])
-
-/-! ## EVM trace for `balanceOf(address)` -/
-
-/-- Wrapper pc 226 sets up calldata bounds for `balanceOf(address)` and jumps to the
-    one-address tuple decoder at pc 2178. -/
-theorem erc20BalanceOfX_toDecoder {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨2178⟩
-        [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨247⟩, ⟨252⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := hreach
-  have rd' := evm_run rd with [
-    jumpdest, push2 ⟨252⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-    push2 ⟨247⟩, swap2, swap1, push2 ⟨2178⟩, jump erc20_jd ]
-  rw [uadd_word_usub_ofNat_word (c := (⟨4⟩ : UInt256))
-    (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; exact hsz4) hsize] at rd'
-  exact ⟨_, _, rd'⟩
-
-/-- The one-address tuple decoder accepts calldata with at least one static word and jumps to the
-    address element decoder at pc 1874. -/
-theorem erc20BalanceOfX_dec1874 {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨1874⟩
-        [⟨4⟩ + ⟨0⟩, UInt256.ofNat I.calldata.size, ⟨2212⟩, ⟨0⟩, ⟨0⟩, ⟨4⟩,
-          UInt256.ofNat I.calldata.size, ⟨247⟩, ⟨252⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) (by omega) hsize hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiT (by rw [hslt]; decide) erc20_jd,
-    jumpdest, push0, push2 ⟨2212⟩, dup5, dup3, dup6, add, push2 ⟨1874⟩,
-    jump erc20_jd ]⟩
-
-/-- The `owner` address decode (success): one application of the shared `RD.erc20DecodeAddrOk`
-    routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec2212` chain. -/
-theorem erc20BalanceOfX_dec2212 {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨2212⟩
-        [balanceOfOwnerWord I, ⟨0⟩, ⟨0⟩, ⟨4⟩, UInt256.ofNat I.calldata.size,
-          ⟨247⟩, ⟨252⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_dec1874
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hreach
-  exact RD.erc20DecodeAddrOk rd hcanon (by jump_dest) (by evm_ov)
-
-/-- The one-address tuple decoder returns to the external wrapper, which jumps to the internal
-    `balanceOf` body at pc 1345. -/
-theorem erc20BalanceOfX_decoded {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨1345⟩
-        [balanceOfOwnerWord I, ⟨252⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_dec2212
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hcanon hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap2, pop, pop, swap3, swap2, pop, pop, jump erc20_jd,
-    jumpdest, push2 ⟨1345⟩, jump erc20_jd ]⟩
-
-/-- The EVM `balanceOf(address)` path loads the explicit mapping slot and returns it as a single
-    ABI word. -/
-theorem erc20X_balanceOf {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork erc20Bytecode g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (balanceOfWord σ I)) := by
-  obtain ⟨k, C, rd1345⟩ := erc20BalanceOfX_decoded
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hcanon hreach
-  have hslot := balanceOfKeccakSlot I hcanon
-  have rd1362 := evm_run rd1345 with [
-    jumpdest, push0, push1 ⟨32⟩,
-    raw mstore 0 balanceOfBaseSlotMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup1, push0,
-    raw mstore 0 (balanceOfHashMem (balanceOfOwnerWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (balanceOfSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    push0, swap2, pop, swap1, pop ]
-  obtain ⟨k1, C1, rd1363⟩ := rd1362.sload (by decide) (by evm_ov)
-  have rd252 := evm_run rd1363 with [
-    dup2, jump erc20_jd ]
-  have rd2073 := evm_run rd252 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (balanceOfHashMem_mload64 (balanceOfOwnerWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨265⟩, swap2, swap1, push2 ⟨2073⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd265⟩ := erc20RoutineEncodeUint256FromMem
-    (val := balanceOfWord σ I) (ret := ⟨265⟩) (R := [⟨252⟩, sel])
-    rd2073 (by rfl) erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  exact evm_run rd265 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (balanceOfReturnMem_mload64 (balanceOfOwnerWord I) (balanceOfWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (balanceOfWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, erc20SubRet32_toNat]
-        change (balanceOfReturnMem (balanceOfOwnerWord I) (balanceOfWord σ I)).readWithPadding 128 32 =
-          UInt256.toByteArray (balanceOfWord σ I)
-        exact balanceOfReturnMem_read128 (balanceOfOwnerWord I) (balanceOfWord σ I))
-      (by evm_ov) ]
-
-/-! ## Decode-failure traces and top-level body theorem -/
-
-theorem erc20BalanceOfX_shortarg {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hshort : I.calldata.size < 36)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork erc20Bytecode g (initState σ σ₀ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2198⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-theorem erc20BalanceOfX_hugearg {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork erc20Bytecode g (initState σ σ₀ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_32 hbig hsize
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2198⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-theorem erc20BalanceOfX_noncanon {σ σ₀ A I} {g : Sat256} {sel : UInt256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hnc : UInt256.eq (balanceOfOwnerWord I)
-      (UInt256.land (balanceOfOwnerWord I) erc20AddrMask) = ⟨0⟩)
-    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ σ₀ g A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork erc20Bytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨k, C, rd⟩ := erc20BalanceOfX_dec1874
-    (σ := σ) (σ₀ := σ₀) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hreach
-  exact RD.erc20DecodeAddrRevert rd hnc (by evm_ov)
-
-theorem erc20BalanceOfSelector_size {I : ExecutionEnv}
-    (hsel : ((⟨#[0x70, 0xa0, 0x82, 0x31]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    4 ≤ I.calldata.size := by
-  have hs := byteArray_size_eq_of_beq hsel
-  have hleft : (⟨#[0x70, 0xa0, 0x82, 0x31]⟩ : ByteArray).size = 4 := rfl
-  rw [hleft, ByteArray.size_extract] at hs
-  omega
-
-theorem erc20Dispatch_balanceOf {cd : ByteArray}
-    (hsel : ((⟨#[0x70, 0xa0, 0x82, 0x31]⟩ : ByteArray) == cd.extract 0 4) = true) :
+theorem erc20Dispatch_balanceOf {cd : ByteArray} (hsel : (balanceOfSel == cd.extract 0 4) = true) :
     dispatchMsg erc20Contract cd = some balanceOfTransition := by
-  have hcd := (byteArray_eq_of_beq hsel).symm
-  refine dispatchMsg_eq_some_of_split
-    (pre := [transferTransition, approveTransition, transferFromTransition])
-    (post := [allowanceTransition, totalSupplyTransition])
-    rfl rfl ?_ (by rw [selectorOf, erc20BalanceOfSelectorBytes]; exact hsel)
-  intro t ht
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl
-  · rw [selectorOf, erc20TransferSelectorBytes, hcd]; decide
-  · rw [selectorOf, erc20ApproveSelectorBytes, hcd]; decide
-  · rw [selectorOf, erc20TransferFromSelectorBytes, hcd]; decide
+  have hcd : cd.extract 0 4 = balanceOfSel := (byteArray_eq_of_beq hsel).symm
+  rw [erc20Dispatch_eq, hcd]; decide +kernel
 
-theorem erc20BalanceOfBodyCore
-    {σ σ₀ A I} {g : UInt256} {sel : UInt256}
-    (hcode : I.code = erc20Bytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩)
-    (hsel : ((⟨#[0x70, 0xa0, 0x82, 0x31]⟩ : ByteArray) == I.calldata.extract 0 4) = true)
-    (hreach : ∃ k C, RD fork erc20Bytecode I (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ⟨226⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    runtimeRefinementFor fork erc20Config erc20Contract
-      σ σ₀ g A I := by
+/-- `balanceOf(address)` refines its transition. -/
+theorem erc20BalanceOfBody (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas} (hcode : msg.code = erc20Bytecode)
+    (hwv : msg.value = 0) (hsize : msg.data.size < 2 ^ 256) (hsel : selIs msg balanceOfSel) :
+    runtimeRefinementFor fork erc20Config erc20Contract msg state substate g held := by
+  have hreach := erc20ReachBalanceOf hF (state := state) (substate := substate) hcode held hwv
+    hsize hsel
   have hsz4 := erc20BalanceOfSelector_size hsel
-  have hd := erc20Dispatch_balanceOf (cd := I.calldata) hsel
-  by_cases hsz36 : 36 ≤ I.calldata.size
-  · by_cases hbig : I.calldata.size < 2 ^ 255 + 4
-    · by_cases hcanon : (balanceOfOwnerWord I).toNat < EVM.addressModulus
-      · have hdec := erc20Decode_balanceOf_ok (I := I) hsz36 hbig hcanon
-        have hbody :
-            ExecTransitionBody fork erc20Config erc20Contract
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-              (balanceOfStore I)
-              balanceOfTransition.body
-              (.returned { contract := erc20Contract, locals := balanceOfStore I }
-                (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-                (some [(.int (Int.ofNat (balanceOfWord σ I).toNat))])) := by
-          simpa [balanceOfWord, balanceOfSlot, initState, Stele.EVM.storageLoad,
-            State.lookupAccount] using erc20BalanceOfBodyReturns
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I) I
-              (by simp only [initState]; exact hwv)
-        exact (erc20X_balanceOf (g := Sat256.ofUInt256 g) hsz36 hsize hbig hcanon hreach)
-          |>.reEquivExecutionGen hcode hd hdec hbody (by rfl)
-            (returnEquiv_of_encode (uint256ReturnEncoding (balanceOfWord σ I)))
-      · have hdec := erc20Decode_balanceOf_none_noncanon (I := I) hsz36 hbig hcanon
-        have hnc : UInt256.eq (balanceOfOwnerWord I)
-            (UInt256.land (balanceOfOwnerWord I) erc20AddrMask) = ⟨0⟩ :=
-          uInt256_eq_zero_of_ne (fun he => hcanon (solcAddrCanonical_of_clean he))
-        exact (erc20BalanceOfX_noncanon (g := Sat256.ofUInt256 g) hsz36 hsize hbig hnc hreach)
-          |>.reEquivDecodingFailed hcode hd hdec
-    · have hbigge : 2 ^ 255 + 4 ≤ I.calldata.size := by omega
-      have hdec := erc20Decode_balanceOf_none_huge (I := I) hbigge
-      exact (erc20BalanceOfX_hugearg (g := Sat256.ofUInt256 g) hsz4 hsize hbigge hreach)
-        |>.reEquivDecodingFailed hcode hd hdec
-  · have hshort : I.calldata.size < 36 := by omega
-    have hdec := erc20Decode_balanceOf_none_short (I := I) hsz4 hshort
-    exact (erc20BalanceOfX_shortarg (g := Sat256.ofUInt256 g) hsz4 hsize hshort hreach)
-      |>.reEquivDecodingFailed hcode hd hdec
+  have hd := erc20Dispatch_balanceOf hsel
+  by_cases hsz36 : 36 ≤ msg.data.size
+  · by_cases hbig : msg.data.size < 2 ^ 255 + 4
+    · by_cases hcanon : (balanceOfOwnerWord msg.data).toNat < 2 ^ 160
+      · have hbody := erc20BalanceOfBodyReturns (imms := ∅) (startFrame msg state substate g)
+          msg.data hwv
+        rw [storage_initState_load] at hbody
+        exact (erc20X_balanceOf hF hsz36 hbig hsize hcanon hreach).reEquivExecution hd
+          (erc20Decode_balanceOf_ok hsz36 hbig hcanon) hbody
+          (returnEquiv_of_encode (uint256ReturnEncoding _))
+      · exact (erc20BalanceOfX_noncanon hF hsz36 hbig hsize hcanon hreach).reEquivDecodingFailed
+          hd (erc20Decode_balanceOf_none_noncanon hsz36 hbig hcanon)
+    · exact (erc20BalanceOfX_hugearg hF (by omega) hsize hreach).reEquivDecodingFailed hd
+        (erc20Decode_balanceOf_none_huge (by omega))
+  · exact (erc20BalanceOfX_shortarg hF hsz4 (by omega) hsize hreach).reEquivDecodingFailed hd
+      (erc20Decode_balanceOf_none_short hsz4 (by omega))
 
 end ERC20

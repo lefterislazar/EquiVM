@@ -1,78 +1,54 @@
 import Examples.ERC20.Spec
 import Reasoning.Storage
+import Mathlib.Data.Fintype.Basic
+import Mathlib.Data.Fintype.Pi
 
 /-!
-# ERC20 invariant — balance / totalSupply readers, storage frame, slot assumptions
+# ERC20 invariant — balance / totalSupply readers, slot assumptions
 
 This is the foundation for the *spec-level* ERC20 contract invariant
 `totalSupply = Σ balances` (see `Proofs.ERC20.Invariant`).  Unlike the equivalence proofs in
-`Examples/ERC20`, nothing here talks about bytecode: we reason purely about the trusted Stele
-spec's effect on EVM storage.
+`Examples/ERC20`, nothing here talks about bytecode: we reason purely about the contract's storage
+map (`SlotMap`), which the trusted Stele spec's bodies update with `SlotMap.store`.
 
 It provides:
 
-* `balOf evm a` / `totalSupplyVal evm` — the contract's own-account storage read of `balanceOf[a]`
-  and `totalSupply`, as `ℕ`.
-* Raw load-after-store frame lemmas for `Stele.EVM.storageStore` (same slot / different slot).
+* `balOf s a` / `totalSupplyVal s` — the storage reads of `balanceOf[a]` and `totalSupply`, as `ℕ`.
 * `BalClean a`, `AllowClean o s`, `SupplyClean` — the slot assumptions.  Keccak collision-freedom
   is not axiomatized; instead each invariant theorem assumes that the slots its call writes are not
   shared with another balance or with `totalSupply`.
+* `Fintype` instances for `UInt8` and `Address` (`Vector UInt8 20`), so that `Σ_a` over all
+  addresses is a `Finset.univ` sum.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+open Stele ABI EthLib.Base
+
+/-! ## Finiteness of addresses -/
+
+/-- `UInt8` is finite: it is `Fin 256`. -/
+instance : Fintype UInt8 :=
+  Fintype.ofEquiv (Fin 256)
+    { toFun := UInt8.ofFin, invFun := UInt8.toFin,
+      left_inv := fun _ => rfl, right_inv := fun _ => rfl }
+
+/-- Addresses (`Vector UInt8 20`) are finite: they are the functions `Fin 20 → UInt8`. -/
+noncomputable instance : Fintype Address :=
+  Fintype.ofEquiv (Fin 20 → UInt8)
+    { toFun := Vector.ofFn, invFun := fun v i => v[i],
+      left_inv := fun f => by funext i; simp,
+      right_inv := fun v => by ext i hi; simp }
 
 namespace ERC20
 
 /-! ## Balance / totalSupply readers -/
 
-/-- `balanceOf[a]` read from the contract's own account, as a `ℕ`. -/
-def balOf (evm : EVM.State) (a : AccountAddress) : ℕ :=
-  (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner
-    (erc20BalanceOfSlot (.address a))).toNat
+/-- `balanceOf[a]` read from the storage map `s`, as a `ℕ`. -/
+def balOf (s : SlotMap) (a : Address) : ℕ :=
+  (s.load (erc20BalanceOfSlot (.address a))).toNat
 
-/-- `totalSupply` (storage slot `2`) read from the contract's own account, as a `ℕ`. -/
-def totalSupplyVal (evm : EVM.State) : ℕ :=
-  (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner ⟨2⟩).toNat
-
-/-! ## Raw `storageStore` frame lemmas
-
-These characterise reading one slot after writing another, directly on the raw
-`Stele.EVM.storageStore`/`storageLoad` pair (the form the ERC20 post-states are built from).  They
-hold unconditionally for the *different-slot* case; the *same-slot* read-back needs the account to
-exist (a `storageStore` to a missing account is a no-op). -/
-
-/-- `storageStore` preserves the execution environment, hence the `codeOwner`. -/
-@[simp] theorem storageStore_codeOwner (evm : EVM.State) (a : AccountAddress) (k v : UInt256) :
-    (Stele.EVM.storageStore evm a k v).executionEnv = evm.executionEnv := by
-  exact Reasoning.Theory.storageStore_executionEnv evm a k v
-
-/-- Reading a *different* slot is unaffected by a store. -/
-theorem storageLoad_storageStore_ne (evm : EVM.State) (a : AccountAddress)
-    (rs ws v : UInt256) (h : rs ≠ ws) :
-    Stele.EVM.storageLoad (Stele.EVM.storageStore evm a ws v) a rs =
-      Stele.EVM.storageLoad evm a rs := by
-  exact Reasoning.Theory.storageLoad_storageStore_ne evm a h
-
-/-- Reading the *same* slot after a store returns the stored value (account must exist). -/
-theorem storageLoad_storageStore_self (evm : EVM.State) (a : AccountAddress)
-    (ws v : UInt256) {acc : Account} (hex : evm.accountMap.get? a = some acc) :
-    Stele.EVM.storageLoad (Stele.EVM.storageStore evm a ws v) a ws = v := by
-  exact Reasoning.Theory.storageLoad_storageStore_same_present evm a hex ws v
-
-/-- A store to a *missing* account is a no-op. -/
-theorem storageStore_noop_of_missing (evm : EVM.State) (a : AccountAddress) (k v : UInt256)
-    (hmiss : evm.accountMap.get? a = none) :
-    Stele.EVM.storageStore evm a k v = evm := by
-  exact Reasoning.Theory.storageStore_absent evm a hmiss k v
-
-/-- `storageStore` to an *existing* account leaves it existing (used to thread read-backs through
-    several writes). -/
-theorem storageStore_find_codeOwner (evm : EVM.State) (a : AccountAddress) (k v : UInt256)
-    {acc : Account} (hex : evm.accountMap.get? a = some acc) :
-    ∃ acc', (Stele.EVM.storageStore evm a k v).accountMap.get? a = some acc' := by
-  refine ⟨acc.updateStorage k v, ?_⟩
-  simp only [Stele.EVM.storageStore, State.lookupAccount, State.setAccount, hex, Option.option]
-  simp [Std.ExtTreeMap.get?_eq_getElem?]
+/-- `totalSupply` (storage slot `2`) read from the storage map `s`, as a `ℕ`. -/
+def totalSupplyVal (s : SlotMap) : ℕ :=
+  (s.load 2).toNat
 
 /-! ## Slot assumptions
 
@@ -82,20 +58,20 @@ shared.  No global injectivity is assumed: over all keys it is false (`allowance
 address pairs and only `2^256` slots). -/
 
 /-- `balanceOf[a]`'s slot is used by `a` alone and is not the `totalSupply` slot. -/
-structure BalClean (a : AccountAddress) : Prop where
-  ne_supply : erc20BalanceOfSlot (.address a) ≠ (⟨2⟩ : UInt256)
-  unshared : ∀ b : AccountAddress, b ≠ a →
+structure BalClean (a : Address) : Prop where
+  ne_supply : erc20BalanceOfSlot (.address a) ≠ (2 : U256)
+  unshared : ∀ b : Address, b ≠ a →
     erc20BalanceOfSlot (.address b) ≠ erc20BalanceOfSlot (.address a)
 
 /-- `allowance[o][s]`'s slot is neither the `totalSupply` slot nor any `balanceOf` slot. -/
-structure AllowClean (o s : AccountAddress) : Prop where
-  ne_supply : erc20AllowanceSlot (.address o) (.address s) ≠ (⟨2⟩ : UInt256)
-  ne_balanceOf : ∀ a : AccountAddress,
+structure AllowClean (o s : Address) : Prop where
+  ne_supply : erc20AllowanceSlot (.address o) (.address s) ≠ (2 : U256)
+  ne_balanceOf : ∀ a : Address,
     erc20AllowanceSlot (.address o) (.address s) ≠ erc20BalanceOfSlot (.address a)
 
 /-- No `balanceOf` slot is the `totalSupply` slot.  The one global assumption; only the
     constructor needs it. -/
 def SupplyClean : Prop :=
-  ∀ a : AccountAddress, erc20BalanceOfSlot (.address a) ≠ (⟨2⟩ : UInt256)
+  ∀ a : Address, erc20BalanceOfSlot (.address a) ≠ (2 : U256)
 
 end ERC20

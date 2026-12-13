@@ -22,7 +22,7 @@ rg -n '\b(sorry|admit)\b' Examples/ERC20
 ```
 
 The function selector byte facts in `Examples/ERC20/Selectors.lean` are proved by kernel reduction
-of the pure `Ethereum.KEC` implementation. They are not ERC20-local axioms.
+(`decide +kernel`) of EthLib's pure `keccak256`. They are not ERC20-local axioms.
 
 ERC20 should not need storage-layout noncollision axioms. The pure Keccak model computes concrete
 hashes, but the ERC20 proof still avoids depending on general Keccak noncollision facts by matching
@@ -34,16 +34,22 @@ the source semantics and bytecode storage reads exactly.
   `erc20ContractSyntaxCorrect` certifies the surface specification directly.
 - `TotalSupply.lean`, `BalanceOf.lean`, `Allowance.lean`, `Approve.lean`, `Transfer.lean`, and
   `TransferFrom.lean` contain function-specific source/EVM/refinement proofs.
-- `Common.lean` contains ERC20-wide ABI, memory, selector, and return helpers.
-- `Storage.lean` contains ERC20-wide storage load/store, RBMap preservation, and bool-return facts.
+- `Common.lean` contains ERC20-wide ABI, memory, selector, dispatcher, and return helpers.
+- `Lemmas.lean` holds generic lemmas (selector matching, `SSTORE`/`SLOAD` against a Stele frame's
+  slot map, `Holds` over a concatenation) that are candidates for promotion to `Reasoning/`.
 - `Spec.lean` defines the Stele ERC20 spec and storage layout. Do not silently change it.
 - `SpecSyntax.lean` follows the Solidity constructor and mutators, with explicit getters at the
   end. Its equality theorem checks that the surface spec is exactly the AST in `Spec.lean`.
 - `SpecTests.lean` checks concrete boundary cases and generated executions against the bytecode,
   independently of the refinement proofs.
 - `Bytecode.lean` is the runtime bytecode with its checked disassembly (`scripts/gen_bytecode.py`,
-  from `runtime.hex`) and the jump-destination fact; `Selectors.lean` holds the selector theorems and
-  `Initcode.lean` the hand-assembled creation wrapper.
+  from `runtime.hex`) and the jump-destination fact; `Selectors.lean` holds the selector theorems.
+- `RuntimeBlocks.lean` (+ `.index`) holds the generated block summaries of the runtime code
+  (`scripts/generate_rd_blocks.py`); the function files compose them and do not step opcodes.
+- `creation.hex` is the hand-assembled 55-byte creation prefix; `CreationBytecode.lean`
+  (`gen_bytecode.py --creation`) and `InitcodeBlocks.lean` (`generate_rd_blocks.py
+  --creation-code`) are generated from it. `Initcode.lean` composes them into
+  `erc20ConstructorCorrect`.
 
 ## Proof Architecture
 
@@ -52,7 +58,7 @@ The top-level theorem follows the standard solc dispatcher path:
 1. Prologue and non-payable guard.
 2. Calldata size guard.
 3. Selector load.
-4. Selector-arm matching with `RD.dispatchTo`.
+4. Selector-arm matching (the generated `erc20_block_<pc>_taken`/`_fallthrough` summaries).
 5. Dispatch to one body proof per ERC20 function.
 6. Separate no-dispatch, short-calldata, and nonpayable revert paths.
 
@@ -60,8 +66,13 @@ Each function proof follows the same broad pattern:
 
 1. Prove ABI decoding for valid calldata and all malformed calldata branches.
 2. Prove the Stele source body result.
-3. Prove EVM reachability through natural phases.
-4. Connect source and EVM results with `reEquiv`.
+3. Prove EVM reachability by composing the generated block summaries of `RuntimeBlocks.lean`
+   (`RD` cursors, existential memories for the intermediate lemmas).
+4. Connect source and EVM results with the `reEquiv*` glue.
+
+The generator emits no static-mode variant of a block that ends in `SSTORE`; the three
+static-halt paths (`approve` at pc 370, `transfer` at 1568, `transferFrom` at 944) restate the
+generated prefix of that block up to the `SSTORE` and end with `sstoreStatic`.
 
 For mutating functions, split success and revert branches early. Do not try to prove the whole
 trace in one giant script.
@@ -87,17 +98,17 @@ Useful libraries in this proof were:
 - `Reasoning.Dispatch` for selector routing and no-dispatch cases.
 - `Reasoning.ABIDecode` for scalar tuple decoding.
 - `Reasoning.Solc` for solc guards, selector load, and common wrappers.
-- `Reasoning.Reach` for EVM stepping and reachability.
-- `Reasoning.Memory` for mapping-slot and storage-load coupling.
+- `Reasoning.Reach` for the `RD` cursor the block summaries are stated with.
+- `Reasoning.Storage` for the slot-map view of storage (`ownStorage`, `setOwnStorage`,
+  `storageLocStore_*`) and its coupling with `SLOAD`/`SSTORE`.
 - `Reasoning.SteleBody` and `Reasoning.Refinement` for source execution and equivalence.
 
 ### Prove Storage Map Behavior Separately From Layout
 
-Ordinary map facts are provable and live in `Storage.lean`:
-
-- Insert at one slot preserves lookup at a different slot.
-- Erase at one slot preserves lookup at a different slot.
-- EVM/Solidity zero-write update preserves lookup at a different slot.
+The Stele bodies act on the executing account's slot map (`SlotMap`); ordinary map facts
+(`SlotMap.load_store`, `load_ownStorage_setOwnStorage`) come from `Reasoning.Storage`. A bytecode
+state and a Stele frame are related up to `EVM.StateEquiv`; `storeEquiv`/`loadEquiv` in
+`Lemmas.lean` carry that relation across an `SSTORE`/`SLOAD`.
 
 Do not hide these as axioms. If a proof appears to need a cryptographic noncollision fact, first
 check whether the source model is accidentally caching a storage value across an intervening write
@@ -130,11 +141,12 @@ affect `balanceOf[from]`, which is a Keccak noncollision fact unavailable in the
 
 The correct proof split has two balance facts:
 
-- `hbalance`: the original balance is large enough for the source-level `require`.
-- `hbalanceDebit`: the balance reread after the allowance store is large enough for the checked
-  subtraction.
+- `transferFromBalanceEnough`: the original balance is large enough for the source-level
+  `require`.
+- `transferFromDebitEnough`: the balance reread after the allowance store is large enough for the
+  checked subtraction.
 
-If `hbalanceDebit` fails, both source and bytecode revert through the Solidity checked-subtraction
+If `transferFromDebitEnough` fails, both source and bytecode revert through the Solidity checked-subtraction
 panic path. This branch lets the proof avoid an unsupported Keccak noncollision assumption.
 
 The surface spec writes both recipient additions with `as uint256`, and also checks this
@@ -153,7 +165,7 @@ Before adding any axiom, run through this checklist:
 1. Identify the exact source expression and the exact bytecode read/write sequence.
 2. Check whether a source storage compound assignment should be modeled as a fresh storage read.
 3. Check whether an optimizer-style local in the Stele spec is stronger than the Solidity source.
-4. Prove ordinary map behavior over `RBMap`/storage maps locally; do not axiomatize map updates.
+4. Prove ordinary map behavior over `SlotMap` locally; do not axiomatize map updates.
 5. If the remaining obligation is truly cryptographic, isolate it behind a narrow, documented
    boundary and first ask whether the spec/proof can be refactored to avoid depending on it.
 6. After any change, inspect the final theorem's trusted footprint:
@@ -162,6 +174,9 @@ Before adding any axiom, run through this checklist:
 printf '%s\n' 'import Examples.ERC20.Correct' \
   '#print axioms ERC20.erc20Correct' | lake env lean --stdin
 ```
+
+The expected footprint of `erc20Correct`, `erc20ConstructorCorrect`, `erc20ContractCorrect` and
+the `Proofs/ERC20` theorems is `propext`, `Classical.choice`, `Quot.sound`.
 
 A targeted check for removed or suspicious axioms is often easier to read:
 
@@ -182,14 +197,15 @@ lake build Examples.ERC20.Correct
 
 ### Check One Heavy File At A Time
 
-`Transfer.lean` and especially `TransferFrom.lean` can take several minutes to rebuild. During
+`RuntimeBlocks.lean`, `Initcode.lean`, `Transfer.lean` and `TransferFrom.lean` are the heaviest
+files (tens of seconds each). During
 development, check the edited helper first, then the dependent function file, then the top-level
 ERC20 target.
 
 Recommended order:
 
 ```bash
-lake env lean Examples/ERC20/Storage.lean
+lake env lean Examples/ERC20/Common.lean
 lake build Examples.ERC20.TransferFrom
 lake build Examples.ERC20.Correct
 ```
@@ -200,7 +216,7 @@ Adjust the first two commands to match the file being edited.
 
 1. Preserve the existing top-level shape in `Correct.lean`.
 2. Keep function-specific helpers in the function file.
-3. Put repeated ERC20-specific helpers in `Common.lean` or `Storage.lean`.
+3. Put repeated ERC20-specific helpers in `Common.lean`, generic ones in `Lemmas.lean`.
 4. Do not move general-looking lemmas into `Reasoning/` during ERC20 work unless explicitly asked.
 5. Do not edit `Spec.lean` just to make a proof easier. If the spec looks wrong, stop, explain the
    source/bytecode mismatch, and get approval before changing it.
@@ -216,18 +232,17 @@ Adjust the first two commands to match the file being edited.
 ## Common Failure Modes
 
 - Assuming an aggregate `Examples` failure is ERC20-related without checking imports.
-- Adding a layout axiom for a basic map update fact that should be proved over `RBMap`.
+- Adding a layout axiom for a basic map update fact that should be proved over `SlotMap`.
 - Adding a Keccak noncollision axiom before checking whether the source spec should reread storage.
-- Trying to prove Keccak noncollision from the current `ffi.KEC` definition.
+- Trying to prove Keccak noncollision from the pure `keccak256` definition.
 - Duplicating long calldata-decoding or memory lemmas instead of reusing existing ABI/Solc helpers.
-- Letting a function proof grow into a single all-at-once `evm_run` block.
+- Stepping opcodes by hand instead of composing (or regenerating) the block summaries.
 
 ## Future Infrastructure Candidates
 
 These would be useful to promote later, but should remain ERC20-local during scoped ERC20 work:
 
-- A generic `RBMap.find?_erase_ne` theorem.
-- A generic storage-update preserves lookup theorem for zero-erasing EVM storage maps.
+- The contents of `Lemmas.lean`.
 - A reusable tactic or lemma family for solc-generated mapping-slot scratch-memory sequences.
 - A formal, explicit Keccak layout assumption layer for proofs that truly cannot avoid Solidity
   mapping noncollision.

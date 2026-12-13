@@ -12,7 +12,8 @@ Boundary cases check independently specified outcomes and storage, as well as ag
 the bytecode. Generated cases also exercise malformed calldata, nonpayability, and call sequences.
 -/
 
-open Stele Stele.DiffTest ABI Ethereum
+open Stele Stele.DiffTest ABI EthLib.Base EthLib.Execution.Evm
+open EthLib.Execution.State (TransactionState)
 
 namespace ERC20.SpecTests
 
@@ -20,45 +21,50 @@ private def target : Target :=
   { name := "ERC20", contract := Syntax.contractSyntax, config := erc20Config,
     runtime := erc20Bytecode, initcode := some erc20Initcode }
 
-private def alice : EVM.Address := EVM.address 0x2000
-private def bob : EVM.Address := EVM.address 0x3000
-private def spender : EVM.Address := EVM.address 0x4000
+private def alice : Address := ByteOrder.toBE 20 0x2000
+private def bob : Address := ByteOrder.toBE 20 0x3000
+private def spender : Address := ByteOrder.toBE 20 0x4000
 private def maxWord : Nat := 2 ^ 256 - 1
-private def balanceSlot (a : EVM.Address) : UInt256 := erc20BalanceOfSlot (.address a)
-private def allowanceSlot : UInt256 := erc20AllowanceSlot (.address alice) (.address spender)
+private def balanceSlot (a : Address) : U256 := erc20BalanceOfSlot (.address a)
+private def allowanceSlot : U256 := erc20AllowanceSlot (.address alice) (.address spender)
 
-private def world (slots : List (UInt256 × Nat)) : AccountMap :=
-  let acc := (target.world.get? target.selfAddress).getD default
-  let storage := slots.foldl (fun st (slot, value) ↦ st.insert slot (UInt256.ofNat value)) acc.storage
-  target.world.insert target.selfAddress { acc with storage }
+private def world (slots : List (U256 × Nat)) : TransactionState :=
+  let s := slots.foldl (fun s (slot, value) ↦ s.store slot (BitVec.ofNat 256 value))
+    (OwnStorage.ownStorage target.world target.selfAddress)
+  OwnStorage.setOwnStorage target.world target.selfAddress s
 
-private def checkSlots (label : String) (σ : AccountMap) (slots : List (UInt256 × Nat)) :
+private def checkSlots (label : String) (σ : TransactionState) (slots : List (U256 × Nat)) :
     IO Unit := do
-  let acc := (σ.get? target.selfAddress).getD default
+  let s := OwnStorage.ownStorage σ target.selfAddress
   for (slot, expected) in slots do
-    let actual := (acc.storage.get? slot).getD ⟨0⟩
+    let actual := s.load slot
     unless actual.toNat == expected do
       throw <| IO.userError s!"{label}: expected storage {expected}, got {actual.toNat}"
 
-private def check (label : String) (fn : TransitionDecl) (caller : EVM.Address)
-    (args : List Value) (slots : List (UInt256 × Nat)) (expected : String)
-    (after : List (UInt256 × Nat) := []) (returned : Nat := 1)
+private def check (label : String) (fn : TransitionDecl) (caller : Address)
+    (args : List Value) (slots : List (U256 × Nat)) (expected : String)
+    (after : List (U256 × Nat) := []) (returned : Nat := 1)
     (perm := true) (value := 0) : IO Unit := do
-  let selector := (Ethereum.KEC (transitionSigStr fn).toByteArray).extract 0 4
+  let selector :=
+    (EthLib.Cryptography.Hash.Exports.keccak256 (transitionSigStr fn).toByteArray).extract 0 4
   let some cd := encodeCallWithSelector? selector (fn.params.map Param.ty) args
     | throw <| IO.userError s!"{label}: invalid test arguments"
-  let result := runCase target
-    { label, σ := world slots, I := target.env target.runtime caller value cd perm }
+  let c : Case :=
+    { label, state := transferValue target.fork (world slots) caller target.selfAddress value,
+      caller, value, calldata := cd, static := !perm }
+  let result := runCase target c
   match result.verdict with
   | .agree how =>
       unless how == expected do
         throw <| IO.userError s!"{label}: expected {expected}, got {how}"
   | verdict => throw <| IO.userError s!"{label}: {verdict.describe}"
   if expected == "success" then
-    let .ok (.success (σ, _, _) output) := result.evmResult
+    let .ok out := (runTrace target.fork (c.message target) c.state Substate.empty).result
       | throw <| IO.userError s!"{label}: missing successful result"
-    unless output == (UInt256.ofNat returned).toByteArray do
+    unless out.output == Stele.DiffTest.wordBytes returned do
       throw <| IO.userError s!"{label}: unexpected return value"
+    let some σ := result.postState
+      | throw <| IO.userError s!"{label}: missing post-state"
     checkSlots label σ after
   IO.println s!"{label}: {result.verdict.describe}"
 
@@ -96,7 +102,7 @@ def run : IO UInt32 := do
     [(a, maxWord)] "success" [] maxWord
   check "allowance getter" allowanceTransition bob [.address alice, .address spender]
     [(allowanceSlot, 20)] "success" [] 20
-  check "supply getter" totalSupplyTransition alice [] [(⟨2⟩, 100)] "success" [] 100
+  check "supply getter" totalSupplyTransition alice [] [(2, 100)] "success" [] 100
   check "static transfer" transferTransition alice [.address bob, .int 1]
     [(a, 100)] "static halt" (perm := false)
   check "static approve" approveTransition alice [.address spender, .int 1]
@@ -109,7 +115,7 @@ def run : IO UInt32 := do
     let (verdict, σ) := runConstructor target erc20Initcode [.int supply] 0 alice
     let (.agree "deployed", some σ) := (verdict, σ)
       | throw <| IO.userError s!"constructor {supply}: {verdict.describe}"
-    checkSlots "constructor" σ [(a, supply), (⟨2⟩, supply)]
+    checkSlots "constructor" σ [(a, supply), (2, supply)]
     IO.println s!"constructor {supply}: agree (deployed)"
   let summary := runTarget target 20261014 40
   IO.println s!"Generated cases: {summary.describe}"

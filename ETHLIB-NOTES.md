@@ -546,3 +546,15 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - Local lemmas to promote: `holds_append_left`, `fromSigned_of_nonneg`, the generic
     `returnEquiv .empty none []` (`cVoidReturnEquiv`), and `(incorporateChild …).state =
     child.state`.
+- **ERC20 and Proofs/ERC20** are rebuilt on generated summaries, using only the standard axioms.
+  SpecTests: 420/420 generated cases agree.
+  - The static-halt SSTORE paths are hand-stepped, from the generated prefix.
+  - `Inv` is stated on a `SlotMap`, with `Inv_congr`, because the Stele post-state agrees load
+    by load. `CodeOwnerExists` hypotheses are gone.
+  - *(to discuss)* Logs appear in neither the refinement nor the invariant
+    (`execBlock_emit_cons` leaves the frame unchanged). The hand-assembled creation prefix
+    emits no constructor `Transfer` event.
+  - *(to discuss)* The invariant still assumes unshared slots per call (`CallClean`,
+    `SupplyClean`) rather than Keccak non-collision.
+  - Lemmas to promote: `Examples/ERC20/Lemmas.lean`, of which several are duplicated in other
+    examples.
