@@ -9,12 +9,16 @@ Offsets below are relative to that section, as reported by `code_layout`.
 Each supported scalar occupies one 32-byte slot. `bytesN` values use Vyper's
 left-aligned in-memory representation; numeric values and addresses use the
 ordinary big-endian word representation.
+
+What the EVM reads is stated with `Holds` (EthLib's "memory holds these bytes from there"): the
+runtime holds each slot's bytes, and a CODECOPY from the section leaves them in memory.  A 32-byte
+CODECOPY of a scalar slot is the MSTORE of its word (`Layout.codecopy_write_scalar`).
 -/
 
 namespace Reasoning.VyperImmutables
 
-open Stele
-open Reasoning.Theory
+open Stele EthLib.Base EthLib.Execution.Evm EthLib.Execution.Evm.Logic
+open Reasoning.Theory Reasoning.Reach
 
 structure Slot where
   name : String
@@ -27,6 +31,12 @@ structure Layout where
   size : Nat
   deriving Repr
 
+/-- `n` zero bytes: the immutable section before the constructor fills it. -/
+def zeroBytes (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+
+@[simp] theorem size_zeroBytes (n : Nat) : (zeroBytes n).size = n := by
+  simp [zeroBytes, ByteArray.size]
+
 /-- Scalar representation of a Stele value in Vyper's immutable code section. -/
 def scalarBytes? (v : Value) : Option ByteArray :=
   match v with
@@ -34,13 +44,12 @@ def scalarBytes? (v : Value) : Option ByteArray :=
       if bs.length ≤ 32 then
         some (ByteArray.mk ((bs ++ List.replicate (32 - bs.length) 0).toArray))
       else none
-  | _ => (valueToWord v).map (fun w => w.toByteArray)
+  | _ => (valueToWord v).map wordBytes
 
 /-- Turn a scalar Stele immutable into the word used by runtime summaries.
     For `bytesN`, `scalarBytes?` has already placed the bytes on the left. -/
-def wordsOf (imms : Store) (name : String) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray
-    (((imms.get? name).bind scalarBytes?).getD (ByteArray.zeroes 32))
+def wordsOf (imms : Store) (name : String) : U256 :=
+  loadWord (((imms.get? name).bind scalarBytes?).getD (zeroBytes 32)) 0 32
 
 /-- One compiler-reported slot and its constructor value. -/
 def Slot.patch? (slot : Slot) (imms : Store) : Option (Nat × ByteArray) := do
@@ -55,65 +64,60 @@ def Layout.patches? (layout : Layout) (imms : Store) : Option (List (Nat × Byte
 /-- Encode the suffix from the compiler's slot layout and a valuation. -/
 def Layout.suffix? (layout : Layout) (imms : Store) : Option ByteArray := do
   let patches ← layout.patches? imms
-  patchRuntime (ByteArray.zeroes layout.size) patches
+  patchRuntime (zeroBytes layout.size) patches
 
 /-- Scalar-only word valuation of a compiler-reported immutable layout.
     Compound immutable entries require a separate flattening rule. -/
-def Layout.suffixWords (layout : Layout) (words : String → Ethereum.UInt256) : ByteArray :=
-  (patchRuntime (ByteArray.zeroes layout.size)
-    (layout.slots.map (fun slot => (slot.offset, Ethereum.UInt256.toByteArray (words slot.name))))).getD
-    (ByteArray.zeroes layout.size)
+def Layout.suffixWords (layout : Layout) (words : String → U256) : ByteArray :=
+  (patchRuntime (zeroBytes layout.size)
+    (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name))))).getD
+    (zeroBytes layout.size)
 
-theorem Layout.suffixWords_size (layout : Layout) (words : String → Ethereum.UInt256) :
+theorem Layout.suffixWords_size (layout : Layout) (words : String → U256) :
     (layout.suffixWords words).size = layout.size := by
   unfold Layout.suffixWords
-  cases hpatch : patchRuntime (ByteArray.zeroes layout.size)
-      (layout.slots.map (fun slot =>
-        (slot.offset, Ethereum.UInt256.toByteArray (words slot.name)))) with
-  | none => simp [ByteArray_zeroes_size]
-  | some out =>
-      simpa [hpatch, ByteArray_zeroes_size] using patchRuntime_size_eq hpatch
+  cases hpatch : patchRuntime (zeroBytes layout.size)
+      (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name)))) with
+  | none => simp
+  | some out => simpa using patchRuntime_size_eq hpatch
 
 /-- When every scalar slot fits, Vyper's patched suffix is exactly the sequence
     of 32-byte memory writes made by the constructor. -/
-theorem Layout.suffixWords_eq_writeCascade (layout : Layout)
-    (words : String → Ethereum.UInt256)
-    (hfit : ∀ slot ∈ layout.slots, slot.offset + 32 ≤ layout.size) :
+theorem Layout.suffixWords_eq_writeCascade (layout : Layout) (words : String → U256)
+    (hfit : ∀ slot ∈ layout.slots, slot.offset + 32 ≤ layout.size)
+    (hsize : layout.size < 2 ^ 256) :
     layout.suffixWords words =
-      writeCascade (ByteArray.zeroes layout.size)
-        (layout.slots.map fun slot => (slot.offset, words slot.name)) := by
-  let writes := layout.slots.map fun slot => (slot.offset, words slot.name)
-  have hfit' : ∀ p ∈ writes, p.1 + 32 ≤ (ByteArray.zeroes layout.size).size := by
+      writeCascade (zeroBytes layout.size)
+        (layout.slots.map fun slot => (BitVec.ofNat 256 slot.offset, words slot.name)) := by
+  have hoff : ∀ slot ∈ layout.slots, (BitVec.ofNat 256 slot.offset).toNat = slot.offset :=
+    fun slot hs => by
+      rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by have := hfit slot hs; omega)
+  have hfit' : ∀ p ∈ layout.slots.map (fun slot => (BitVec.ofNat 256 slot.offset, words slot.name)),
+      p.1.toNat + 32 ≤ (zeroBytes layout.size).size := by
     intro p hp
     obtain ⟨slot, hs, rfl⟩ := List.mem_map.mp hp
-    simpa [writes, ByteArray_zeroes_size] using hfit slot hs
-  have hpatch := patchRuntime_wordWrites_eq_writeCascade
-    (ByteArray.zeroes layout.size) writes hfit'
-  unfold Layout.suffixWords
-  simpa [writes, List.map_map, hpatch] using congrArg
-    (fun out : Option ByteArray => out.getD (ByteArray.zeroes layout.size)) hpatch
+    rw [size_zeroBytes, hoff slot hs]; exact hfit slot hs
+  have hpatch := patchRuntime_wordWrites_eq_writeCascade (zeroBytes layout.size) _ hfit'
+  rw [List.map_map, List.map_congr_left (l := layout.slots)
+    (g := fun slot => (slot.offset, wordBytes (words slot.name)))
+    (fun slot hs => by simp [hoff slot hs])] at hpatch
+  simp only [Layout.suffixWords, hpatch, Option.getD_some]
 
-/-- A compiler-reported scalar slot reads back as its word valuation. The
+/-- A compiler-reported scalar slot holds its word valuation. The
     patch witness records that the scalar layout fits the reported suffix. -/
 theorem Layout.suffixWords_read_slot {layout : Layout}
-    {words : String → Ethereum.UInt256} {name : String} {offset : Nat}
+    {words : String → U256} {name : String} {offset : Nat}
     {pre post : List (Nat × ByteArray)}
-    (hslots : layout.slots.map (fun slot =>
-      (slot.offset, Ethereum.UInt256.toByteArray (words slot.name))) =
-      pre ++ (offset, Ethereum.UInt256.toByteArray (words name)) :: post)
-    (hbound : offset + 32 ≤ layout.size)
+    (hslots : layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name))) =
+      pre ++ (offset, wordBytes (words name)) :: post)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
-    (hpatch : ∃ suffix, patchRuntime (ByteArray.zeroes layout.size)
-      (layout.slots.map (fun slot =>
-        (slot.offset, Ethereum.UInt256.toByteArray (words slot.name)))) = some suffix) :
-    (layout.suffixWords words).readWithPadding offset 32 =
-      Ethereum.UInt256.toByteArray (words name) := by
+    (hpatch : ∃ suffix, patchRuntime (zeroBytes layout.size)
+      (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name)))) = some suffix) :
+    Holds (layout.suffixWords words) offset (wordBytes (words name)) := by
   obtain ⟨suffix, hsuffix⟩ := hpatch
-  have hsize : suffix.size = layout.size := by
-    simpa [ByteArray_zeroes_size] using patchRuntime_size_eq hsuffix
   simp only [Layout.suffixWords, hsuffix, Option.getD_some]
-  rw [readWithPadding_eq_extract suffix offset (by omega)]
-  exact patchRuntime_extract_patch (by simp [toByteArray_size]) hpost (by simpa [hslots] using hsuffix)
+  rw [hslots] at hsuffix
+  exact patchRuntime_holds_exact_split hsuffix (size_wordBytes _) fun p hp => (hpost p hp).symm
 
 theorem Layout.suffix_size_of_some {layout : Layout} {imms : Store}
     {suffix : ByteArray} (hsuffix : layout.suffix? imms = some suffix) :
@@ -123,7 +127,7 @@ theorem Layout.suffix_size_of_some {layout : Layout} {imms : Store}
   | none => simp [hpatches] at hsuffix
   | some patches =>
       simp only [hpatches] at hsuffix
-      simpa [ByteArray_zeroes_size] using patchRuntime_size_eq hsuffix
+      simpa using patchRuntime_size_eq hsuffix
 
 /-- The corresponding deployed runtime, when all immutable values are supplied. -/
 def Layout.deployed? (layout : Layout) (template : ByteArray) (imms : Store) : Option ByteArray :=
@@ -132,7 +136,7 @@ def Layout.deployed? (layout : Layout) (template : ByteArray) (imms : Store) : O
 /-- Total runtime function for refinement statements. Well-typed constructor proofs
     should establish that `suffix?` succeeds; the zero suffix covers invalid stores. -/
 def Layout.deployed (layout : Layout) (template : ByteArray) (imms : Store) : ByteArray :=
-  template ++ (layout.suffix? imms).getD (ByteArray.zeroes layout.size)
+  template ++ (layout.suffix? imms).getD (zeroBytes layout.size)
 
 theorem Layout.deployed_eq_of_suffix {layout : Layout} {template : ByteArray}
     {imms : Store} {suffix : ByteArray} (h : layout.suffix? imms = some suffix) :
@@ -144,55 +148,53 @@ theorem Layout.deployed_eq_of_suffix {layout : Layout} {template : ByteArray}
 theorem Layout.returned_eq_deployed (layout : Layout) (template returned : ByteArray)
     (imms : Store)
     (hfit : ∀ slot ∈ layout.slots, slot.offset + 32 ≤ layout.size)
+    (hsize : layout.size < 2 ^ 256)
     (hwords : layout.suffixWords (wordsOf imms) =
-      (layout.suffix? imms).getD (ByteArray.zeroes layout.size))
+      (layout.suffix? imms).getD (zeroBytes layout.size))
     (hreturned : returned = template ++
-      writeCascade (ByteArray.zeroes layout.size)
-        (layout.slots.map fun slot => (slot.offset, wordsOf imms slot.name))) :
+      writeCascade (zeroBytes layout.size)
+        (layout.slots.map fun slot => (BitVec.ofNat 256 slot.offset, wordsOf imms slot.name))) :
     returned = layout.deployed template imms := by
-  rw [hreturned, ← layout.suffixWords_eq_writeCascade (wordsOf imms) hfit,
-    hwords]
+  rw [hreturned, ← layout.suffixWords_eq_writeCascade (wordsOf imms) hfit hsize, hwords]
   rfl
 
-/-- Reading the full constructor return buffer yields the patched runtime. -/
+/-- The full constructor return buffer holds the patched runtime: the fact `RD.retHolds` asks
+    for. -/
 theorem Layout.returned_read_eq_deployed (layout : Layout) (template returned : ByteArray)
     (imms : Store)
     (hfit : ∀ slot ∈ layout.slots, slot.offset + 32 ≤ layout.size)
+    (hsize : layout.size < 2 ^ 256)
     (hwords : layout.suffixWords (wordsOf imms) =
-      (layout.suffix? imms).getD (ByteArray.zeroes layout.size))
+      (layout.suffix? imms).getD (zeroBytes layout.size))
     (hreturned : returned = template ++
-      writeCascade (ByteArray.zeroes layout.size)
-        (layout.slots.map fun slot => (slot.offset, wordsOf imms slot.name)))
-    (hpos : 0 < template.size + layout.size)
-    (hlen : template.size + layout.size < 2 ^ 64) :
-    returned.readWithPadding 0 (template.size + layout.size) =
-      layout.deployed template imms := by
-  have hsize : returned.size = template.size + layout.size := by
-    rw [hreturned, ← layout.suffixWords_eq_writeCascade (wordsOf imms) hfit,
-      ByteArray.size_append, layout.suffixWords_size]
-  rw [readWithPadding_eq_extract' returned 0 (template.size + layout.size)
-    hpos hlen (by omega), Nat.zero_add, ← hsize, byteArray_extract_self]
-  exact layout.returned_eq_deployed template returned imms hfit hwords hreturned
+      writeCascade (zeroBytes layout.size)
+        (layout.slots.map fun slot => (BitVec.ofNat 256 slot.offset, wordsOf imms slot.name))) :
+    Holds returned 0 (layout.deployed template imms) := by
+  rw [← layout.returned_eq_deployed template returned imms hfit hsize hwords hreturned]
+  exact holds_self returned
 
-
-/-- A slot in a successfully encoded suffix contains exactly its value, provided
+/-- A slot in a successfully encoded suffix holds exactly its value, provided
     later slots do not overlap it. The patch split is convenient to prove from a
     generated `code_layout`, while the separation condition is arithmetic. -/
 theorem Layout.suffix_read_slot {layout : Layout} {imms : Store} {suffix value : ByteArray}
     {pre post : List (Nat × ByteArray)} {offset : Nat}
     (hpatches : layout.patches? imms = some (pre ++ (offset, value) :: post))
     (hvalue : value.size = 32)
-    (hbound : offset + 32 ≤ layout.size)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
     (hsuffix : layout.suffix? imms = some suffix) :
-    suffix.readWithPadding offset 32 = value := by
-  have hrun : patchRuntime (ByteArray.zeroes layout.size)
+    Holds suffix offset value := by
+  have hrun : patchRuntime (zeroBytes layout.size)
       (pre ++ (offset, value) :: post) = some suffix := by
     simpa [Layout.suffix?, hpatches] using hsuffix
-  have hsize : suffix.size = layout.size := by
-    simpa [ByteArray_zeroes_size] using patchRuntime_size_eq hrun
-  rw [readWithPadding_eq_extract suffix offset (by omega)]
-  exact patchRuntime_extract_patch hvalue hpost hrun
+  exact patchRuntime_holds_exact_split hrun hvalue fun p hp => (hpost p hp).symm
+
+/-- Bytes held by the second part of a concatenation, from its start. -/
+theorem holds_append_right {a b bytes : ByteArray} {off : Nat} (h : Holds b off bytes) :
+    Holds (a ++ b) (a.size + off) bytes :=
+  Holds.of_byteAtOrZero (by rw [ByteArray.size_append]; have := h.1; omega) fun i hi => by
+    rw [EthLib.Base.byteAtOrZero_append, if_neg (by omega),
+      show a.size + off + i - a.size = off + i by omega]
+    exact h.byteAtOrZero_eq hi
 
 /-- The EVM reads a Vyper immutable from the appended section, at the
     compiler-reported code offset. -/
@@ -201,267 +203,138 @@ theorem Layout.runtime_read_slot {layout : Layout} {template : ByteArray}
     {offset : Nat}
     (hpatches : layout.patches? imms = some (pre ++ (offset, value) :: post))
     (hvalue : value.size = 32)
-    (hbound : offset + 32 ≤ layout.size)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
     (hsuffix : layout.suffix? imms = some suffix) :
-    (template ++ suffix).readWithPadding (template.size + offset) 32 = value := by
-  have hsize : suffix.size = layout.size := by
-    have hrun : patchRuntime (ByteArray.zeroes layout.size)
-        (pre ++ (offset, value) :: post) = some suffix := by
-      simpa [Layout.suffix?, hpatches] using hsuffix
-    simpa [ByteArray_zeroes_size] using patchRuntime_size_eq hrun
-  rw [readWithPadding_eq_extract (template ++ suffix) (template.size + offset)
-    (by rw [ByteArray.size_append, hsize]; omega)]
-  rw [extract_append_right_window template suffix _ _ (by omega)]
-  simp only [Nat.add_sub_cancel_left]
-  rw [show template.size + offset + 32 - template.size = offset + 32 by omega]
-  rw [← readWithPadding_eq_extract suffix offset (by rw [hsize]; omega)]
-  exact Layout.suffix_read_slot hpatches hvalue hbound hpost hsuffix
+    Holds (template ++ suffix) (template.size + offset) value :=
+  holds_append_right (Layout.suffix_read_slot hpatches hvalue hpost hsuffix)
 
-/-- Normalize a copy destination by zero extending memory up to `dest`.
-    `ByteArray.write` performs this extension itself when needed. -/
-theorem copy_padding (src mem : ByteArray) (srcOff dest len : Nat)
-    (hpos : len ≠ 0) (hsrc : srcOff + len ≤ src.size) :
-    src.write srcOff mem dest len =
-      src.write srcOff (mem ++ ByteArray.zeroes (dest - mem.size)) dest len := by
-  by_cases hd : dest ≤ mem.size
-  · have hz : ByteArray.zeroes (dest - mem.size) = ByteArray.empty := by
-      rw [Nat.sub_eq_zero_of_le hd]
-      exact zeroes_zero (by rfl)
-    simp [hz]
-  · have hmem : (mem ++ ByteArray.zeroes (dest - mem.size)).size = dest := by
-      rw [ByteArray.size_append, ByteArray_zeroes_size]
-      omega
-    apply ByteArray.ext
-    unfold ByteArray.write
-    simp only [if_neg hpos, if_neg (show ¬ srcOff ≥ src.size by omega)]
-    simp [hmem, ByteArray_zeroes_size,
-      show min len (src.size - srcOff) = len by omega,
-      show min mem.size (dest + len) = mem.size by omega,
-      show mem.size - (dest + len) = 0 by omega,
-      show dest - (dest + len) = 0 by omega]
+/-! ## CODECOPY from the immutable section
 
-/-- A complete 32-byte source window can be represented by its scalar bytes
-    throughout the resulting memory, including when the copy extends it. -/
-theorem copy_word_bytes (src mem bytes : ByteArray) (srcOff dest : Nat)
-    (hsrc : srcOff + 32 ≤ src.size) (hbytes : bytes.size = 32)
-    (hread : src.readWithPadding srcOff 32 = bytes) :
-    src.write srcOff mem dest 32 = bytes.write 0 mem dest 32 := by
-  have hwindow : src.extract srcOff (srcOff + 32) = bytes := by
-    simpa only [readWithPadding_eq_extract src srcOff hsrc] using hread
-  have hbytesWindow : bytes.extract 0 (0 + 32) = bytes := by
-    simpa [hbytes] using byteArray_extract_self bytes
-  rw [copy_padding src mem srcOff dest 32 (by decide) hsrc,
-    copy_padding bytes mem 0 dest 32 (by decide) (by omega)]
-  let padded := mem ++ ByteArray.zeroes (dest - mem.size)
-  have hdest : dest ≤ padded.size := by
-    dsimp [padded]
-    rw [ByteArray.size_append, ByteArray_zeroes_size]
-    omega
-  rw [copyWindow_eq src padded srcOff dest 32 (by decide) hsrc hdest,
-    copyWindow_eq bytes padded 0 dest 32 (by decide) (by omega) hdest]
-  simp only [hwindow, hbytesWindow]
+`RD.codecopy` writes `⟨(bufferRead code b.toNat c.toNat).toArray⟩` over the grown memory. -/
 
-/-- Read any nonempty subwindow of a code copy, including when the write first
-    extends memory. This is useful for array elements and struct fields. -/
-theorem copy_window_read_range (src mem : ByteArray)
-    (srcOff dest len off count : Nat)
-    (hpos : len ≠ 0) (hsrc : srcOff + len ≤ src.size)
-    (hcount : 0 < count) (hwithin : off + count ≤ len) :
-    (src.write srcOff mem dest len).readWithPadding (dest + off) count =
-      src.readWithPadding (srcOff + off) count := by
-  rw [copy_padding src mem srcOff dest len hpos hsrc]
-  let padded := mem ++ ByteArray.zeroes (dest - mem.size)
-  have hdest : dest ≤ padded.size := by
-    dsimp [padded]
-    rw [ByteArray.size_append, ByteArray_zeroes_size]
-    omega
-  rw [readWithPadding_eq_extract_unbounded _ (dest + off) count hcount (by
-      rw [copyWindow_size src padded srcOff dest len hpos hsrc hdest]
-      omega)]
-  rw [readWithPadding_eq_extract_unbounded src (srcOff + off) count hcount (by omega)]
-  exact copyWindow_extract src padded srcOff dest len off count
-    hpos hsrc hdest hwithin
+/-- The bytes a copy reads where its source holds them. -/
+theorem bufferBytes_of_holds {src bytes : ByteArray} {s : Nat} (h : Holds src s bytes) :
+    (⟨(bufferRead src s bytes.size).toArray⟩ : ByteArray) = bytes := by
+  have hb : (⟨(bufferRead src s bytes.size).toArray⟩ : ByteArray) = bufferBytes src s bytes.size := by
+    simp [bufferRead]
+  rw [hb]
+  refine eq_of_byteAtOrZero (size_bufferBytes _ _ _) fun i => ?_
+  rw [byteAtOrZero_bufferBytes]
+  split
+  · exact h.byteAtOrZero_eq ‹_›
+  · exact (byteAtOrZero_of_size_le (by omega)).symm
 
-/-- Read a word copied from code, including when the copy grows memory. -/
-theorem copy_window_read_word (src mem : ByteArray) (srcOff dest len off : Nat)
-    (hpos : len ≠ 0) (hsrc : srcOff + len ≤ src.size)
-    (hwithin : off + 32 ≤ len) :
-    (src.write srcOff mem dest len).readWithPadding (dest + off) 32 =
-      src.readWithPadding (srcOff + off) 32 := by
-  rw [copy_padding src mem srcOff dest len hpos hsrc]
-  apply copyWindow_read_word src (mem ++ ByteArray.zeroes (dest - mem.size))
-    srcOff dest len off hpos hsrc
-  · rw [ByteArray.size_append, ByteArray_zeroes_size]
-    omega
-  · exact hwithin
+/-- A copy of `len` bytes from `s` holds, `off` bytes in, what its source holds there. -/
+theorem holds_copy {mem src bytes : ByteArray} {a len : U256} {s off : Nat}
+    (hmod : mem.size % 32 = 0) (hlen : len ≠ 0)
+    (hsrc : Holds src (s + off) bytes) (hwithin : off + bytes.size ≤ len.toNat) :
+    Holds (memoryWrite (grow mem [(a, len)]) a.toNat ⟨(bufferRead src s len.toNat).toArray⟩)
+      (a.toNat + off) bytes := by
+  have hg : a.toNat + len.toNat ≤ (grow mem [(a, len)]).size := le_size_grow hmod hlen
+  have hsz : (⟨(bufferRead src s len.toNat).toArray⟩ : ByteArray).size = len.toNat := by
+    simp [ByteArray.size, bufferRead_length]
+  have h := (holds_memoryWrite (memory := grow mem [(a, len)]) (start := a.toNat)
+    (by rw [hsz]; exact hg)).read (offset := off) (length := bytes.size) (by rw [hsz]; exact hwithin)
+  rwa [memoryReadBytes_bufferRead _ hwithin, bufferBytes_of_holds hsrc] at h
 
-/-- Reading the entire copied window gives the source window, even when
-    `CODECOPY` extends memory before writing. -/
-theorem copy_window_read (src mem : ByteArray) (srcOff dest len : Nat)
-    (hpos : len ≠ 0) (hsrc : srcOff + len ≤ src.size) :
-    (src.write srcOff mem dest len).readWithPadding dest len =
-      src.readWithPadding srcOff len := by
-  rw [copy_padding src mem srcOff dest len hpos hsrc]
-  let padded := mem ++ ByteArray.zeroes (dest - mem.size)
-  have hdest : dest ≤ padded.size := by
-    dsimp [padded]
-    rw [ByteArray.size_append, ByteArray_zeroes_size]
-    omega
-  rw [readWithPadding_eq_extract_unbounded _ dest len (by omega) (by
-      rw [copyWindow_size src padded srcOff dest len hpos hsrc hdest]
-      omega)]
-  rw [readWithPadding_eq_extract_unbounded src srcOff len (by omega) hsrc]
-  exact copyWindow_extract src padded srcOff dest len 0 len hpos hsrc hdest (by omega)
+/-- A 32-byte copy of a held word is the MSTORE of that word. -/
+theorem copy_eq_writeWord {mem src : ByteArray} {a w : U256} {s : Nat}
+    (hsrc : Holds src s (wordBytes w)) :
+    memoryWrite (grow mem [(a, 32)]) a.toNat ⟨(bufferRead src s (32 : U256).toNat).toArray⟩ =
+      writeWord mem a w := by
+  have h := bufferBytes_of_holds hsrc
+  rw [size_wordBytes] at h
+  rw [show (32 : U256).toNat = 32 from rfl, h]
+  rfl
 
-/-- A return read of an already named scalar memory write yields its bytes. -/
-theorem copy_word_read (word : Ethereum.UInt256) (mem : ByteArray) (dest : Nat) :
-    (word.toByteArray.write 0 mem dest 32).readWithPadding dest 32 =
-      word.toByteArray := by
-  rw [copy_window_read word.toByteArray mem 0 dest 32 (by decide)
-    (by rw [toByteArray_size])]
-  rw [readWithPadding_eq_extract word.toByteArray 0 (by rw [toByteArray_size])]
-  simpa [toByteArray_size] using byteArray_extract_self word.toByteArray
-
-/-- Copying and returning the complete immutable section returns its suffix. -/
+/-- Copying the complete immutable section leaves the suffix in memory. -/
 theorem Layout.codecopy_read_suffix {layout : Layout} {template mem suffix : ByteArray}
-    (hsize : suffix.size = layout.size) (hpos : layout.size ≠ 0) (dest : Nat) :
-    ((template ++ suffix).write template.size mem dest layout.size).readWithPadding
-      dest layout.size = suffix := by
-  rw [copy_window_read (template ++ suffix) mem template.size dest layout.size
-    hpos (by rw [ByteArray.size_append, hsize])]
-  rw [readWithPadding_eq_extract_unbounded _ template.size layout.size
-    (by omega) (by rw [ByteArray.size_append, hsize])]
-  rw [extract_append_right_window template suffix _ _ (by omega)]
-  simpa [hsize] using (byteArray_extract_self suffix)
+    {a len : U256} (hsize : suffix.size = layout.size) (hpos : layout.size ≠ 0)
+    (hlen : len.toNat = layout.size) (hmod : mem.size % 32 = 0) :
+    Holds (memoryWrite (grow mem [(a, len)]) a.toNat
+      ⟨(bufferRead (template ++ suffix) template.size len.toNat).toArray⟩) a.toNat suffix := by
+  have hne : len ≠ 0 := fun h => hpos (by rw [← hlen, h]; rfl)
+  have := holds_copy (off := 0) (a := a) hmod hne
+    (by simpa using holds_append_right (a := template) (holds_self suffix)) (by omega)
+  simpa using this
 
-/-- A copy of the immutable section preserves any in-bounds byte window.
+/-- A copy of the immutable section holds any in-bounds window of it.
     The caller supplies the offset of a scalar, array element, length word,
     or struct field from the compiler's layout. -/
 theorem Layout.codecopy_read_window {layout : Layout} {template mem suffix : ByteArray}
-    (hsize : suffix.size = layout.size) (dest off count : Nat)
-    (hcount : 0 < count) (hwithin : off + count ≤ layout.size) :
-    ((template ++ suffix).write template.size mem dest layout.size).readWithPadding
-      (dest + off) count = suffix.readWithPadding off count := by
-  rw [copy_window_read_range (template ++ suffix) mem template.size dest
-    layout.size off count (by omega) (by rw [ByteArray.size_append, hsize])
-    hcount hwithin]
-  rw [readWithPadding_eq_extract_unbounded (template ++ suffix)
-    (template.size + off) count hcount (by rw [ByteArray.size_append, hsize]; omega)]
-  rw [readWithPadding_eq_extract_unbounded suffix off count hcount (by rw [hsize]; omega)]
-  rw [extract_append_right_window template suffix _ _ (by omega)]
-  congr 1 <;> omega
+    {a len : U256} (hsize : suffix.size = layout.size) (hpos : layout.size ≠ 0)
+    (hlen : len.toNat = layout.size) (hmod : mem.size % 32 = 0) (off count : Nat)
+    (hwithin : off + count ≤ layout.size) :
+    Holds (memoryWrite (grow mem [(a, len)]) a.toNat
+      ⟨(bufferRead (template ++ suffix) template.size len.toNat).toArray⟩)
+      (a.toNat + off) (memoryReadBytes suffix off count) :=
+  (Layout.codecopy_read_suffix hsize hpos hlen hmod).read (by omega)
 
-/-- A 32-byte CODECOPY from a scalar immutable slot returns its word bytes. -/
-theorem Layout.codecopy_read_scalar {layout : Layout} {template mem : ByteArray}
-    {words : String → Ethereum.UInt256} {name : String} {offset dest : Nat}
-    {pre post : List (Nat × ByteArray)}
-    (hslots : layout.slots.map (fun slot =>
-      (slot.offset, Ethereum.UInt256.toByteArray (words slot.name))) =
-      pre ++ (offset, Ethereum.UInt256.toByteArray (words name)) :: post)
-    (hbound : offset + 32 ≤ layout.size)
-    (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
-    (hpatch : ∃ suffix, patchRuntime (ByteArray.zeroes layout.size)
-      (layout.slots.map (fun slot =>
-        (slot.offset, Ethereum.UInt256.toByteArray (words slot.name)))) = some suffix) :
-    ((template ++ layout.suffixWords words).write (template.size + offset) mem dest 32).readWithPadding
-      dest 32 = Ethereum.UInt256.toByteArray (words name) := by
-  have hsize := Layout.suffixWords_size layout words
-  rw [copy_window_read (template ++ layout.suffixWords words) mem
-    (template.size + offset) dest 32 (by decide)
-    (by rw [ByteArray.size_append, hsize]; omega)]
-  rw [readWithPadding_eq_extract_unbounded _ (template.size + offset) 32 (by omega)
-    (by rw [ByteArray.size_append, hsize]; omega)]
-  rw [extract_append_right_window template (layout.suffixWords words) _ _ (by omega)]
-  simp only [Nat.add_sub_cancel_left]
-  rw [show template.size + offset + 32 - template.size = offset + 32 by omega]
-  rw [← readWithPadding_eq_extract (layout.suffixWords words) offset (by rw [hsize]; omega)]
-  exact Layout.suffixWords_read_slot hslots hbound hpost hpatch
-
-/-- A scalar CODECOPY has the same entire memory effect as writing its word bytes. -/
+/-- A 32-byte CODECOPY of a scalar immutable slot is the MSTORE of its word. -/
 theorem Layout.codecopy_write_scalar {layout : Layout} {template mem : ByteArray}
-    {words : String → Ethereum.UInt256} {name : String} {offset dest : Nat}
+    {words : String → U256} {name : String} {offset : Nat} {a : U256}
     {pre post : List (Nat × ByteArray)}
-    (hslots : layout.slots.map (fun slot =>
-      (slot.offset, Ethereum.UInt256.toByteArray (words slot.name))) =
-      pre ++ (offset, Ethereum.UInt256.toByteArray (words name)) :: post)
-    (hbound : offset + 32 ≤ layout.size)
+    (hslots : layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name))) =
+      pre ++ (offset, wordBytes (words name)) :: post)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
-    (hpatch : ∃ suffix, patchRuntime (ByteArray.zeroes layout.size)
-      (layout.slots.map (fun slot =>
-        (slot.offset, Ethereum.UInt256.toByteArray (words slot.name)))) = some suffix) :
-    (template ++ layout.suffixWords words).write (template.size + offset) mem dest 32 =
-      (words name).toByteArray.write 0 mem dest 32 := by
-  have hread := Layout.codecopy_read_scalar (layout := layout) (template := template)
-    (mem := mem) (words := words) (name := name) (offset := offset) (dest := dest)
-    hslots hbound hpost hpatch
-  have hsrc : template.size + offset + 32 ≤
-      (template ++ layout.suffixWords words).size := by
-    rw [ByteArray.size_append, Layout.suffixWords_size]
-    omega
-  exact copy_word_bytes _ mem _ (template.size + offset) dest hsrc
-    (by rw [toByteArray_size]) (by
-      rw [← copy_window_read (template ++ layout.suffixWords words) mem
-        (template.size + offset) dest 32 (by decide) hsrc]
-      exact hread)
+    (hpatch : ∃ suffix, patchRuntime (zeroBytes layout.size)
+      (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name)))) = some suffix) :
+    memoryWrite (grow mem [(a, 32)]) a.toNat
+      ⟨(bufferRead (template ++ layout.suffixWords words) (template.size + offset)
+        (32 : U256).toNat).toArray⟩ =
+      writeWord mem a (words name) :=
+  copy_eq_writeWord (holds_append_right (Layout.suffixWords_read_slot hslots hpost hpatch))
 
-/-- MLOAD after a complete scalar CODECOPY uses the word valuation directly. -/
-theorem Layout.codecopy_load_scalar {layout : Layout} {template mem : ByteArray}
-    {words : String → Ethereum.UInt256} {name : String} {offset : Nat}
-    {dest : Ethereum.UInt256} {pre post : List (Nat × ByteArray)}
-    (hslots : layout.slots.map (fun slot =>
-      (slot.offset, Ethereum.UInt256.toByteArray (words slot.name))) =
-      pre ++ (offset, Ethereum.UInt256.toByteArray (words name)) :: post)
-    (hbound : offset + 32 ≤ layout.size)
+/-- A 32-byte CODECOPY of a scalar slot leaves its word bytes in memory. -/
+theorem Layout.codecopy_read_scalar {layout : Layout} {template mem : ByteArray}
+    {words : String → U256} {name : String} {offset : Nat} {a : U256}
+    {pre post : List (Nat × ByteArray)}
+    (hslots : layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name))) =
+      pre ++ (offset, wordBytes (words name)) :: post)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
-    (hpatch : ∃ suffix, patchRuntime (ByteArray.zeroes layout.size)
-      (layout.slots.map (fun slot =>
-        (slot.offset, Ethereum.UInt256.toByteArray (words slot.name)))) = some suffix) :
-    Reasoning.Reach.memLoad dest
-      ((template ++ layout.suffixWords words).write (template.size + offset) mem dest.toNat 32) =
-      words name := by
-  let src := template ++ layout.suffixWords words
-  have hsrc : template.size + offset + 32 ≤ src.size := by
-    dsimp [src]
-    rw [ByteArray.size_append, Layout.suffixWords_size]
-    omega
-  have hread := Layout.codecopy_read_scalar (layout := layout) (template := template)
-    (mem := mem) (words := words) (name := name) (offset := offset)
-    (dest := dest.toNat) hslots hbound hpost hpatch
-  have hsize : dest.toNat < (src.write (template.size + offset) mem dest.toNat 32).size := by
-    rw [copy_padding src mem (template.size + offset) dest.toNat 32 (by decide) hsrc]
-    have hdest : dest.toNat ≤ (mem ++ ByteArray.zeroes (dest.toNat - mem.size)).size := by
-      rw [ByteArray.size_append, ByteArray_zeroes_size]
-      omega
-    rw [copyWindow_size src (mem ++ ByteArray.zeroes (dest.toNat - mem.size))
-      (template.size + offset) dest.toNat 32 (by decide) hsrc hdest]
-    omega
-  unfold Reasoning.Reach.memLoad
-  rw [if_neg (by simpa [src] using Nat.not_le.mpr hsize)]
-  rw [hread, Reasoning.Theory.fromByteArrayBigEndian_toByteArray,
-    u256_ofNat_toNat]
+    (hpatch : ∃ suffix, patchRuntime (zeroBytes layout.size)
+      (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name)))) = some suffix)
+    (hmod : mem.size % 32 = 0) :
+    Holds (memoryWrite (grow mem [(a, 32)]) a.toNat
+      ⟨(bufferRead (template ++ layout.suffixWords words) (template.size + offset)
+        (32 : U256).toNat).toArray⟩) a.toNat (wordBytes (words name)) := by
+  rw [Layout.codecopy_write_scalar hslots hpost hpatch]
+  exact holds_writeWord hmod a _
+
+/-- MLOAD after a complete scalar CODECOPY gives the word valuation: the value `RD.mloadWord`
+    asks for. -/
+theorem Layout.codecopy_load_scalar {layout : Layout} {template mem : ByteArray}
+    {words : String → U256} {name : String} {offset : Nat} {a : U256}
+    {pre post : List (Nat × ByteArray)}
+    (hslots : layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name))) =
+      pre ++ (offset, wordBytes (words name)) :: post)
+    (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
+    (hpatch : ∃ suffix, patchRuntime (zeroBytes layout.size)
+      (layout.slots.map (fun slot => (slot.offset, wordBytes (words slot.name)))) = some suffix)
+    (hmod : mem.size % 32 = 0) :
+    loadWord (memoryReadBytes (grow (memoryWrite (grow mem [(a, 32)]) a.toNat
+      ⟨(bufferRead (template ++ layout.suffixWords words) (template.size + offset)
+        (32 : U256).toNat).toArray⟩) [(a, 32)]) a.toNat 32) 0 32 = words name :=
+  (Layout.codecopy_read_scalar hslots hpost hpatch hmod).mload
 
 /-- A `CODECOPY` of the whole immutable section leaves this slot's bytes at
-    `dest + offset`. This is the Vyper counterpart of reading a patched Solidity
+    `a + offset`. This is the Vyper counterpart of reading a patched Solidity
     `PUSH` immediate. -/
 theorem Layout.codecopy_read_slot {layout : Layout} {template mem : ByteArray}
     {imms : Store} {suffix value : ByteArray} {pre post : List (Nat × ByteArray)}
-    {offset dest : Nat}
+    {offset : Nat} {a len : U256}
     (hpatches : layout.patches? imms = some (pre ++ (offset, value) :: post))
     (hvalue : value.size = 32)
     (hbound : offset + 32 ≤ layout.size)
     (hpost : ∀ p ∈ post, offset + 32 ≤ p.1 ∨ p.1 + 32 ≤ offset)
-    (hsuffix : layout.suffix? imms = some suffix) :
-    ((template ++ suffix).write template.size mem dest layout.size).readWithPadding
-      (dest + offset) 32 = value := by
-  have hrun : patchRuntime (ByteArray.zeroes layout.size)
-      (pre ++ (offset, value) :: post) = some suffix := by
-    simpa [Layout.suffix?, hpatches] using hsuffix
-  have hsize : suffix.size = layout.size := by
-    simpa [ByteArray_zeroes_size] using patchRuntime_size_eq hrun
-  rw [copy_window_read_word (template ++ suffix) mem template.size dest layout.size offset
-    (by omega) (by rw [ByteArray.size_append, hsize]) hbound]
-  exact Layout.runtime_read_slot hpatches hvalue hbound hpost hsuffix
+    (hsuffix : layout.suffix? imms = some suffix)
+    (hlen : len.toNat = layout.size) (hmod : mem.size % 32 = 0) :
+    Holds (memoryWrite (grow mem [(a, len)]) a.toNat
+      ⟨(bufferRead (template ++ suffix) template.size len.toNat).toArray⟩)
+      (a.toNat + offset) value := by
+  have hne : len ≠ 0 := fun h => by rw [h] at hlen; simp at hlen; omega
+  exact holds_copy hmod hne (Layout.runtime_read_slot hpatches hvalue hpost hsuffix)
+    (by rw [hvalue, hlen]; exact hbound)
 
 #guard scalarBytes? (.fixedBytes ⟨3, by decide⟩ [0xde, 0xad, 0xbe, 0xef]) =
   some (ByteArray.mk (#[0xde, 0xad, 0xbe, 0xef] ++ Array.replicate 28 0))
@@ -469,7 +342,7 @@ theorem Layout.codecopy_read_slot {layout : Layout} {template mem : ByteArray}
 #guard (Layout.suffix? { slots := [{ name := "TAG", offset := 32, length := 32 }],
                          size := 64 }
     ((∅ : Store).insert "TAG" (.fixedBytes ⟨3, by decide⟩ [0xde, 0xad, 0xbe, 0xef]))) =
-  some (ByteArray.zeroes 32 ++
+  some (zeroBytes 32 ++
     ByteArray.mk (#[0xde, 0xad, 0xbe, 0xef] ++ Array.replicate 28 0))
 
 end Reasoning.VyperImmutables

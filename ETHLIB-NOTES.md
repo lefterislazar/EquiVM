@@ -305,3 +305,11 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   `RDret/RDrev.constructorRefinementEmptyParams`. The closure-level wrappers
   (`emptyConstructorCorrect_of_RDret` over all meters, `emptyContractCorrect_of_RDret`) wait on §5.
   RD's "equal up to reads" final state gives `EVM.StateEquiv` (`stateEquiv_of_dropReads`).
+- **Vyper immutables**: what the EVM reads is stated with `Holds` (runtime/suffix slot reads,
+  CODECOPY results, the constructor's return buffer `Holds returned 0 (deployed …)` for
+  `RD.retHolds`). A 32-byte CODECOPY of a scalar slot *is* `writeWord` (`codecopy_write_scalar`),
+  so MSTORE facts apply to it. The generic old-`ByteArray.write` lemmas (`copy_padding`,
+  `copy_word_bytes`, `copy_window_*`, `copy_word_read`) are replaced by `bufferBytes_of_holds`,
+  `holds_copy`, `copy_eq_writeWord`. CODECOPY lemmas need `mem.size % 32 = 0`; the
+  `writeCascade` bridges take U256 offsets (`BitVec.ofNat`) and `layout.size < 2^256`.
+  `wordsOf` reads the scalar with `loadWord … 0 32` (was `uInt256OfByteArray`).
