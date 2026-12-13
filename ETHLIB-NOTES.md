@@ -445,3 +445,12 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     `*_setHelper_*` and `*MloadCost*` lemmas need restating over memory size and `growCost`.
   - **`longDataWordsForwardFrom_absent_same` is dropped:** `sstoreState` writes even without an
     account.
+- **VyperDispatch.** The dispatcher lemmas use EthLib's `mod`, `bitwiseAnd`, `bitwiseShl` and
+  `bitwiseShr`. The shift comes first, so the old `shiftRight w 1` is `bitwiseShr 1 w`.
+  - The jump-table copy is `bufferRead_append_left`/`codecopy_append_left`: CODECOPY reads only
+    the template when `src + len ≤ template.size`.
+  - `memLoad_*` and `keccakWord_hash32` are dropped. The `Holds`/`writeWord` lemmas and Vyper.lean's
+    mapping-hash facts replace them.
+  - `RDrev.reEquivOfDispatch` no longer takes `hcode`, since `RDrev` does not name the code.
+  - **Bool word.** EthLib has no `Bool.toUInt256`, so a Stele `bool` word is written
+    `if b then 1 else 0` (`valueToWord`'s arm). *(to discuss: add a named `boolWord`?)*
