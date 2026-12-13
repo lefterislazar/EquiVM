@@ -393,3 +393,23 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
 - **The Vyper mapping hash is restated with `keccak`/`Holds`.** Scratch-memory facts need
   `mem.size % 32 = 0` instead of `64 ≤ mem.size`. `wordAt0Mem`/`wordAt32Mem` become
   `writeWord … 0`/`writeWord … 32`.
+- **ExternalCall is rebuilt on `messageCall`.** `RD.typedCall`/`RD.typedStaticcall` give the
+  Stele `typedCallViaEVM` fact from the cursor's witness frame. `callCoincides` is two lines.
+  - `SourceState`, `callState`, `callBridge`, the `Θ`/`AccountMap` plumbing and the
+    `*_sameInputs` family are gone; `messageCall_congr` and `messageCall_eq_with` replace them.
+    `callBridge` needed value-sending calls, which are not rebuilt.
+  - Static calls keep storage: `typedCallViaEVM_static_ownStorage`.
+  - Open points:
+  - **A call coincides only from the cursor's own frame.** `messageCall` starts the child from the
+    caller's exact state and substate. RD pins the state only up to reads and does not pin the
+    substate. A Stele frame that is only `StateEquiv` to the EVM's frame gets no coupling, and the
+    callee could tell the difference through warm/cold gas. The old `Θ` quantified the substate.
+    *(to discuss: take the Stele frame at a call to be the EVM's frame, or prove in EthLib that
+    `processMessage` respects `dropReads`/StateEquiv up to gas)*
+  - **Static calls keep storage only from Byzantium on** (`processMessage_touches_static`). Before
+    Paris a static call may still create empty accounts.
+  - **Ecrecover** needs the transaction's precompile map to route the callee to `0x01`, and the
+    callee must not be delegated (EIP-7702). `ecrecover_compute_size` re-proves EthLib's
+    `compute_size`, whose olean is not built here.
+  - **`evalExpr_extCodeGuard_false` needs `c.size < 2^256`:** Stele compares the unbounded code
+    size, while the EVM compares it wrapped to a word.
