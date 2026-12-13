@@ -93,4 +93,10 @@ structure StateEquiv (s t : TransactionState) : Prop where
 theorem StateEquiv.refl (s : TransactionState) : StateEquiv s s :=
   ⟨fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl, fun _ _ => rfl, rfl⟩
 
+theorem StateEquiv.trans {s t u : TransactionState} (h₁ : StateEquiv s t) (h₂ : StateEquiv t u) :
+    StateEquiv s u :=
+  ⟨fun a => (h₁.accounts a).trans (h₂.accounts a), fun a k => (h₁.storage a k).trans (h₂.storage a k),
+    fun a k => (h₁.original a k).trans (h₂.original a k), fun c => (h₁.code c).trans (h₂.code c),
+    fun a k => (h₁.transient a k).trans (h₂.transient a k), h₁.created.trans h₂.created⟩
+
 end EVM

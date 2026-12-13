@@ -300,3 +300,8 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   concrete fork; the modern prefix (PUSH0 selector load) is unsatisfiable before Shanghai.
   Open: `hsize : I.data.size < 2^256` stays a hypothesis (EthLib's `Message` does not bound
   calldata, and CALLDATASIZE wraps); frame-start lemmas need `hg : g ≤ I.gas`. *(to discuss)*
+- **Constructor glue** concludes `typedConstructorRefinementFor` at `Meter := Nat` (RD's meter):
+  `RDret.emptyConstructorRefinement` (was `emptyConstructorCorrect_of_RDret`),
+  `RDret/RDrev.constructorRefinementEmptyParams`. The closure-level wrappers
+  (`emptyConstructorCorrect_of_RDret` over all meters, `emptyContractCorrect_of_RDret`) wait on §5.
+  RD's "equal up to reads" final state gives `EVM.StateEquiv` (`stateEquiv_of_dropReads`).

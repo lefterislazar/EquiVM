@@ -131,6 +131,16 @@ theorem getAccount_of_dropReads {a b : TransactionState} (h : dropReads a = drop
     (addr : Address) : a.getAccount addr = b.getAccount addr := by
   rw [← getAccount_dropReads a, h, getAccount_dropReads]
 
+/-- States equal up to reads are equivalent for every refinement. -/
+theorem stateEquiv_of_dropReads {a b : TransactionState} (h : dropReads a = dropReads b) :
+    EVM.StateEquiv a b where
+  accounts x := by have := congrArg (fun s : TransactionState => s.getAccountOptional x) h; exact this
+  storage x k := by have := congrArg (fun s : TransactionState => s.getStorage x k) h; exact this
+  original x k := by have := congrArg (fun s : TransactionState => s.getStorageOriginal x k) h; exact this
+  code x := by have := congrArg (fun s : TransactionState => s.getCode x) h; exact this
+  transient x k := by have := congrArg (fun s : TransactionState => s.getTransientStorage x k) h; exact this
+  created := by have := congrArg (fun s : TransactionState => s.createdAccounts) h; exact this
+
 /-- The opcode at `pc` of `code`, at `fork`; none past the end of the code. -/
 def opAt (fork : Fork) (code : ByteArray) (pc : Nat) : Option Op :=
   if h : pc < code.size then Op.ofByte fork code[pc] else none

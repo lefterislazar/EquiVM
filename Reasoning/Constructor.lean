@@ -3,19 +3,25 @@ import Reasoning.SteleBody
 import Stele.SolidityLayout
 import Stele.Refine
 
-variable {fork : Ethereum.Fork}
-
 /-!
 # Constructor — reusable constructor-equivalence proof skeletons
 
-This module contains contract-agnostic glue for constructors whose Solidity/Stele constructor has no
-parameters and no body.  Callers still prove their concrete initcode trace, but the deployment,
-Stele-side empty-constructor execution, and final constructor-equivalence wrapper are shared.
+Contract-agnostic glue for constructors whose Solidity/Stele constructor has no parameters and no
+body.  Callers still prove their concrete initcode trace (an `RDret` from the starting frame); the
+deployment, the Stele-side empty-constructor execution and the constructor-equivalence wrapper are
+shared.
+
+The wrappers conclude `typedConstructorRefinementFor` at the gas meter `Nat`, the meter of the
+`RD` cursor.  The closures over every lawful meter (`typedConstructorRefinementOn`,
+`contractRefinementOn`) are not reached from them: see ETHLIB-NOTES §5.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Reach
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
 
 namespace Reasoning.Theory
+
+variable {fork : Fork}
 
 /-- Successful Solidity deployment of an empty-parameter constructor implies the argument list has
     the constructor parameter length. -/
@@ -46,114 +52,58 @@ theorem emptyCtorDeployment_eq_initcode
   cases args with
   | nil =>
       simp [genSolidityConstructorDeployment, encodeABIValues?, encodeABIValuesFrom?,
-        abiTupleHeadSize?, ByteArray.append_empty] at hdeploy
+        abiTupleHeadSize?] at hdeploy
       exact hdeploy.symm
   | cons arg rest =>
       simp [genSolidityConstructorDeployment, encodeABIValues?, encodeABIValuesFrom?,
         abiTupleHeadSize?] at hdeploy
 
+section Stele
+
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+
+/-- An empty constructor body returns at once, with nothing changed. -/
 theorem emptyCtorBodyReturns
-    {cfg : Config} {contract : ContractDecl} (evm : EVM.State) (locals : Store)
+    {cfg : Config} {contract : ContractDecl} (evm : Evm fork Meter) (locals immutables : Store)
     (hbody : contract.ctor.body = []) :
     ExecTransitionBody fork cfg contract evm locals contract.ctor.body
-      (.returned { contract := contract, locals := locals } evm none) := by
+      (.returned { contract := contract, locals := locals, immutables := immutables } evm none)
+      immutables := by
   rw [hbody]
   exact ExecFuncBody.execBlockOK ExecBlock.nil
 
+/-- The Stele constructor of an empty-parameter, empty-body contract without immutables returns
+    from the starting frame. -/
 theorem emptySteleCtorExec
-    {cfg : Config} {contract : ContractDecl}
-    {σ : Ethereum.AccountMap}
-    {σ₀ : Ethereum.AccountMap}
-    {g : Ethereum.UInt256}
-    {A : Ethereum.Substate}
-    {I : Ethereum.ExecutionEnv}
-    {args : List Value}
-    {initcode deployedInitcode : ByteArray}
+    {cfg : Config} {contract : ContractDecl} {args : List Value}
+    {initcode deployedInitcode : ByteArray} {evm : Evm fork Meter}
     (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
     (hparams : contract.ctor.params = [])
     (hbody : contract.ctor.body = [])
     (hdeploy : cfg.selfDeployment initcode args = some deployedInitcode)
     (himm : contract.immutables = [] := by rfl) :
-    steleCtorExec fork cfg contract args σ σ₀ g A I
+    steleCtorExec fork cfg contract args evm
       (.returned
         { contract := contract
-          locals := Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name) args) }
-        (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-        none) := by
-  refine steleCtorExec.intro
-    (evmState := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-    (argsStore := Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name) args))
-    ?_ (emptyCtorDeployment_args_length hself hparams hdeploy) rfl ?_
-  · rfl
-  · rw [initialImmutables_noImmutables himm]
-    exact emptyCtorBodyReturns _ _ hbody
+          locals := Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name) args)
+          immutables := ∅ }
+        evm none) := by
+  refine steleCtorExec.intro (emptyCtorDeployment_args_length hself hparams hdeploy) rfl ?_
+  rw [initialImmutables_noImmutables himm]
+  exact emptyCtorBodyReturns _ _ _ hbody
 
-/-- Generic constructor-equivalence wrapper for empty constructors.
-
-The caller supplies only the concrete `RDret` trace proving that the initcode returns the runtime
-bytecode while preserving the account map.
--/
-theorem emptyConstructorCorrect_of_RDret
-    {cfg : Config} {contract : ContractDecl} {initcode runtimeCode : ByteArray}
-    (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
-    (hparams : contract.ctor.params = [])
-    (hbody : contract.ctor.body = [])
-    (hrun : ∀ {fork : Ethereum.Fork} {σ : Ethereum.AccountMap}
-        {σ₀ : Ethereum.AccountMap}
-        {A : Ethereum.Substate}
-        {I : Ethereum.ExecutionEnv}
-        {g : Sat256},
-      I.code = initcode →
-      RDret fork initcode g (initState σ σ₀ g A I) σ runtimeCode)
-    (himm : contract.immutables = [] := by rfl) :
-    typedConstructorRefinement cfg initcode contract (fun _ => runtimeCode) := by
-  intro fork _hfork σ σ₀ g A I
-      args deployedInitcode hdeploy hcode _hcalldata _hperm
-  have hdeployed := emptyCtorDeployment_eq_initcode hself hparams hdeploy
-  rw [hdeployed] at hcode
-  have hrd := hrun (fork := fork) (σ := σ) (σ₀ := σ₀)
-      (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode
-  rcases hrd.xiResult hcode with hoog | ⟨g', A', hsuccess⟩
-  · exact typedConstructorRefinementFor.outOfGas (by simpa using hoog)
-  · refine typedConstructorRefinementFor.execution hsuccess
-      (emptySteleCtorExec (cfg := cfg) (contract := contract)
-        (σ := σ) (σ₀ := σ₀) (g := g) (A := A) (I := I)
-        (args := args) (initcode := initcode) (deployedInitcode := deployedInitcode)
-        hself hparams hbody hdeploy himm) ?_ (ctorImmutablesFit_noImmutables himm)
-    exact ctorResultEquiv.success rfl rfl rfl rfl
-
-theorem emptyContractCorrect_of_RDret
-    {cfg : Config} {contract : ContractDecl} {initcode runtimeCode : ByteArray}
-    (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
-    (hparams : contract.ctor.params = [])
-    (hbody : contract.ctor.body = [])
-    (hrun : ∀ {fork : Ethereum.Fork} {σ : Ethereum.AccountMap}
-        {σ₀ : Ethereum.AccountMap}
-        {A : Ethereum.Substate}
-        {I : Ethereum.ExecutionEnv}
-        {g : Sat256},
-      I.code = initcode →
-      RDret fork initcode g (initState σ σ₀ g A I) σ runtimeCode)
-    (hruntime : runtimeRefinement cfg runtimeCode contract)
-    (himm : contract.immutables = [] := by rfl) :
-    contractRefinement cfg initcode contract :=
-  contractRefinement.of_constant
-    (emptyConstructorCorrect_of_RDret hself hparams hbody hrun himm)
-    hruntime himm
-
+/-- The Stele constructor of an empty-parameter contract without immutables runs its body from
+    an empty store. -/
 theorem steleEmptyParamsCtorExec_of_body {cfg : Config} {decl : ContractDecl}
-    {σ σ₀ A I} {g : UInt256} {res : ExecResult}
+    {evm : Evm fork Meter} {res : ExecResult fork Meter}
     (hparams : decl.ctor.params = [])
-    (hbody : ExecTransitionBody fork cfg decl (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-      ∅ decl.ctor.body res)
+    (hbody : ExecTransitionBody fork cfg decl evm ∅ decl.ctor.body res)
     (himm : decl.immutables = [] := by rfl) :
-    steleCtorExec fork cfg decl [] σ σ₀ g A I res := by
-  have hbody' : ExecTransitionBody fork cfg decl (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-      ∅ decl.ctor.body res (initialImmutables decl) := by
-    rw [initialImmutables_noImmutables himm]; exact hbody
-  refine steleCtorExec.intro rfl ?_ ?_ hbody'
-  · rw [hparams]; rfl
-  · rw [hparams]; rfl
+    steleCtorExec fork cfg decl [] evm res := by
+  refine steleCtorExec.intro (by rw [hparams]; rfl) (by rw [hparams]) ?_
+  rw [initialImmutables_noImmutables himm]; exact hbody
+
+end Stele
 
 end Reasoning.Theory
 
@@ -161,39 +111,55 @@ namespace Reasoning.Reach
 
 open Reasoning.Theory
 
-theorem RDret.constructorRefinementEmptyParams {cfg : Config} {decl : ContractDecl}
-    {σ σ₀ A I} {g : UInt256} {code runtime : ByteArray}
-    {acc : AccountMap} {final : EVM.State} {frame : Frame}
-    (rd : RDret fork code (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) acc runtime)
-    (hcode : I.code = code) (hparams : decl.ctor.params = [])
-    (hbody : ExecTransitionBody fork cfg decl (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-      ∅ decl.ctor.body (.returned frame final none))
-    (ha : acc = final.accountMap)
-    (himm : decl.immutables = [] := by rfl) :
-    typedConstructorRefinementFor fork cfg decl [] σ σ₀ g A I (fun _ => runtime) := by
-  rcases rd with hoog | ⟨s, hX, hacc⟩
-  · exact typedConstructorRefinementFor.outOfGas
-      (by simpa using Xi_error_of_X (by rw [← hcode] at hoog; exact hoog))
-  · have hxi := Xi_success_of_X (by rw [← hcode] at hX; exact hX)
-    rw [hacc] at hxi
-    exact typedConstructorRefinementFor.execution (by simpa using hxi)
-      (steleEmptyParamsCtorExec_of_body hparams hbody himm)
-      (ctorResultEquiv.success rfl rfl ha rfl) (ctorImmutablesFit_noImmutables himm)
+variable {fork : Fork} {cfg : Config} {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas}
 
-theorem RDrev.constructorRefinementEmptyParams {cfg : Config} {decl : ContractDecl}
-    {σ σ₀ A I} {g : UInt256} {code runtime : ByteArray}
-    (rd : RDrev fork code (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I))
-    (hcode : I.code = code) (hparams : decl.ctor.params = [])
-    (hbody : ExecTransitionBody fork cfg decl (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-      ∅ decl.ctor.body .reverted)
-    (himm : decl.immutables = [] := by rfl) :
-    typedConstructorRefinementFor fork cfg decl [] σ σ₀ g A I (fun _ => runtime) := by
-  rcases rd.xiResult hcode with hoog | ⟨g', o, hxi⟩
-  · exact typedConstructorRefinementFor.outOfGas (by simpa using hoog)
-  · exact typedConstructorRefinementFor.execution (by simpa using hxi)
-      (steleEmptyParamsCtorExec_of_body hparams hbody himm) (ctorResultEquiv.revert rfl rfl)
+/-- **Empty constructors.**  An initcode trace that returns `runtimeCode` and leaves the state as
+    it was refines the empty Stele constructor. -/
+theorem RDret.emptyConstructorRefinement {contract : ContractDecl}
+    {initcode runtimeCode deployedInitcode : ByteArray} {args : List Value}
+    (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
+    (hparams : contract.ctor.params = [])
+    (hbody : contract.ctor.body = [])
+    (hdeploy : cfg.selfDeployment initcode args = some deployedInitcode)
+    (rd : RDret fork msg (startFrame msg state substate g) state runtimeCode)
+    (himm : contract.immutables = [] := by rfl) :
+    typedConstructorRefinementFor fork cfg contract args msg state substate g held
+      (fun _ => runtimeCode) := by
+  rcases RDend.xi (held := held) rd with hu | ⟨r, hr, herr, hout, hst⟩
+  · exact .unconstrained hu
+  · exact .execution (emptySteleCtorExec hself hparams hbody hdeploy himm)
+      (.success hr herr rfl (stateEquiv_of_dropReads hst) hout)
       (ctorImmutablesFit_noImmutables himm)
+
+/-- A returning initcode trace for an empty-parameter constructor whose Stele body returns with
+    an equivalent final state. -/
+theorem RDret.constructorRefinementEmptyParams {decl : ContractDecl} {runtime : ByteArray}
+    {acc : TransactionState} {final : Evm fork Nat} {frame : Frame}
+    (rd : RDret fork msg (startFrame msg state substate g) acc runtime)
+    (hparams : decl.ctor.params = [])
+    (hbody : ExecTransitionBody fork cfg decl (startFrame msg state substate g) ∅ decl.ctor.body
+      (.returned frame final none))
+    (ha : EVM.StateEquiv acc final.state)
+    (himm : decl.immutables = [] := by rfl) :
+    typedConstructorRefinementFor fork cfg decl [] msg state substate g held (fun _ => runtime) := by
+  rcases RDend.xi (held := held) rd with hu | ⟨r, hr, herr, hout, hst⟩
+  · exact .unconstrained hu
+  · exact .execution (steleEmptyParamsCtorExec_of_body hparams hbody himm)
+      (.success hr herr rfl ((stateEquiv_of_dropReads hst).trans ha) hout)
+      (ctorImmutablesFit_noImmutables himm)
+
+/-- A reverting initcode trace for an empty-parameter constructor whose Stele body reverts. -/
+theorem RDrev.constructorRefinementEmptyParams {decl : ContractDecl} {runtime : ByteArray}
+    (rd : RDrev fork msg (startFrame msg state substate g))
+    (hparams : decl.ctor.params = [])
+    (hbody : ExecTransitionBody fork cfg decl (startFrame msg state substate g) ∅ decl.ctor.body
+      .reverted)
+    (himm : decl.immutables = [] := by rfl) :
+    typedConstructorRefinementFor fork cfg decl [] msg state substate g held (fun _ => runtime) := by
+  rcases RDend.xi (held := held) rd with hu | ⟨r, hr, herr⟩
+  · exact .unconstrained hu
+  · exact .execution (steleEmptyParamsCtorExec_of_body hparams hbody himm)
+      (.revert hr herr rfl) (ctorImmutablesFit_noImmutables himm)
 
 end Reasoning.Reach
