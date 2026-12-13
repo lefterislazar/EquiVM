@@ -454,3 +454,15 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - `RDrev.reEquivOfDispatch` no longer takes `hcode`, since `RDrev` does not name the code.
   - **Bool word.** EthLib has no `Bool.toUInt256`, so a Stele `bool` word is written
     `if b then 1 else 0` (`valueToWord`'s arm). *(to discuss: add a named `boolWord`?)*
+- **VyperBounded and VyperCalls are rebuilt.** The Vyper call bridges go through
+  `RD.typedCall`/`RD.typedStaticcall` and `callNotMade_depthLimit`. They need Berlin or later and
+  send no value.
+  - Open points:
+  - **No bound on a call's return size.** The old bridge got `out.size < 2^138` from `Θ`'s gas.
+    The decode lemmas need `out.size < 2^255`, and `RD.typedCall` gives no bound.
+    *(to discuss: derive one from memory-expansion gas, or keep it as a hypothesis)*
+  - **Depth-limit witness frame.** At the depth limit, Stele calls from
+    `{ e0 with message := msg, state := st }`. That is enough for the result (`messageCall_congr`),
+    but the frame's substate is not pinned (§10).
+  - **`retWord` is `loadWord out 0 32`,** which zero-pads. It agrees with the old reading when
+    `32 ≤ out.size`.
