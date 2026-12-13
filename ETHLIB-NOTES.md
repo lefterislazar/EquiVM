@@ -413,3 +413,10 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     `compute_size`, whose olean is not built here.
   - **`evalExpr_extCodeGuard_false` needs `c.size < 2^256`:** Stele compares the unbounded code
     size, while the EVM compares it wrapped to a word.
+- **Nat-meter closures (`Reasoning/RefineNat.lean`).** RD proves results at the meter `Nat` only,
+  and Refine's closures range over every lawful meter (§5), which is not changed here. The
+  examples therefore prove `runtimeRefinementNat`, `typedConstructorRefinementNat` and
+  `contractRefinementNat`: the same closures with the meter fixed to `Nat`. Each Stele closure
+  implies its Nat version (`*.toNat`). This is a stopgap until §5 is decided. Also,
+  `runtimeRefinementOn` already assumes `message.data.size < 2^256`, which discharges the
+  dispatcher's `hsize`.

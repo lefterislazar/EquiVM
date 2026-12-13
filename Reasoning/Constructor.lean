@@ -2,6 +2,7 @@ import Reasoning.Reach
 import Reasoning.SteleBody
 import Stele.SolidityLayout
 import Stele.Refine
+import Reasoning.RefineNat
 
 /-!
 # Constructor — reusable constructor-equivalence proof skeletons
@@ -11,9 +12,9 @@ body.  Callers still prove their concrete initcode trace (an `RDret` from the st
 deployment, the Stele-side empty-constructor execution and the constructor-equivalence wrapper are
 shared.
 
-The wrappers conclude `typedConstructorRefinementFor` at the gas meter `Nat`, the meter of the
-`RD` cursor.  The closures over every lawful meter (`typedConstructorRefinementOn`,
-`contractRefinementOn`) are not reached from them: see ETHLIB-NOTES §5.
+The wrappers conclude at the gas meter `Nat`, the meter of the `RD` cursor: per message
+(`typedConstructorRefinementFor`) and as the Nat-meter closures of `Reasoning.RefineNat`.  The Stele
+closures over every lawful meter are not reached from them: see ETHLIB-NOTES §5.
 -/
 
 open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Reach
@@ -161,5 +162,37 @@ theorem RDrev.constructorRefinementEmptyParams {decl : ContractDecl} {runtime : 
   · exact .unconstrained hu
   · exact .execution (steleEmptyParamsCtorExec_of_body hparams hbody himm)
       (.revert hr herr rfl) (ctorImmutablesFit_noImmutables himm)
+
+/-- **Empty constructors, every deployment** (Nat meter): an initcode that returns `runtimeCode`
+    and leaves the state as it was, from every starting frame, refines the empty constructor. -/
+theorem emptyConstructorCorrect_of_RDret {forks : ForkSet} {contract : ContractDecl}
+    {initcode runtimeCode : ByteArray}
+    (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
+    (hparams : contract.ctor.params = [])
+    (hbody : contract.ctor.body = [])
+    (hrun : ∀ {fork : Fork} (msg : Message fork) (state : TransactionState) (substate : Substate)
+      (g : Nat), forks fork → msg.code = initcode →
+      RDret fork msg (startFrame msg state substate g) state runtimeCode)
+    (himm : contract.immutables = [] := by rfl) :
+    typedConstructorRefinementNatOn forks cfg initcode contract (fun _ => runtimeCode) := by
+  intro fork hfork msg state substate g held args d hdeploy hcode _ _
+  rw [emptyCtorDeployment_eq_initcode hself hparams hdeploy] at hcode
+  exact RDret.emptyConstructorRefinement hself hparams hbody hdeploy
+    (hrun msg state substate g hfork hcode) himm
+
+/-- **Empty constructors, whole contract** (Nat meter). -/
+theorem emptyContractCorrect_of_RDret {forks : ForkSet} {contract : ContractDecl}
+    {initcode runtimeCode : ByteArray}
+    (hself : cfg.selfDeployment = genSolidityConstructorDeployment contract.ctor.params)
+    (hparams : contract.ctor.params = [])
+    (hbody : contract.ctor.body = [])
+    (hrun : ∀ {fork : Fork} (msg : Message fork) (state : TransactionState) (substate : Substate)
+      (g : Nat), forks fork → msg.code = initcode →
+      RDret fork msg (startFrame msg state substate g) state runtimeCode)
+    (hruntime : runtimeRefinementNatOn forks cfg runtimeCode contract)
+    (himm : contract.immutables = [] := by rfl) :
+    contractRefinementNatOn forks cfg initcode contract :=
+  contractRefinementNat.of_constant
+    (emptyConstructorCorrect_of_RDret hself hparams hbody hrun himm) hruntime himm
 
 end Reasoning.Reach
