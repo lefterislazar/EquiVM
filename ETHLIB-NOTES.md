@@ -83,6 +83,16 @@ every lawful meter (`[GasMeter Meter] [LawfulGasMeter Meter]`), not only over th
 EthLib's `processTransaction` picks at each fork.  That is stronger than needed.  **To discuss**:
 quantify over the fork's own meter instead, if proofs about gas need the concrete meter.
 
+The bytecode proofs (`Reasoning/Reach.lean`, the `RD` cursor) are stated at the meter `Nat`, as
+EthLib's own program logic is (`Logic.At`, `Triple`): the laws of `LawfulGasMeter` are only
+inequalities, and `RD` tracks exact gas (`e.gas = g - C`).  So they give `runtimeRefinementFor` at
+`Meter := Nat`, which does not discharge a closure over every lawful meter.  EthLib lifts its
+`Nat` proofs to `StateGasMeter` by simulation (`Logic/MeterSimulation.lean`); a run under
+`StateGasMeter` can get *further* than the `Nat` run of the same gas (state gas is drawn from the
+reservoir), so the lift is not an equality of results.  **To discuss** together with the
+quantification above: which meter(s) the closures should range over, and whether `RD` should be
+lifted by EthLib's simulation.
+
 ## 6. Which halts refine what
 
 * `INVALID` (`0xFE`) refines a Stele `.reverted`, as on `main`.  EthLib reports any byte that is no
@@ -135,3 +145,24 @@ before London are `notAtFork` errors.  `block.prevrandao` is the difficulty befo
 `main` had Cancun onward because EVMLean supported no earlier fork.  EthLib specifies every fork
 from Frontier to Glamsterdam (Hegotá aborts).  `supportedForks` stays Dencun (Cancun) onward, as the
 forks EquiVM's contracts are compiled for.
+
+## 10. The `RD` cursor on EthLib
+
+`RD` is rebuilt over EthLib's frame loop rather than translated from `X`/`Xstep`:
+
+* `RD fork code msg g e0 pc stk mem rdata st C`: the run of `e0` (`runFrame` with the bound
+  `msg.gas`, which is `EVM.Ξ`) is `unconstrained`, or equals the run of a frame pinned at the
+  cursor with gas `g - C`.  The escape disjunct is Refine's `unconstrained` (out of gas, or an
+  error that aborts the run), not only out-of-gas: calls and code reads can abort on a state
+  error, and Refine asks nothing of either.
+* The step counter `k` is gone: it was the fuel of `X`; EthLib's loop terminates by a measure.
+* `aw` (active words) is gone: EthLib's memory size *is* its extent (a multiple of 32, kept by
+  every step), and expansion costs read `memory.size`.
+* `acc : AccountMap` became the `TransactionState`; `ee : ExecutionEnv` became the `Message`.
+* `pc` is a `Nat`; the opcode at a pc is `opAt fork code pc` (EthLib's `Op.ofByte` at the fork),
+  replacing EVMLean's fork-independent `decode`.
+* The substate is not pinned, as before (access sets and logs ride along).  **To discuss**: a
+  log-emitting spec needs the logs of the final frame, which `RD` does not track.
+* `Stepping.lean` (`Xstep`, `st<Op>`, `X_peel`, the `Xi_*_of_X` bridges) is replaced by EthLib's
+  interpreter lemmas (`runFrame_of_step_eq_next`, `step_of_instruction`, the `*Step_cons`
+  equations).
