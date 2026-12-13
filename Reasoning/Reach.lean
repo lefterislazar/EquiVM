@@ -10,6 +10,7 @@ import EthLib.Execution.Proofs.Evm.Instructions.Return
 import EthLib.Execution.Proofs.Evm.Instructions.AccountData
 import EthLib.Execution.Proofs.Evm.Instructions.Storage
 import EthLib.Execution.Proofs.Evm.Machine.Memory
+import EthLib.Execution.Proofs.Evm.Instructions.LogData
 
 /-!
 # Reach — the `RD` reach-cursor over EthLib's frame loop
@@ -1465,3 +1466,755 @@ theorem RD.tstoreStatic {a v : U256} {t : List U256} (hfork : .dencun ≤ fork)
 end Reasoning.Reach
 
 end StorageSteps
+
+
+namespace Reasoning.Reach
+
+open EthLib.Base EthLib.Execution.Evm GasCosts
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork}
+
+/-! ## Copies, logs and numbers of the block -/
+
+section MoreOps
+
+open EthLib.Execution.Blocks (Log)
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+/-- A copy of `data` into memory (CALLDATACOPY, CODECOPY), on a pinned frame. -/
+theorem copyToMemory_pinned {base : Nat} {data : ByteArray} {e : Evm fork Nat}
+    {a b c : U256} {t : List U256} {stk : List U256} (hstk : stk = a :: b :: c :: t)
+    (hp : Pinned code msg pc stk mem rdata st e) :
+    copyToMemory base data e =
+      (GasMeter.charge e.gas (base + OPCODE_COPY_PER_WORD * wordCount c.toNat +
+          growCost mem [(a, c)])).map fun gas =>
+        { e with
+          stack := ⟨t, by
+            have := e.stack.property
+            rw [hp.hStack, hstk, List.length_cons, List.length_cons, List.length_cons] at this
+            omega⟩,
+          gas,
+          memory := memoryWrite (grow mem [(a, c)]) a.toNat
+            ⟨(bufferRead data b.toNat c.toNat).toArray⟩,
+          pc := e.pc + 1 } := by
+  have hq := copyToMemory_cons (base := base) (data := data) (hp.hStack.trans hstk)
+  rw [hp.hMemory] at hq
+  exact hq
+
+theorem RD.genCalldatacopy {a b c : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .calldatacopy) :
+    RD fork code msg g e0 (pc + 1) t
+      (memoryWrite (grow mem [(a, c)]) a.toNat ⟨(bufferRead msg.data b.toNat c.toNat).toArray⟩)
+      rdata st (C + (3 + 3 * wordCount c.toNat + growCost mem [(a, c)])) :=
+  RD.charged (run := fun evm => copyToMemory OPCODE_CALLDATACOPY_BASE evm.message.data evm) h hdec
+    (by instr_table) fun e hp _ => by
+      have hq := copyToMemory_pinned (base := OPCODE_CALLDATACOPY_BASE) (data := msg.data) rfl hp
+      rw [hp.hMessage]
+      exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
+        hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+theorem RD.genCodecopy {a b c : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .codecopy) :
+    RD fork code msg g e0 (pc + 1) t
+      (memoryWrite (grow mem [(a, c)]) a.toNat ⟨(bufferRead code b.toNat c.toNat).toArray⟩)
+      rdata st (C + (3 + 3 * wordCount c.toNat + growCost mem [(a, c)])) :=
+  RD.charged (run := fun evm => copyToMemory OPCODE_CODECOPY_BASE evm.code evm) h hdec
+    (by instr_table) fun e hp _ => by
+      have hq := copyToMemory_pinned (base := OPCODE_CODECOPY_BASE) (data := code) rfl hp
+      rw [hp.hCode]
+      exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
+        hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+/-- RETURNDATACOPY of a range inside the return data. -/
+theorem RD.genReturndatacopy {a b c : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .returndatacopy)
+    (hfit : b.toNat + c.toNat ≤ rdata.size) :
+    RD fork code msg g e0 (pc + 1) t
+      (memoryWrite (grow mem [(a, c)]) a.toNat (memoryReadBytes rdata b.toNat c.toNat))
+      rdata st (C + (3 + 3 * wordCount c.toNat + growCost mem [(a, c)])) :=
+  RD.charged h hdec (by instr_table) fun e hp _ => by
+    have hq := returndatacopyStep_cons hp.hStack (by rw [hp.hReturnData]; exact hfit)
+    rw [hp.hMemory, hp.hReturnData] at hq
+    exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
+      rfl, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+theorem RD.genMcopy {a b c : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mcopy) :
+    RD fork code msg g e0 (pc + 1) t
+      (memoryWrite (grow mem [(b, c), (a, c)]) a.toNat
+        (memoryReadBytes (grow mem [(b, c), (a, c)]) b.toNat c.toNat))
+      rdata st (C + (3 + 3 * wordCount c.toNat + growCost mem [(b, c), (a, c)])) :=
+  RD.charged h hdec (by instr_table) fun e hp _ => by
+    have hq := mcopyStep_cons hp.hStack
+    rw [hp.hMemory] at hq
+    exact ⟨_, hq, fun gas _ => ⟨⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], rfl, rfl,
+      hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩⟩
+
+/-- LOGn in a frame that is not static, as a charge.  The log goes to the substate, which the
+    cursor does not pin. -/
+theorem logStep_nat {e : Evm fork Nat} {a b : U256} {words t : List U256}
+    (h : e.stack.val = a :: b :: (words ++ t)) (hstatic : e.message.isStatic = false) :
+    ∃ f : Nat → Evm fork Nat,
+      logStep words.length e = (GasMeter.charge e.gas (logCost words.length b +
+        growCost e.memory [(a, b)])).map f ∧
+      ∀ gas, (f gas).stack.val = t ∧ (f gas).gas = gas ∧ (f gas).pc = e.pc + 1 ∧
+        (f gas).memory = grow e.memory [(a, b)] ∧ (f gas).code = e.code ∧
+        (f gas).validJumpDestinations = e.validJumpDestinations ∧ (f gas).message = e.message ∧
+        (f gas).returnData = e.returnData ∧ (f gas).state = e.state ∧
+        (f gas).running = e.running ∧ (f gas).error = e.error ∧ (f gas).output = e.output := by
+  let log : Log := ⟨e.message.currentTarget, words.map U256.toBeBytes,
+    memoryReadBytes (grow e.memory [(a, b)]) a.toNat b.toNat⟩
+  refine ⟨fun gas => { e with
+      stack := ⟨t, by
+        have := e.stack.property
+        rw [h, List.length_cons, List.length_cons, List.length_append] at this
+        omega⟩
+      gas, memory := grow e.memory [(a, b)], pc := e.pc + 1
+      substate := { e.substate with
+        logs := e.substate.logs.push log
+        simulatedLogs := e.substate.simulatedLogs.push log } }, ?_,
+    fun gas => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+  rw [logStep_cons h]
+  simp only [growCost, grow, log]
+  rcases hc : GasMeter.charge e.gas (logCost words.length b +
+      (extendMemory e.memory.size [(a, b)]).cost) with _ | _ <;>
+    simp [hc, hstatic, bind, Except.bind, pure, Except.pure, Except.map]
+
+/-- LOGn with `words` as topics (top first), in a frame that is not static. -/
+theorem RD.genLog {n : Fin 5} {a b : U256} {words t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: (words ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log n)) (hn : n.val = words.length)
+    (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost words.length b + growCost mem [(a, b)])) :=
+  RD.charged (run := logStep words.length) h hdec (by rw [← hn]; instr_table) fun e hp _ => by
+    obtain ⟨f, hf, hpost⟩ := logStep_nat (words := words) hp.hStack
+      (by rw [hp.hMessage]; exact hstatic)
+    rw [hp.hMemory] at hf hpost
+    exact ⟨f, hf, fun gas _ => by
+      obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := hpost gas
+      exact ⟨⟨h5.trans hp.hCode, h6.trans hp.hJumps, h7.trans hp.hMessage, by rw [h3, hp.hPc], h1,
+        h4, h8.trans hp.hReturnData, by rw [h9]; exact hp.hState, h10.trans hp.hRunning,
+        h11.trans hp.hError, h12.trans hp.hOutput⟩, h2⟩⟩
+
+/-- An instruction `readNumber cost value` whose value, on a pinned frame, is `n`: it pushes `n`
+    as a word, or aborts the run when `n` does not fit one. -/
+theorem RD.readNum {op : Op} {cost : Nat} {value : Evm fork Nat → Nat} {n : Nat}
+    {stk : List U256}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some op)
+    (hins : instruction (Meter := Nat) fork op = some (readNumber cost value))
+    (hval : ∀ e : Evm fork Nat, Pinned code msg pc stk mem rdata st e → value e = n)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 n :: stk) mem rdata st (C + cost) := by
+  refine RD.advance h fun e hp _ => ?_
+  have hs := step_of_pinned hp hdec hins
+  simp only [readNumber, hval e hp] at hs
+  by_cases hn : n < 2 ^ 256
+  · simp only [hn, ite_true] at hs
+    rw [readFrame_of_length_lt (room_of hp.hStack hov)] at hs
+    constructor
+    · intro hlt
+      rw [hs]; simp [GasMeter.charge, hlt, Except.map, Functor.map]
+    · intro hle
+      left
+      have hstep : step fork e = .ok (.next { e with
+          stack := ⟨BitVec.ofNat 256 n :: e.stack.val, room_of hp.hStack hov⟩,
+          gas := e.gas - cost, pc := e.pc + 1 }) := by
+        rw [hs]; simp [GasMeter.charge, Nat.not_lt.mpr hle, Except.map, Functor.map]
+      exact ⟨_, hstep, ⟨hp.hCode, hp.hJumps, hp.hMessage, by simp [hp.hPc], by simp [hp.hStack],
+        hp.hMemory, hp.hReturnData, hp.hState, hp.hRunning, hp.hError, hp.hOutput⟩, rfl⟩
+  · simp only [hn, ite_false] at hs
+    constructor
+    · intro hlt
+      rw [hs]; simp [chargeGas, GasMeter.charge, hlt, Functor.map, Except.map, bind, Except.bind]
+    · intro hle
+      right
+      refine ⟨.wordOverflow n, ?_, rfl⟩
+      rw [hs]
+      simp [chargeGas, GasMeter.charge, Nat.not_lt.mpr hle, Functor.map, Except.map, bind,
+        Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+
+theorem RD.number {stk : List U256}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .number) (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 msg.blockEnv.number :: stk) mem rdata st
+      (C + 2) :=
+  RD.readNum h hdec (by instr_table) (fun e hp => by simp [hp.hMessage]) hov
+
+theorem RD.gaslimit {stk : List U256}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .gaslimit) (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 msg.blockEnv.gasLimit :: stk) mem rdata st
+      (C + 2) :=
+  RD.readNum h hdec (by instr_table) (fun e hp => by simp [hp.hMessage]) hov
+
+theorem RD.basefee {stk : List U256} (hfork : .london ≤ fork)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .basefee) (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 (msg.blockEnv.baseFeePerGas hfork) :: stk)
+      mem rdata st (C + 2) :=
+  RD.readNum h hdec
+    (by simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
+      environmentStep, hfork, HOrElse.hOrElse, OrElse.orElse, Option.orElse] <;> rfl)
+    (fun e hp => by simp [hp.hMessage]) hov
+
+end MoreOps
+
+/-! ## Named forms and forms with given outputs -/
+
+section Named
+
+variable {code : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat}
+  {pc : Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat}
+
+theorem RD.mload {a : U256} {t : List U256} (value : U256) (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mload)
+    (hval : loadWord (memoryReadBytes (grow mem [(a, 32)]) a.toNat 32) 0 32 = value)
+    (hmem : grow mem [(a, 32)] = memout) (hmc : growCost mem [(a, 32)] = mcost) :
+    RD fork code msg g e0 (pc + 1) (value :: t) memout rdata st (C + (3 + mcost)) := by
+  subst hval hmem hmc; exact RD.genMload h hdec
+
+theorem RD.mloadWord {a : U256} {t : List U256} {value : U256}
+    (h : RD fork code msg g e0 pc (a :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mload)
+    (hval : loadWord (memoryReadBytes (grow mem [(a, 32)]) a.toNat 32) 0 32 = value) :
+    RD fork code msg g e0 (pc + 1) (value :: t) (grow mem [(a, 32)]) rdata st
+      (C + (3 + growCost mem [(a, 32)])) := by
+  subst hval; exact RD.genMload h hdec
+
+theorem RD.mstore {a b : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mstore)
+    (hmem : memoryWrite (grow mem [(a, 32)]) a.toNat (wordBytes b) = memout)
+    (hmc : growCost mem [(a, 32)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + (3 + mcost)) := by
+  subst hmem hmc; exact RD.genMstore h hdec
+
+theorem RD.mstoreWord {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mstore) :
+    RD fork code msg g e0 (pc + 1) t (memoryWrite (grow mem [(a, 32)]) a.toNat (wordBytes b))
+      rdata st (C + (3 + growCost mem [(a, 32)])) :=
+  RD.genMstore h hdec
+
+theorem RD.mstore8 {a b : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mstore8)
+    (hmem : memoryWrite (grow mem [(a, 1)]) a.toNat ⟨#[UInt8.ofNat b.toNat]⟩ = memout)
+    (hmc : growCost mem [(a, 1)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + (3 + mcost)) := by
+  subst hmem hmc; exact RD.genMstore8 h hdec
+
+theorem RD.genKeccak256 {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .keccak256) :
+    RD fork code msg g e0 (pc + 1)
+      (keccak (memoryReadBytes (grow mem [(a, b)]) a.toNat b.toNat) :: t)
+      (grow mem [(a, b)]) rdata st (C + (keccak256Cost b + growCost mem [(a, b)])) :=
+  RD.keccak256 h hdec
+
+theorem RD.genGas {stk : List U256}
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some .gas) (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (BitVec.ofNat 256 (g - (C + 2)) :: stk) mem rdata st (C + 2) :=
+  RD.gas h hdec hov
+
+theorem RD.calldatacopy {a b c : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .calldatacopy)
+    (hmem : memoryWrite (grow mem [(a, c)]) a.toNat
+      ⟨(bufferRead msg.data b.toNat c.toNat).toArray⟩ = memout)
+    (hmc : 3 + 3 * wordCount c.toNat + growCost mem [(a, c)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + mcost) := by
+  subst hmem hmc; exact RD.genCalldatacopy h hdec
+
+theorem RD.codecopy {a b c : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .codecopy)
+    (hmem : memoryWrite (grow mem [(a, c)]) a.toNat
+      ⟨(bufferRead code b.toNat c.toNat).toArray⟩ = memout)
+    (hmc : 3 + 3 * wordCount c.toNat + growCost mem [(a, c)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + mcost) := by
+  subst hmem hmc; exact RD.genCodecopy h hdec
+
+theorem RD.returndatacopy {a b c : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .returndatacopy)
+    (hfit : b.toNat + c.toNat ≤ rdata.size)
+    (hmem : memoryWrite (grow mem [(a, c)]) a.toNat (memoryReadBytes rdata b.toNat c.toNat) = memout)
+    (hmc : 3 + 3 * wordCount c.toNat + growCost mem [(a, c)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + mcost) := by
+  subst hmem hmc; exact RD.genReturndatacopy h hdec hfit
+
+theorem RD.mcopy {a b c : U256} {t : List U256} (memout : ByteArray) (mcost : Nat)
+    (h : RD fork code msg g e0 pc (a :: b :: c :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some .mcopy)
+    (hmem : memoryWrite (grow mem [(b, c), (a, c)]) a.toNat
+      (memoryReadBytes (grow mem [(b, c), (a, c)]) b.toNat c.toNat) = memout)
+    (hmc : 3 + 3 * wordCount c.toNat + growCost mem [(b, c), (a, c)] = mcost) :
+    RD fork code msg g e0 (pc + 1) t memout rdata st (C + mcost) := by
+  subst hmem hmc; exact RD.genMcopy h hdec
+
+theorem RD.dup1 {x1 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 0)) (hov : t.length + 2 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x1 :: x1 :: t) mem rdata st (C + 3) :=
+  RD.dup 0 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup2 {x1 x2 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 1)) (hov : t.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x2 :: x1 :: x2 :: t) mem rdata st (C + 3) :=
+  RD.dup 1 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup3 {x1 x2 x3 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 2)) (hov : t.length + 4 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x3 :: x1 :: x2 :: x3 :: t) mem rdata st (C + 3) :=
+  RD.dup 2 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup4 {x1 x2 x3 x4 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 3)) (hov : t.length + 5 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x4 :: x1 :: x2 :: x3 :: x4 :: t) mem rdata st (C + 3) :=
+  RD.dup 3 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup5 {x1 x2 x3 x4 x5 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 4)) (hov : t.length + 6 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x5 :: x1 :: x2 :: x3 :: x4 :: x5 :: t) mem rdata st (C + 3) :=
+  RD.dup 4 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup6 {x1 x2 x3 x4 x5 x6 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 5)) (hov : t.length + 7 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x6 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: t) mem rdata st (C + 3) :=
+  RD.dup 5 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup7 {x1 x2 x3 x4 x5 x6 x7 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 6)) (hov : t.length + 8 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x7 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: t) mem rdata st (C + 3) :=
+  RD.dup 6 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup8 {x1 x2 x3 x4 x5 x6 x7 x8 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 7)) (hov : t.length + 9 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x8 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: t) mem rdata st (C + 3) :=
+  RD.dup 7 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup9 {x1 x2 x3 x4 x5 x6 x7 x8 x9 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 8)) (hov : t.length + 10 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x9 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: t) mem rdata st (C + 3) :=
+  RD.dup 8 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup10 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 9)) (hov : t.length + 11 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x10 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: t) mem rdata st (C + 3) :=
+  RD.dup 9 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup11 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 10)) (hov : t.length + 12 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x11 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: t) mem rdata st (C + 3) :=
+  RD.dup 10 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup12 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 11)) (hov : t.length + 13 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x12 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: t) mem rdata st (C + 3) :=
+  RD.dup 11 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup13 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 12)) (hov : t.length + 14 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x13 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: t) mem rdata st (C + 3) :=
+  RD.dup 12 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup14 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 13)) (hov : t.length + 15 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x14 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: t) mem rdata st (C + 3) :=
+  RD.dup 13 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup15 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 14)) (hov : t.length + 16 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x15 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: t) mem rdata st (C + 3) :=
+  RD.dup 14 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.dup16 {x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: x16 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.dup 15)) (hov : t.length + 17 ≤ 1024) :
+    RD fork code msg g e0 (pc + 1) (x16 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: x16 :: t) mem rdata st (C + 3) :=
+  RD.dup 15 h hdec rfl (by simp only [List.length_cons]; omega)
+
+theorem RD.swap1 {x0 x1 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 0)) :
+    RD fork code msg g e0 (pc + 1) (x1 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 0 h hdec rfl
+
+theorem RD.swap2 {x0 x1 x2 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 1)) :
+    RD fork code msg g e0 (pc + 1) (x2 :: x1 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 1 h hdec rfl
+
+theorem RD.swap3 {x0 x1 x2 x3 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 2)) :
+    RD fork code msg g e0 (pc + 1) (x3 :: x1 :: x2 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 2 h hdec rfl
+
+theorem RD.swap4 {x0 x1 x2 x3 x4 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 3)) :
+    RD fork code msg g e0 (pc + 1) (x4 :: x1 :: x2 :: x3 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 3 h hdec rfl
+
+theorem RD.swap5 {x0 x1 x2 x3 x4 x5 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 4)) :
+    RD fork code msg g e0 (pc + 1) (x5 :: x1 :: x2 :: x3 :: x4 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 4 h hdec rfl
+
+theorem RD.swap6 {x0 x1 x2 x3 x4 x5 x6 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 5)) :
+    RD fork code msg g e0 (pc + 1) (x6 :: x1 :: x2 :: x3 :: x4 :: x5 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 5 h hdec rfl
+
+theorem RD.swap7 {x0 x1 x2 x3 x4 x5 x6 x7 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 6)) :
+    RD fork code msg g e0 (pc + 1) (x7 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 6 h hdec rfl
+
+theorem RD.swap8 {x0 x1 x2 x3 x4 x5 x6 x7 x8 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 7)) :
+    RD fork code msg g e0 (pc + 1) (x8 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 7 h hdec rfl
+
+theorem RD.swap9 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 8)) :
+    RD fork code msg g e0 (pc + 1) (x9 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 8 h hdec rfl
+
+theorem RD.swap10 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 9)) :
+    RD fork code msg g e0 (pc + 1) (x10 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 9 h hdec rfl
+
+theorem RD.swap11 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 10)) :
+    RD fork code msg g e0 (pc + 1) (x11 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 10 h hdec rfl
+
+theorem RD.swap12 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 11)) :
+    RD fork code msg g e0 (pc + 1) (x12 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 11 h hdec rfl
+
+theorem RD.swap13 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 12)) :
+    RD fork code msg g e0 (pc + 1) (x13 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 12 h hdec rfl
+
+theorem RD.swap14 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 13)) :
+    RD fork code msg g e0 (pc + 1) (x14 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 13 h hdec rfl
+
+theorem RD.swap15 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 14)) :
+    RD fork code msg g e0 (pc + 1) (x15 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 14 h hdec rfl
+
+theorem RD.swap16 {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: x16 :: t) mem rdata st C)
+    (hdec : opAt fork code pc = some (.swap 15)) :
+    RD fork code msg g e0 (pc + 1) (x16 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: x7 :: x8 :: x9 :: x10 :: x11 :: x12 :: x13 :: x14 :: x15 :: x0 :: t) mem rdata st (C + 3) :=
+  RD.swap 15 h hdec rfl
+
+theorem RD.push1 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 1)) (harg : pushData code pc 1 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 2) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push2 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 2)) (harg : pushData code pc 2 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 3) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push3 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 3)) (harg : pushData code pc 3 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 4) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push4 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 4)) (harg : pushData code pc 4 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 5) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push5 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 5)) (harg : pushData code pc 5 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 6) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push6 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 6)) (harg : pushData code pc 6 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 7) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push7 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 7)) (harg : pushData code pc 7 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 8) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push8 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 8)) (harg : pushData code pc 8 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 9) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push9 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 9)) (harg : pushData code pc 9 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 10) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push10 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 10)) (harg : pushData code pc 10 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 11) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push11 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 11)) (harg : pushData code pc 11 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 12) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push12 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 12)) (harg : pushData code pc 12 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 13) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push13 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 13)) (harg : pushData code pc 13 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 14) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push14 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 14)) (harg : pushData code pc 14 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 15) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push15 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 15)) (harg : pushData code pc 15 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 16) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push16 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 16)) (harg : pushData code pc 16 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 17) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push17 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 17)) (harg : pushData code pc 17 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 18) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push18 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 18)) (harg : pushData code pc 18 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 19) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push19 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 19)) (harg : pushData code pc 19 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 20) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push20 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 20)) (harg : pushData code pc 20 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 21) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push21 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 21)) (harg : pushData code pc 21 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 22) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push22 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 22)) (harg : pushData code pc 22 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 23) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push23 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 23)) (harg : pushData code pc 23 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 24) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push24 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 24)) (harg : pushData code pc 24 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 25) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push25 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 25)) (harg : pushData code pc 25 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 26) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push26 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 26)) (harg : pushData code pc 26 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 27) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push27 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 27)) (harg : pushData code pc 27 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 28) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push28 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 28)) (harg : pushData code pc 28 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 29) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push29 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 29)) (harg : pushData code pc 29 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 30) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push30 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 30)) (harg : pushData code pc 30 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 31) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push31 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 31)) (harg : pushData code pc 31 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 32) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.push32 {stk : List U256} (argv : U256)
+    (h : RD fork code msg g e0 pc stk mem rdata st C)
+    (hdec : opAt fork code pc = some (.push 32)) (harg : pushData code pc 32 = argv)
+    (hov : stk.length + 1 ≤ 1024) :
+    RD fork code msg g e0 (pc + 33) (argv :: stk) mem rdata st (C + 3) :=
+  RD.pushConst argv h hdec (by decide) harg hov
+
+theorem RD.log0 {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 0)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 0 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log1 {w1 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 1)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 1 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log2 {w1 w2 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 2)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 2 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log3 {w1 w2 w3 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 3)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 3 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+theorem RD.log4 {w1 w2 w3 w4 : U256} {a b : U256} {t : List U256}
+    (h : RD fork code msg g e0 pc (a :: b :: ([w1, w2, w3, w4] ++ t)) mem rdata st C)
+    (hdec : opAt fork code pc = some (.log 4)) (hstatic : msg.isStatic = false) :
+    RD fork code msg g e0 (pc + 1) t (grow mem [(a, b)]) rdata st
+      (C + (logCost 4 b + growCost mem [(a, b)])) :=
+  RD.genLog h hdec rfl hstatic
+
+end Named
+
+end Reasoning.Reach
