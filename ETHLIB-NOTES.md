@@ -420,3 +420,17 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   implies its Nat version (`*.toNat`). This is a stopgap until §5 is decided. Also,
   `runtimeRefinementOn` already assumes `message.data.size < 2^256`, which discharges the
   dispatcher's `hsize`.
+- **WordArithmetic is rebuilt on `U256` and EthLib's instructions.**
+  - It went from 3499 to 1665 lines.
+  - 29 lemmas about `EVM.address` and the old `Fin` words are dropped. Each has a replacement in EthLib or in the ported files.
+  - Open points:
+  - **Signed integers relate to words by `U256.fromSigned i = w`.** The old form was
+    `i % 2^256 = w.toNat`. The signed guards and `signedSubWrap`/`signedAddWrap` take the new form.
+    *(to discuss: should Stele's value encoding state `fromSigned` directly?)*
+  - **SDIV lemmas follow EthLib's `natAbs` definition.** `u256_sdiv_high_low` is now
+    `sdiv p r = 0 - div (0 - p) r`. The users are in Benchmarks (Dss/Vat, Comet, UniswapV3).
+  - **The `aw * 32` word facts are kept** (`awNotGe`, `wordMul32_*`, `set_Mul32_*`,
+    `not_mload64_oob_*`). Their callers used the active-word bound, which is gone (§10), so they are
+    likely dead. *(drop once SolcRoutines/StringStoreLite are ported?)*
+  - **The zero address is `toAddressMasked 0`.** EthLib has no named zero `Address`.
+    *(add one?)*
