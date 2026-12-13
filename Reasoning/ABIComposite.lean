@@ -79,23 +79,14 @@ theorem decodeABIValues_uint256_uint256_legacy_ok {bytes : List UInt8}
   have hmod0 :
       (Int.ofNat (ABI.bytesToWord (bytes.take 32)).toNat % Int.ofNat (EVM.twoPow 256)) =
         Int.ofNat (BitVec.toNat (ABI.bytesToWord (bytes.take 32))) := by
-    rw [Int.emod_eq_of_lt]
-    · simp
-    · exact Int.natCast_nonneg _
-    · have hlt : (ABI.bytesToWord (bytes.take 32)).toNat < EVM.twoPow 256 := by
-        simpa [EVM.twoPow] using (ABI.bytesToWord (bytes.take 32)).isLt
-      exact Int.ofNat_lt.mpr hlt
+    exact Int.emod_eq_of_lt (Int.natCast_nonneg _)
+      (Int.ofNat_lt.mpr (ABI.bytesToWord (bytes.take 32)).isLt)
   have hmod32 :
       (Int.ofNat (ABI.bytesToWord ((bytes.drop 32).take 32)).toNat %
           Int.ofNat (EVM.twoPow 256)) =
         Int.ofNat (BitVec.toNat (ABI.bytesToWord ((bytes.drop 32).take 32))) := by
-    rw [Int.emod_eq_of_lt]
-    · simp
-    · exact Int.natCast_nonneg _
-    · have hlt : (ABI.bytesToWord ((bytes.drop 32).take 32)).toNat < EVM.twoPow 256 := by
-        simpa [EVM.twoPow] using
-          (ABI.bytesToWord ((bytes.drop 32).take 32)).isLt
-      exact Int.ofNat_lt.mpr hlt
+    exact Int.emod_eq_of_lt (Int.natCast_nonneg _)
+      (Int.ofNat_lt.mpr (ABI.bytesToWord ((bytes.drop 32).take 32)).isLt)
   simp [decodeABIValues?, abiUInt256, isDynamicABIType, staticABIEncodedSize?,
     decodeABIValue?, readWord?, readBytes?, decodeABIWord?, hlen0, hread32]
   exact ⟨hmod0, hmod32⟩
@@ -271,7 +262,7 @@ theorem decodeReturnValue_legacyAddress_ok {returndata : ByteArray}
     (hlo : 32 ≤ returndata.size) :
     ABI.decodeReturnValueWithMode? DecodeMode.legacySolc05 abiAddress returndata =
       some (.address (ByteOrder.toBE 20
-        (fromByteArrayBigEndian (returndata.extract 0 32)))) := by
+        (ByteOrder.ofBE (returndata.extract 0 32).toList))) := by
   have hlen : returndata.toList.length = returndata.size := by
     rw [byteArray_toList_eq, Array.length_toList]
     rfl
@@ -289,7 +280,8 @@ theorem decodeReturnValue_legacyAddress_ok {returndata : ByteArray}
   simp only [decodeScalarWordsWithMode?]
   unfold abiAddress
   rw [decodeScalarWord_legacyAddress_ok (bytes := returndata.toList) (start := 0) htake0]
-  simp [hword, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (fromByteArrayBigEndian_extract0_32_lt hlo)]
+  simp only [List.drop_zero, hword, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (fromByteArrayBigEndian_extract0_32_lt hlo)]
+  rfl
 
 theorem decodeReturnValue_legacyAddress_none_short {returndata : ByteArray}
     (hshort : returndata.size < 32) :
@@ -425,7 +417,7 @@ theorem decodeCalldata_addr_uint256_uint256_none_huge {cd : ByteArray}
 theorem decodeReturnValues_uint256_ok {returndata : ByteArray}
     (hlo : 32 ≤ returndata.size) (hhi : returndata.size < (2 : Nat) ^ 255) :
     ABI.decodeReturnValues? [abiUInt256] returndata =
-      some [(.int (Int.ofNat (fromByteArrayBigEndian (returndata.extract 0 32))))] := by
+      some [(.int (Int.ofNat (ByteOrder.ofBE (returndata.extract 0 32).toList)))] := by
   have hlen : returndata.toList.length = returndata.size := by
     rw [byteArray_toList_eq, Array.length_toList]; rfl
   have htake0 : (returndata.toList.take 32).length = 32 := by
@@ -439,7 +431,7 @@ theorem decodeReturnValues_uint256_ok {returndata : ByteArray}
     rw [hlen] at hhuge
     omega)]
   rw [decodeScalarWords_uint256_ok (bytes := returndata.toList) htake0]
-  simp [hword, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (fromByteArrayBigEndian_extract0_32_lt hlo)]
+  simp only [hword, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (fromByteArrayBigEndian_extract0_32_lt hlo)]
 
 theorem decodeReturnValues_uint256_none_short {returndata : ByteArray}
     (hshort : returndata.size < 32) :
@@ -473,7 +465,7 @@ theorem decodeReturnBool_long {out : ByteArray} (hl : 32 ≤ out.size) (hb : out
   have hlen : out.toList.length = out.size := by
     rw [byteArray_toList_eq, Array.length_toList]
     rfl
-  have hword := decode_word_at_eq out 0 (by omega) (by decide)
+  have hword := decode_word_at_eq out 0 (by omega)
   have h32 : ((out.toList.drop 0).take 32).length = 32 := by
     simp only [List.drop_zero, List.length_take, hlen]
     omega
@@ -1206,21 +1198,17 @@ theorem decodeABIValues_bytes32_none_short {bytes : List UInt8} {mode : DecodeMo
 theorem decodeReturnValue_bytes32_ok {returndata : ByteArray}
     (hlo : 32 ≤ returndata.size) :
     ABI.decodeReturnValueWithMode? DecodeMode.legacySolc05 abiBytes32 returndata =
-      some (.fixedBytes abiBytes32Width
-        (U256.toBytesBE (uInt256OfByteArray (returndata.extract 0 32)))) := by
+      some (.fixedBytes abiBytes32Width (U256.toBeBytes (calldataWord returndata 0)).toList) := by
   have hlen : returndata.toList.length = returndata.size := by
     rw [byteArray_toList_eq, Array.length_toList]
     rfl
   have htake0 : (returndata.toList.take 32).length = 32 := by
     rw [List.length_take, hlen]
     omega
-  have hwordList := bytesToWord_take32_eq_extract0_32 (returndata := returndata)
-  have hword : ABI.bytesToWord (returndata.toList.take 32) =
-      uInt256OfByteArray (returndata.extract 0 32) := by
-    rw [hwordList, uInt256OfByteArray_eq]
+  have hword : ABI.bytesToWord (returndata.toList.take 32) = calldataWord returndata 0 := by
+    simpa using decode_word_at_eq returndata 0 (by omega)
   have hbytes :
-      U256.toBytesBE (uInt256OfByteArray (returndata.extract 0 32)) =
-        returndata.toList.take 32 := by
+      (U256.toBeBytes (calldataWord returndata 0)).toList = returndata.toList.take 32 := by
     rw [← hword]
     exact toBytesBE_bytesToWord_of_length htake0
   rw [hbytes]
@@ -2556,18 +2544,17 @@ theorem decodeCalldata_legacyUint256_uint256_uint256_address_bytes_none_payload_
   simp only [Nat.zero_add]
   rw [hdecodeBytes]
 
-theorem readNat?_calldataWord_eq {I : ExecutionEnv} {headOff off : Nat}
-    (hread : readNat? (List.drop 4 I.calldata.toList) headOff = some off) :
-    calldataWord I.calldata (4 + headOff) = BitVec.ofNat 256 off := by
+theorem readNat?_calldataWord_eq {cd : ByteArray} {headOff off : Nat}
+    (hread : readNat? (List.drop 4 cd.toList) headOff = some off) :
+    calldataWord cd (4 + headOff) = BitVec.ofNat 256 off := by
   have hreadLen := readNat?_some_length hread
-  have htlen : I.calldata.toList.length = I.calldata.size := by
+  have htlen : cd.toList.length = cd.size := by
     rw [byteArray_toList_eq, Array.length_toList]
     rfl
-  have hsz : 4 + headOff + 32 ≤ I.calldata.size := by
+  have hsz : 4 + headOff + 32 ≤ cd.size := by
     rw [List.length_drop, htlen] at hreadLen
     omega
-  rw [calldataWord]
-  rw [← decode_word_at_eq I.calldata (4 + headOff) hsz]
+  rw [← decode_word_at_eq cd (4 + headOff) hsz]
   have hword := readNat?_some_bytesToWord hread
   simpa [List.drop_drop, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hword
 
@@ -3033,13 +3020,13 @@ theorem decodeCalldataWithMode_legacyBytes32_none_short {cd : ByteArray} {x : Id
   simp [decodeCalldata.decodeArgs, abiBytes32, ABI.decodeABIValues?, ABI.decodeABIValue?,
     isDynamicABIType, staticABIEncodedSize?, abiTupleHeadSize?, hread]
 
-theorem calldataLoad_of_readNat_drop4 {I : ExecutionEnv} {headOff : Nat}
+theorem calldataLoad_of_readNat_drop4 {cd : ByteArray} {headOff : Nat}
     {addr value : U256}
-    (hread : readNat? (List.drop 4 I.calldata.toList) headOff = some value.toNat)
+    (hread : readNat? (List.drop 4 cd.toList) headOff = some value.toNat)
     (haddr : addr.toNat = 4 + headOff) :
-    uInt256OfByteArray (I.calldata.readBytes addr.toNat 32) = value := by
-  have hword := readNat?_calldataWord_eq (I := I) (headOff := headOff) hread
-  have hcalldata : calldataWord I.calldata (4 + headOff) = value := by
+    loadWord cd addr.toNat 32 = value := by
+  have hword := readNat?_calldataWord_eq (cd := cd) (headOff := headOff) hread
+  have hcalldata : calldataWord cd (4 + headOff) = value := by
     rw [hword, u256_ofNat_toNat]
   unfold calldataWord at hcalldata
   rw [haddr]

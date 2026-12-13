@@ -168,6 +168,15 @@ theorem ofByte_of_opAt {code : ByteArray} {pc : Nat} {op : Op} (h : opAt fork co
   · exact h
   · cases h
 
+/-- An opcode decoded at a fork decodes at every later fork. -/
+theorem opAt_mono {F : Fork} {code : ByteArray} {pc : Nat} {op : Op} (hF : F ≤ fork)
+    (h : opAt F code pc = some op) : opAt fork code pc = some op := by
+  have hlt := lt_size_of_opAt h
+  have hb := ofByte_of_opAt h
+  simp only [Op.ofByte, Option.filter_eq_some_iff, decide_eq_true_eq] at hb
+  simp only [opAt, dite_eq_left hlt, Op.ofByte, Option.filter_eq_some_iff, decide_eq_true_eq]
+  exact ⟨hb.1, Nat.le_trans hb.2 hF⟩
+
 /-- A running frame with no error, pinned at a cursor (all its fields but the gas and the
     substate).  The substate is not pinned: warm/cold access sets and logs ride along. -/
 structure Pinned (code : ByteArray) (msg : Message fork) (pc : Nat) (stk : List U256)
@@ -343,6 +352,12 @@ end Basic
     picks up a variable tail's bound from context). -/
 macro "rd_ov" : tactic =>
   `(tactic| first | (simp only [List.length_cons, List.length_nil]; omega) | omega | simp)
+
+/-- Discharge `opAt fork code pc = some op` for concrete code and pc, given `hF : F ≤ fork` for a
+    concrete fork `F`: evaluate the decode at `F` in the kernel and lift it (`opAt_mono`). -/
+syntax "op_at " term : tactic
+macro_rules
+  | `(tactic| op_at $hF) => `(tactic| exact opAt_mono $hF (by decide +kernel))
 
 /-- `instruction fork op` for a concrete opcode, by unfolding the table. -/
 macro "instr_table" : tactic =>
@@ -2502,11 +2517,20 @@ open EthLib.Execution.State (TransactionState)
 
 variable {fork : Fork}
 
-/-- The width of the `PUSH` at `pc`, or 0 when there is none. -/
-def pushWidthAt (fork : Fork) (code : ByteArray) (pc : Nat) : Fin 33 :=
-  match opAt fork code pc with
+/-- The width of the `PUSH` byte at `pc`, or 0 when there is none.  Read from the byte alone, at
+    no fork: the layout of a dispatcher does not depend on the fork it runs under. -/
+def pushWidthAt (code : ByteArray) (pc : Nat) : Fin 33 :=
+  match code[pc]?.bind Op.decode with
   | some (.push n) => n
   | _ => 0
+
+/-- A `PUSH` decoded at a fork has the width of its byte. -/
+theorem pushWidthAt_of_opAt {code : ByteArray} {pc : Nat} {n : Fin 33}
+    (h : opAt fork code pc = some (.push n)) : pushWidthAt code pc = n := by
+  have hlt := lt_size_of_opAt h
+  have hb := ofByte_of_opAt h
+  simp only [Op.ofByte, Option.filter_eq_some_iff] at hb
+  simp only [pushWidthAt, getElem?_pos code pc hlt, Option.bind_some, hb.1]
 
 @[reducible] def armSelPc (armPc : Nat) : Nat := armPc + 1
 @[reducible] def armCmpPc (armPc : Nat) (sw : Nat) : Nat := armPc + 1 + (1 + sw)
@@ -2516,32 +2540,32 @@ def pushWidthAt (fork : Fork) (code : ByteArray) (pc : Nat) : Fin 33 :=
 @[reducible] def armNextPc (armPc : Nat) (sw tw : Nat) : Nat := armJumpiPc armPc sw tw + 1
 
 /-- The width of the selector push of the arm at `armPc`. -/
-@[reducible] def armSelWidth (fork : Fork) (code : ByteArray) (armPc : Nat) : Fin 33 :=
-  pushWidthAt fork code (armSelPc armPc)
+@[reducible] def armSelWidth (code : ByteArray) (armPc : Nat) : Fin 33 :=
+  pushWidthAt code (armSelPc armPc)
 /-- The width of the target push of the arm at `armPc`. -/
-@[reducible] def armTgtWidth (fork : Fork) (code : ByteArray) (armPc : Nat) : Fin 33 :=
-  pushWidthAt fork code (armTgtPc armPc (armSelWidth fork code armPc))
+@[reducible] def armTgtWidth (code : ByteArray) (armPc : Nat) : Fin 33 :=
+  pushWidthAt code (armTgtPc armPc (armSelWidth code armPc))
 /-- The selector (or pivot) the arm at `armPc` compares with. -/
-@[reducible] def armSel (fork : Fork) (code : ByteArray) (armPc : Nat) : U256 :=
-  pushData code (armSelPc armPc) (armSelWidth fork code armPc)
+@[reducible] def armSel (code : ByteArray) (armPc : Nat) : U256 :=
+  pushData code (armSelPc armPc) (armSelWidth code armPc)
 /-- The target the arm at `armPc` jumps to. -/
-@[reducible] def armTgt (fork : Fork) (code : ByteArray) (armPc : Nat) : U256 :=
-  pushData code (armTgtPc armPc (armSelWidth fork code armPc)) (armTgtWidth fork code armPc)
+@[reducible] def armTgt (code : ByteArray) (armPc : Nat) : U256 :=
+  pushData code (armTgtPc armPc (armSelWidth code armPc)) (armTgtWidth code armPc)
 /-- The pc after the arm at `armPc`, where the next arm starts. -/
-@[reducible] def armNext (fork : Fork) (code : ByteArray) (armPc : Nat) : Nat :=
-  armNextPc armPc (armSelWidth fork code armPc) (armTgtWidth fork code armPc)
+@[reducible] def armNext (code : ByteArray) (armPc : Nat) : Nat :=
+  armNextPc armPc (armSelWidth code armPc) (armTgtWidth code armPc)
 
 /-- The code at `armPc` is an arm comparing with `cmp`, its widths and pushes read from the code.
     Decidable on concrete code. -/
 @[reducible] def armShape (fork : Fork) (code : ByteArray) (armPc : Nat) (cmp : Op) : Prop :=
   opAt fork code armPc = some (.dup 0)
-  ∧ opAt fork code (armSelPc armPc) = some (.push (armSelWidth fork code armPc))
-  ∧ (armSelWidth fork code armPc).val ≠ 0
-  ∧ opAt fork code (armCmpPc armPc (armSelWidth fork code armPc)) = some cmp
-  ∧ opAt fork code (armTgtPc armPc (armSelWidth fork code armPc)) =
-      some (.push (armTgtWidth fork code armPc))
-  ∧ (armTgtWidth fork code armPc).val ≠ 0
-  ∧ opAt fork code (armJumpiPc armPc (armSelWidth fork code armPc) (armTgtWidth fork code armPc))
+  ∧ opAt fork code (armSelPc armPc) = some (.push (armSelWidth code armPc))
+  ∧ (armSelWidth code armPc).val ≠ 0
+  ∧ opAt fork code (armCmpPc armPc (armSelWidth code armPc)) = some cmp
+  ∧ opAt fork code (armTgtPc armPc (armSelWidth code armPc)) =
+      some (.push (armTgtWidth code armPc))
+  ∧ (armTgtWidth code armPc).val ≠ 0
+  ∧ opAt fork code (armJumpiPc armPc (armSelWidth code armPc) (armTgtWidth code armPc))
       = some .jumpi
 
 /-- An `EQ` arm. -/
@@ -2551,6 +2575,12 @@ def pushWidthAt (fork : Fork) (code : ByteArray) (pc : Nat) : Fin 33 :=
 /-- A `GT` split. -/
 @[reducible] def selectorSplitWellFormed (fork : Fork) (code : ByteArray) (splitPc : Nat) : Prop :=
   armShape fork code splitPc .gt
+
+/-- An arm's shape at a fork holds at every later fork. -/
+theorem armShape.mono {F : Fork} {code : ByteArray} {armPc : Nat} {cmp : Op} (hF : F ≤ fork)
+    (h : armShape F code armPc cmp) : armShape fork code armPc cmp :=
+  let ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  ⟨opAt_mono hF h1, opAt_mono hF h2, h3, opAt_mono hF h4, opAt_mono hF h5, h6, opAt_mono hF h7⟩
 
 section Arms
 
@@ -2648,10 +2678,10 @@ theorem RD.selectorSplitNotTaken {splitPc : Nat} {sw tw : Fin 33} {pivot tgt sel
 theorem RD.selectorArmTakenAuto {armPc : Nat} {selWord : U256} {rest : List U256}
     (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
     (hwf : armWellFormed fork code armPc)
-    (hb : equal (armSel fork code armPc) selWord ≠ 0)
-    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt fork code armPc).toNat = true)
+    (hb : equal (armSel code armPc) selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt code armPc).toNat = true)
     (hov : rest.length + 3 ≤ 1024) :
-    RD fork code msg g e0 (armTgt fork code armPc).toNat (selWord :: rest) mem rdata st
+    RD fork code msg g e0 (armTgt code armPc).toNat (selWord :: rest) mem rdata st
       (C + 22) :=
   let ⟨hdup, hS, hsw, heq, hT, htw, hj⟩ := hwf
   RD.selectorArmTaken h hdup hS hsw rfl heq hT htw rfl hj hb hjd hov
@@ -2659,18 +2689,18 @@ theorem RD.selectorArmTakenAuto {armPc : Nat} {selWord : U256} {rest : List U256
 theorem RD.selectorArmNotTakenAuto {armPc : Nat} {selWord : U256} {rest : List U256}
     (h : RD fork code msg g e0 armPc (selWord :: rest) mem rdata st C)
     (hwf : armWellFormed fork code armPc)
-    (hb : equal (armSel fork code armPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
-    RD fork code msg g e0 (armNext fork code armPc) (selWord :: rest) mem rdata st (C + 22) :=
+    (hb : equal (armSel code armPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNext code armPc) (selWord :: rest) mem rdata st (C + 22) :=
   let ⟨hdup, hS, hsw, heq, hT, htw, hj⟩ := hwf
   RD.selectorArmNotTaken h hdup hS hsw rfl heq hT htw rfl hj hb hov
 
 theorem RD.selectorSplitTakenAuto {splitPc : Nat} {selWord : U256} {rest : List U256}
     (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
     (hwf : selectorSplitWellFormed fork code splitPc)
-    (hb : greaterThan (armSel fork code splitPc) selWord ≠ 0)
-    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt fork code splitPc).toNat = true)
+    (hb : greaterThan (armSel code splitPc) selWord ≠ 0)
+    (hjd : isValidJumpDest (validJumpDestinations code) (armTgt code splitPc).toNat = true)
     (hov : rest.length + 3 ≤ 1024) :
-    RD fork code msg g e0 (armTgt fork code splitPc).toNat (selWord :: rest) mem rdata st
+    RD fork code msg g e0 (armTgt code splitPc).toNat (selWord :: rest) mem rdata st
       (C + 22) :=
   let ⟨hdup, hS, hsw, hgt, hT, htw, hj⟩ := hwf
   RD.selectorSplitTaken h hdup hS hsw rfl hgt hT htw rfl hj hb hjd hov
@@ -2678,26 +2708,26 @@ theorem RD.selectorSplitTakenAuto {splitPc : Nat} {selWord : U256} {rest : List 
 theorem RD.selectorSplitNotTakenAuto {splitPc : Nat} {selWord : U256} {rest : List U256}
     (h : RD fork code msg g e0 splitPc (selWord :: rest) mem rdata st C)
     (hwf : selectorSplitWellFormed fork code splitPc)
-    (hb : greaterThan (armSel fork code splitPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
-    RD fork code msg g e0 (armNext fork code splitPc) (selWord :: rest) mem rdata st (C + 22) :=
+    (hb : greaterThan (armSel code splitPc) selWord = 0) (hov : rest.length + 3 ≤ 1024) :
+    RD fork code msg g e0 (armNext code splitPc) (selWord :: rest) mem rdata st (C + 22) :=
   let ⟨hdup, hS, hsw, hgt, hT, htw, hj⟩ := hwf
   RD.selectorSplitNotTaken h hdup hS hsw rfl hgt hT htw rfl hj hb hov
 
 /-- The pc of the `n`-th arm from `start`. -/
-def nthArmPc (fork : Fork) (code : ByteArray) (start : Nat) : Nat → Nat
+def nthArmPc (code : ByteArray) (start : Nat) : Nat → Nat
   | 0 => start
-  | n + 1 => nthArmPc fork code (armNext fork code start) n
+  | n + 1 => nthArmPc code (armNext code start) n
 
 /-- The dispatcher fold: skip arms `0 … i-1`, none of which matches, and take arm `i`. -/
 theorem RD.dispatchTo {selWord : U256} {rest : List U256} (bodyPC : Nat) :
     ∀ (i : Nat) {start C : Nat},
       RD fork code msg g e0 start (selWord :: rest) mem rdata st C →
-      (∀ j, j ≤ i → armWellFormed fork code (nthArmPc fork code start j)) →
-      (∀ j, j < i → equal (armSel fork code (nthArmPc fork code start j)) selWord = 0) →
-      equal (armSel fork code (nthArmPc fork code start i)) selWord ≠ 0 →
+      (∀ j, j ≤ i → armWellFormed fork code (nthArmPc code start j)) →
+      (∀ j, j < i → equal (armSel code (nthArmPc code start j)) selWord = 0) →
+      equal (armSel code (nthArmPc code start i)) selWord ≠ 0 →
       isValidJumpDest (validJumpDestinations code)
-        (armTgt fork code (nthArmPc fork code start i)).toNat = true →
-      (armTgt fork code (nthArmPc fork code start i)).toNat = bodyPC →
+        (armTgt code (nthArmPc code start i)).toNat = true →
+      (armTgt code (nthArmPc code start i)).toNat = bodyPC →
       rest.length + 3 ≤ 1024 →
       ∃ C', RD fork code msg g e0 bodyPC (selWord :: rest) mem rdata st C' := by
   intro i

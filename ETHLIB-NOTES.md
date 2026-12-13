@@ -480,3 +480,31 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     depth-limit stepper exist?)*
   - **Mapping0 stores of 0 record an explicit zero** in `sstoreState`. Stele's `setOwnStorage`
     does not, so the two match only up to `EVM.StateEquiv`.
+- **ABIComposite fix.** The earlier commit of ABIComposite did not compile: a stack overflow and
+  unported names. Now `readNat?_calldataWord_eq` and `calldataLoad_of_readNat_drop4` take
+  `cd : ByteArray`, and `decodeReturnValue_bytes32_ok` returns
+  `U256.toBeBytes (calldataWord rd 0)`.
+- **ABIViews and SteleArithmetic are rebuilt.** ABIViews went from 2597 to 1660 lines. The packed
+  `(uint256, bool, bytes32)` hashing memory is rebuilt on `writeWord`/`Holds`.
+  - Open points:
+  - **Two spellings of an address.** Decoder-built addresses are `ByteOrder.toBE 20 n`; addresses
+    built from words are `toAddressMasked (bitwiseAnd w solcAddrMask)`. `toBE_twenty_masked` and
+    `toBE_twenty_zero` bridge them. *(choose one canonical form; see the zero-address point)*
+  - **Two views of the ecrecover address.** One is exact (`ofBE (o.extract 0 32)`, needs
+    `32 ≤ o.size`), the other zero-padded (`loadWord o 0 32`). Do the Permit proofs need both?
+  - **Two keccak forms.** Stele's is `keccak256 bytes : ByteArray`; the EVM pushes
+    `keccak bytes : U256`. `toBeBytes_keccak` links them.
+  - **BlindAuction's packed-encoding memory lost its exact sizes** (`fp + 97`) to word rounding.
+    The Reveal proofs need restructuring around `RD.mstoreW`/`RD.keccakHolds`.
+  - **The timestamp is a word in EthLib.** The `timestamp_add_duration` lemmas are now
+    unconditional wrapping adds. The old overflow side condition belongs at the call site.
+  - **`sourceWrappingSub256` uses `Int.ofNat (2 ^ 256)`.** Examples must spell the Stele
+    expression the same way to match.
+- **Dispatcher layout read from the bytes.** `pushWidthAt` and the arm and prefix positions
+  (`armSel`, `armTgt`, `solcGuardTgt`, …) are now computed from the code bytes with `Op.decode`,
+  with no fork argument. The shape predicates still use `opAt fork`.
+  - `armShape.mono` and `solcDispatchPrefixWellFormed.mono` lift a shape checked at Dencun to every
+    later fork.
+  - `op_at hF` proves a concrete `opAt fork code pc = some op` by evaluating it at Dencun in the
+    kernel and lifting it (`opAt_mono`). The examples use it in place of the old per-pc decode
+    theorems.

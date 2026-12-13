@@ -171,14 +171,14 @@ theorem emptyConstructorCorrect_of_RDret {forks : ForkSet} {contract : ContractD
     (hparams : contract.ctor.params = [])
     (hbody : contract.ctor.body = [])
     (hrun : ∀ {fork : Fork} (msg : Message fork) (state : TransactionState) (substate : Substate)
-      (g : Nat), forks fork → msg.code = initcode →
+      (g : Nat), forks fork → msg.code = initcode → g ≤ msg.gas →
       RDret fork msg (startFrame msg state substate g) state runtimeCode)
     (himm : contract.immutables = [] := by rfl) :
     typedConstructorRefinementNatOn forks cfg initcode contract (fun _ => runtimeCode) := by
   intro fork hfork msg state substate g held args d hdeploy hcode _ _
   rw [emptyCtorDeployment_eq_initcode hself hparams hdeploy] at hcode
   exact RDret.emptyConstructorRefinement hself hparams hbody hdeploy
-    (hrun msg state substate g hfork hcode) himm
+    (hrun msg state substate g hfork hcode held) himm
 
 /-- **Empty constructors, whole contract** (Nat meter). -/
 theorem emptyContractCorrect_of_RDret {forks : ForkSet} {contract : ContractDecl}
@@ -187,7 +187,7 @@ theorem emptyContractCorrect_of_RDret {forks : ForkSet} {contract : ContractDecl
     (hparams : contract.ctor.params = [])
     (hbody : contract.ctor.body = [])
     (hrun : ∀ {fork : Fork} (msg : Message fork) (state : TransactionState) (substate : Substate)
-      (g : Nat), forks fork → msg.code = initcode →
+      (g : Nat), forks fork → msg.code = initcode → g ≤ msg.gas →
       RDret fork msg (startFrame msg state substate g) state runtimeCode)
     (hruntime : runtimeRefinementNatOn forks cfg runtimeCode contract)
     (himm : contract.immutables = [] := by rfl) :
