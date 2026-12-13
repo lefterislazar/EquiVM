@@ -339,3 +339,44 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
     exact-size SafeTransfer/Burn proofs.
   - **Word addresses.** `bytesAllocMem` writes at the word address `ptr + 32`, so it needs a
     `< 2^256` bound. Overflow bounds are now `ptr + k < 2^256`, not `≤ 2^200`.
+- **Storage/PackedStorage** were ported from the `storage-backend` branch, which already works on
+  one account's slot map.
+  - Packed load/store lemmas are numeric, via `replaceBytes_toNat`. The little-endian byte
+    lemmas are gone.
+  - Address loads read `toAddressMasked (bitwiseAnd (s.load slot) solcAddrMask)`.
+  - Lemmas about the old U256-keyed `Storage`, `AccountMap` and accounts are dropped. The old
+    `setStorage_*`/`sstoreAccountMap_*` lemmas are renamed `setOwnStorage_*`/`sstoreState_*`.
+  - Open points:
+  - **Stele and EVM states are only `EVM.StateEquiv`, not equal.** `setOwnStorage` records only
+    changed words, while `sstoreState` records every write, zeros included. So the old
+    state-equality lemmas became StateEquiv lemmas. `EVMStateEquiv` is now "same `message` plus
+    `EVM.StateEquiv`". *(to discuss)*
+  - **`ownStorage (setOwnStorage evm s) = s` holds only for `s.NoZero`.** Elsewhere equality is up
+    to `getD`.
+  - **`sstoreState` writes without an account.** EthLib's `setStorage` errors on a missing account,
+    so the absent-account lemmas (`sstoreAccountMap_absent_same`, `solcSlotWord_absent`) are
+    dropped. *(to discuss with §11 "storage write to a missing account")*
+  - **Upstream candidates:** the SlotMap basics, `extTreeMap_insert_insert_self`/`insert_comm`
+    (Std on this toolchain lacks them) and `StateEquiv.symm/trans` belong in Stele/Storage.lean
+    and EVM/Semantics.lean.
+  - **Proof engineering:** `congr 2` on `some (s.store slot w) = some (s.store slot w')` makes
+    the kernel try `rfl` on 256-bit words and can overflow the stack, non-deterministically.
+    Use `congrArg` instead.
+- **Disassembly** is rebuilt on `Op.decode`. Its `Instr` constructors are `op`, `push n v`,
+  `immutable i` and `invalid b`. `Decodes fork code σ pc is` gives `opAt`/`pushData` facts.
+  `@[valid_jumps]` is stated over `isValidJumpDest (validJumpDestinations code) t`. Open points:
+  - **The fork check is per section**, not per table: `decodes_code (hF : F ≤ fork)` together
+    with `sinceLe F s = true` by `decide`. Metadata bytes near the end of the code decode to
+    recent opcodes, so a per-table bound would push most contracts to Dencun…Glamsterdam.
+    *(to discuss)*
+  - **DUPN/SWAPN/EXCHANGE (0xe6–0xe8, Glamsterdam):** EthLib's jumpdest scan gives them width 1,
+    but execution reads an immediate. The disassembly follows the scan, so stepping over one would
+    land between listed instructions. *(to discuss; possibly an EthLib question)*
+  - **`codeCheck` now requires 32-byte immutable sites;** PUSH20 sites are not representable.
+  - **Appended code** gets the implication-form `jumpdest_code`, but no `@[valid_jumps]`
+    equation. *(to discuss)*
+  - **Kernel depth:** `set_option maxRecDepth 100000` precedes `check`; the kernel's `cut` needs it
+    for large contracts.
+  - **Still on the old API:** `scripts/generate_rd_blocks.py`, and
+    `scripts/test_scaffold_tools.py`'s bytecode-file test, which compares against
+    not-yet-regenerated files.

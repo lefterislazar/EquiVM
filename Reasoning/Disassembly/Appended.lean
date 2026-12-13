@@ -14,36 +14,66 @@ sections before an offset `lim`, and `Checked.decodes_appended_take` covers the 
 come before such a push.
 -/
 
-open Ethereum Ethereum.EVM EVM.Disassembly
+open EthLib.Base EthLib.Execution.Evm EVM.Disassembly
 
 set_option autoImplicit false
 
 namespace Reasoning.Disassembly
 
-theorem Instr.sem_fst (σ : Nat → UInt256) (i : Instr) : (i.sem σ).1 = i.opn := by
-  cases i <;> rfl
+/-- An instruction that ends inside `code` is held by `code ++ tail` too. -/
+theorem Instr.raw_append {code : ByteArray} {σ : Nat → U256} {pc : Nat} {i : Instr}
+    (tail : ByteArray) (h : i.Raw code σ pc) (hin : pc + i.width ≤ code.size) :
+    i.Raw (code ++ tail) σ pc := by
+  obtain ⟨⟨hlt, hdec⟩, hdata⟩ := h
+  have hlt' : pc < (code ++ tail).size := by rw [ByteArray.size_append]; omega
+  have hget : (code ++ tail)[pc] = code[pc] := ByteArray.getElem_append_left hlt
+  refine ⟨⟨hlt', by rw [hget]; exact hdec⟩, ?_⟩
+  cases i with
+  | op o => trivial
+  | push n v =>
+    show pushData (code ++ tail) pc n.val = _
+    rw [Reasoning.Theory.pushData_append_left code tail (by simp only [Instr.width] at hin; omega)]
+    exact hdata
+  | immutable k =>
+    show pushData (code ++ tail) pc 32 = _
+    rw [Reasoning.Theory.pushData_append_left code tail (by simp only [Instr.width] at hin; omega)]
+    exact hdata
+  | invalid b =>
+    obtain ⟨_, hb⟩ := hdata
+    exact ⟨hlt', by rw [hget]; exact hb⟩
 
-/-- Instructions that end inside `code` decode the same in `code ++ tail`. -/
-theorem DecodesFrom.appended {code : ByteArray} {σ : Nat → UInt256} (tail : ByteArray)
-    (h64 : code.size < 2 ^ 64) : ∀ {pc : Nat} {is : List Instr},
-    DecodesFrom code σ pc is → pc + sectionWidth is ≤ code.size → DecodesFrom (code ++ tail) σ pc is
+/-- Instructions that end inside `code` are held by `code ++ tail` too. -/
+theorem along_append {code : ByteArray} {σ : Nat → U256} (tail : ByteArray) :
+    ∀ {pc : Nat} {is : List Instr}, Along (Instr.Raw code σ) pc is →
+      pc + sectionWidth is ≤ code.size → Along (Instr.Raw (code ++ tail) σ) pc is
   | _, [], _, _ => trivial
   | pc, i :: rest, h, hin => by
-    have hw : i.width = 1 + argOnNBytesOfInstr (i.sem σ).1 := by rw [Instr.sem_fst]; rfl
     have hpos : pc + i.width + sectionWidth rest ≤ code.size := by
       simpa only [sectionWidth, Nat.add_assoc] using hin
-    have hpc : (UInt256.ofNat pc).toNat = pc :=
-      UInt256.toNat_ofNat_of_lt (by unfold UInt256.size; omega)
-    refine ⟨?_, DecodesFrom.appended tail h64 h.tail hpos⟩
-    exact Reasoning.Theory.decode_append_left_of_decode code tail (UInt256.ofNat pc)
-      (i.sem σ).1 (i.sem σ).2 h.head (by rw [hpc]; omega) (by rw [hpc]; omega)
+    exact ⟨Instr.raw_append tail h.1 (by omega), along_append tail h.2 hpos⟩
 
-/-- A prefix of instructions that decode also decodes. -/
-theorem DecodesFrom.take {code : ByteArray} {σ : Nat → UInt256} : ∀ (m : Nat) {pc : Nat}
-    {is : List Instr}, DecodesFrom code σ pc is → DecodesFrom code σ pc (is.take m)
-  | 0, _, _, _ => trivial
-  | _ + 1, _, [], _ => trivial
-  | m + 1, _, _ :: _, h => ⟨h.head, DecodesFrom.take m h.tail⟩
+/-- A boundary of EthLib's scan of `A ++ B` that lies inside `A` is one of `A`. -/
+theorem boundaryFrom_of_append {A B : ByteArray} {s t : Nat} (h : BoundaryFrom (A ++ B) s t)
+    (ht : t < A.size) : BoundaryFrom A s t := by
+  induction h with
+  | here _ => exact .here ht
+  | @step s p _ rest ih =>
+    have hs : s < A.size := by
+      have := rest.bounds; have := lt_nextOpcode (A ++ B) s; omega
+    have he : nextOpcode (A ++ B) s = nextOpcode A s :=
+      Reasoning.Theory.nextOpcode_congr (Reasoning.Theory.byteAtOrZero_append_left A B hs)
+    exact .step hs (he ▸ ih ht)
+
+/-- Below the size of `A`, `A ++ B` has the jump destinations of `A`. -/
+theorem isValidJumpDest_append_of_lt (A B : ByteArray) {t : Nat} (ht : t < A.size) :
+    isValidJumpDest (validJumpDestinations (A ++ B)) t = isValidJumpDest (validJumpDestinations A) t := by
+  apply Bool.eq_iff_iff.mpr
+  constructor
+  · intro h
+    rw [isValidJumpDest_iff_boundaryFrom] at h ⊢
+    exact ⟨boundaryFrom_of_append h.1 ht,
+      (Reasoning.Theory.byteAtOrZero_append_left A B ht).symm.trans h.2⟩
+  · exact Reasoning.Theory.isValidJumpDest_append_left A B
 
 /-- The offset of the first section that does not end inside a code of `len` bytes, or `len + 1` if
 every section does. Bytecode files use it as their `lim`. -/
@@ -63,37 +93,34 @@ namespace Checked
 
 variable {bytes : List UInt8} {table : List (Nat × List Instr)}
 
-/-- A section before `lim` decodes in the code followed by any `tail`. -/
-theorem decodes_appended (h : Checked bytes table) (σ : Nat → UInt256) (tail : ByteArray)
-    {lim : Nat} (hin : insideCheck table bytes.length lim = true) (h64 : bytes.length < 2 ^ 64)
+/-- A section before `lim` is held by the code followed by any `tail`. -/
+theorem decodes_appended (h : Checked bytes table) (σ : Nat → U256) (tail : ByteArray)
+    {lim : Nat} (hin : insideCheck table bytes.length lim = true)
     {t : Nat} {s : List Instr} (hl : table.lookup t = some s) (ht : t < lim) :
-    DecodesFrom (filled bytes σ table ++ tail) σ t s := by
+    Along (Instr.Raw (filled bytes σ table ++ tail) σ) t s := by
   have hsz := (h.scan_filled σ).2
   have hmem := List.all_eq_true.mp hin (t, s) (mem_of_lookup hl)
   have hle : t + sectionWidth s ≤ bytes.length := by
     simp only [Bool.or_eq_true, decide_eq_true_eq] at hmem
     omega
-  exact DecodesFrom.appended tail (by rw [hsz]; exact h64) (h.decodes_lookup σ hl)
-    (by rw [hsz]; exact hle)
+  exact along_append tail (h.decodes_lookup σ hl) (by rw [hsz]; exact hle)
 
-/-- The first `m` instructions of a section decode in the code followed by any `tail`, if they end
-inside the code. -/
-theorem decodes_appended_take (h : Checked bytes table) (σ : Nat → UInt256) (tail : ByteArray)
-    (h64 : bytes.length < 2 ^ 64) {t : Nat} {s : List Instr} (hl : table.lookup t = some s)
+/-- The first `m` instructions of a section are held by the code followed by any `tail`, if they
+end inside the code. -/
+theorem decodes_appended_take (h : Checked bytes table) (σ : Nat → U256) (tail : ByteArray)
+    {t : Nat} {s : List Instr} (hl : table.lookup t = some s)
     (m : Nat) {len : Nat} (hlen : bytes.length = len)
     (hin : t + sectionWidth (s.take m) ≤ len) :
-    DecodesFrom (filled bytes σ table ++ tail) σ t (s.take m) := by
+    Along (Instr.Raw (filled bytes σ table ++ tail) σ) t (s.take m) := by
   have hsz := (h.scan_filled σ).2
-  exact DecodesFrom.appended tail (by rw [hsz]; exact h64) (DecodesFrom.take m (h.decodes_lookup σ hl))
-    (by rw [hsz, hlen]; exact hin)
+  exact along_append tail (Along.take m (h.decodes_lookup σ hl)) (by rw [hsz, hlen]; exact hin)
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination of the code
 followed by any `tail`. -/
-theorem jumpdest_appended (h : Checked bytes table) (σ : Nat → UInt256) (tail : ByteArray)
-    {t : Nat} {s : List Instr} (ht : t < 2 ^ 256) (hmem : (t, s) ∈ table) (hjd : startsJD s = true) :
-    (D_J (filled bytes σ table ++ tail) 0).contains (UInt256.ofNat t) = true :=
-  Reasoning.Theory.D_J_contains_append_left _ tail _
-    ((h.jumpdest_iff_nat σ ht).mpr ⟨s, hmem, hjd⟩)
+theorem jumpdest_appended (h : Checked bytes table) (σ : Nat → U256) (tail : ByteArray)
+    {t : Nat} {s : List Instr} (hmem : (t, s) ∈ table) (hjd : startsJD s = true) :
+    isValidJumpDest (validJumpDestinations (filled bytes σ table ++ tail)) t = true :=
+  Reasoning.Theory.isValidJumpDest_append_left _ tail ((h.jumpdest_iff σ t).mpr ⟨s, hmem, hjd⟩)
 
 end Checked
 

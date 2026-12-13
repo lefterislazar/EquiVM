@@ -1,5 +1,6 @@
 import EVM.Disassembly.Basic
-import EVM.Lemmas
+import EthLib.Execution.Proofs.Evm.Instructions.MemoryData
+import EthLib.Execution.Proofs.Evm.Machine.JumpDest
 
 /-!
 # Soundness of the disassembly
@@ -8,59 +9,89 @@ import EVM.Lemmas
 of its immutables. This file derives what the proofs need about the deployed code
 `filled bytes σ sections`, where `σ` gives the value of each immutable:
 
-* `Checked.decodes`: evmlean's `decode` returns the instructions of each section, in order.
-* `Checked.jumpdest_iff`: `D_J` is the set of offsets of the sections that start with a
-  `JUMPDEST`.
+* `Checked.decodes`: each section is held by the code at its offset (`Along Instr.Raw`): every
+  opcode byte decodes by `Op.decode` to the opcode of its instruction, and the immediates are the
+  instructions' (EthLib's `pushData`).
+* `Checked.jumpdest_iff`: an offset is a valid jump destination of the code (EthLib's
+  `validJumpDestinations`) iff a section that starts with a `JUMPDEST` is at that offset.
 
-`Decodes`, at the end of the file, is the form of the first fact that the block proofs use.
+Both are fork-agnostic. `Reasoning.Disassembly` turns the first into `opAt` facts at a fork.
 -/
 
-open Ethereum Ethereum.EVM
+open EthLib.Base EthLib.Execution.Evm
 
 set_option autoImplicit false
 
 namespace EVM.Disassembly
 
-/-! ## Decoding a section -/
+/-! ## What the code holds for an instruction -/
 
-/-- What `decode` returns for the instruction, where `σ` gives the values of the immutables. -/
-def Instr.sem (σ : Nat → UInt256) : Instr → Operation × Option (UInt256 × Nat)
-  | .op o => (o, none)
-  | .push o v => (o, some (UInt256.ofNat v, argOnNBytesOfInstr o))
-  | .immutable i => (.PUSH32, some (σ i, 32))
+/-- The immediate of the instruction at `pc` of `code`, where `σ` gives the values of the
+immutables. For an invalid instruction, its byte. -/
+def Instr.DataAt (code : ByteArray) (σ : Nat → U256) (pc : Nat) : Instr → Prop
+  | .op _ => True
+  | .push n v => pushData code pc n.val = BitVec.ofNat 256 v
+  | .immutable k => pushData code pc 32 = σ k
+  | .invalid b => ∃ h : pc < code.size, code[pc] = b
 
-/-- `decode` returns the instructions `is` one after the other, starting at offset `pc`. Offsets are
-natural numbers here because that is easier to do induction on; `Decodes` is the `UInt256` version.
--/
-def DecodesFrom (code : ByteArray) (σ : Nat → UInt256) : Nat → List Instr → Prop
+/-- The code holds the instruction at `pc`: the byte there decodes (by `Op.decode`, at any fork)
+to the opcode of the instruction, and the immediate is the instruction's. -/
+def Instr.Raw (code : ByteArray) (σ : Nat → U256) (pc : Nat) (i : Instr) : Prop :=
+  (∃ h : pc < code.size, Op.decode code[pc] = i.toOp?) ∧ i.DataAt code σ pc
+
+/-- `P` holds of the instructions one after the other, the first one at `pc`. -/
+def Along (P : Nat → Instr → Prop) : Nat → List Instr → Prop
   | _, [] => True
-  | pc, i :: rest =>
-    decode code (UInt256.ofNat pc) = some (i.sem σ) ∧ DecodesFrom code σ (pc + i.width) rest
+  | pc, i :: rest => P pc i ∧ Along P (pc + i.width) rest
 
-theorem DecodesFrom.head {code : ByteArray} {σ : Nat → UInt256} {pc : Nat} {i : Instr}
-    {rest : List Instr} (h : DecodesFrom code σ pc (i :: rest)) :
-    decode code (UInt256.ofNat pc) = some (i.sem σ) := h.1
+namespace Along
 
-theorem DecodesFrom.tail {code : ByteArray} {σ : Nat → UInt256} {pc : Nat} {i : Instr}
-    {rest : List Instr} (h : DecodesFrom code σ pc (i :: rest)) :
-    DecodesFrom code σ (pc + i.width) rest := h.2
+variable {P Q : Nat → Instr → Prop}
+
+theorem head {pc : Nat} {i : Instr} {rest : List Instr} (h : Along P pc (i :: rest)) : P pc i :=
+  h.1
+
+theorem tail {pc : Nat} {i : Instr} {rest : List Instr} (h : Along P pc (i :: rest)) :
+    Along P (pc + i.width) rest := h.2
+
+/-- `Along` for a property that follows from `P` on the instructions of the list. -/
+theorem imp : ∀ {pc : Nat} {is : List Instr}, Along P pc is →
+    (∀ i ∈ is, ∀ pc, P pc i → Q pc i) → Along Q pc is
+  | _, [], _, _ => trivial
+  | pc, i :: _, h, hPQ =>
+    ⟨hPQ i List.mem_cons_self pc h.1, imp h.2 fun j hj => hPQ j (List.mem_cons_of_mem _ hj)⟩
+
+/-- A prefix of the instructions. -/
+theorem take : ∀ (m : Nat) {pc : Nat} {is : List Instr}, Along P pc is → Along P pc (is.take m)
+  | 0, _, _, _ => trivial
+  | _ + 1, _, [], _ => trivial
+  | m + 1, _, _ :: _, h => ⟨h.1, take m h.2⟩
+
+theorem append : ∀ {pc : Nat} {A B : List Instr},
+    Along P pc (A ++ B) → Along P pc A ∧ Along P (pc + sectionWidth A) B
+  | _, [], _, h => ⟨trivial, by simpa [sectionWidth] using h⟩
+  | _, _ :: _, _, h => by
+      obtain ⟨h1, h2⟩ := append h.2
+      exact ⟨⟨h.1, h1⟩, by rw [sectionWidth, ← Nat.add_assoc]; exact h2⟩
+
+end Along
 
 /-! ## The deployed code -/
 
 /-- The immediate bytes of the instruction in the deployed code, where `l` is the template from its
 opcode on. -/
-def Instr.data (σ : Nat → UInt256) (i : Instr) (l : List UInt8) : List UInt8 :=
+def Instr.data (σ : Nat → U256) (i : Instr) (l : List UInt8) : List UInt8 :=
   match i with
-  | .immutable k => Word.toBytesBE (σ k)
+  | .immutable k => (wordBytes (σ k)).data.toList
   | _ => (l.drop 1).take (i.width - 1)
 
 /-- Writes the value of every immutable into the template `l`. -/
-def fill (σ : Nat → UInt256) : List Instr → List UInt8 → List UInt8
+def fill (σ : Nat → U256) : List Instr → List UInt8 → List UInt8
   | [], l => l
   | i :: rest, l => l.take 1 ++ i.data σ l ++ fill σ rest (l.drop i.width)
 
 /-- The deployed code: the template with its immutables filled in. -/
-def filled (bytes : List UInt8) (σ : Nat → UInt256) (table : List (Nat × List Instr)) : ByteArray :=
+def filled (bytes : List UInt8) (σ : Nat → U256) (table : List (Nat × List Instr)) : ByteArray :=
   ⟨(fill σ (join table) bytes).toArray⟩
 
 /-! ## Shape of the sections -/
@@ -75,96 +106,164 @@ def Shape : Nat → List (Nat × List Instr) → Prop
 
 /-! ## Bytes -/
 
-theorem get?_eq_getElem? (c : ByteArray) (i : Nat) : c.get? i = c.data.toList[i]? := by
-  unfold ByteArray.get?
-  split
-  · rename_i h; simp [ByteArray.get, h]
-  · rename_i h
-    have hlen : c.data.toList.length ≤ i := by
-      rw [Array.length_toList]; exact Nat.le_of_not_lt h
-    simp [List.getElem?_eq_none hlen]
+/-- The bytes of a word, as a list. -/
+theorem wordBytes_toList (w : U256) :
+    (wordBytes w).data.toList = (ByteOrder.toBE 32 w.toNat).toList := by
+  simp [wordBytes, U256.toBeBytes]; rfl
 
-theorem readWithPadding_toList (c : ByteArray) (a n : Nat) :
-    (c.readWithPadding a n).data.toList = immediate n (c.data.toList.drop a) := by
-  have hs : c.data.toList.length = c.size := by simp
-  unfold ByteArray.readWithPadding ByteArray.readWithoutPadding immediate
-  split
-  · rename_i h
-    rw [List.drop_eq_nil_of_le (by omega)]
-    simp [ByteArray.zeroes]
-  · rename_i h
-    have ht : (c.data.toList.drop a).take (min n c.size) = (c.data.toList.drop a).take n := by
-      by_cases hn : n ≤ c.size
-      · rw [Nat.min_eq_left hn]
-      · rw [List.take_of_length_le (by simp; omega), List.take_of_length_le (by simp; omega)]
-    simp only [ByteArray.data_append, Array.toList_append, ByteArray.data_extract,
-      Array.toList_extract, List.extract_eq_take_drop, Nat.add_sub_cancel_left, ht,
-      ByteArray.zeroes, Array.toList_replicate, ByteArray.size_extract, List.length_drop, hs]
-    congr 2
-    omega
+theorem wordBytes_length (w : U256) : (wordBytes w).data.toList.length = 32 := by
+  rw [wordBytes_toList]; simp
+
+theorem ofBE_wordBytes (w : U256) : ByteOrder.ofBE (wordBytes w).data.toList = w.toNat := by
+  rw [wordBytes_toList]
+  exact ByteOrder.ofBE_toBE_of_lt (by have := w.isLt; simpa using this)
+
+section Drop
+
+variable {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
+
+theorem getElem?_of_drop (hd : c.data.toList.drop pc = b :: rest) :
+    c.data.toList[pc]? = some b := by
+  rw [← List.head?_drop, hd]; rfl
+
+theorem lt_size_of_drop (hd : c.data.toList.drop pc = b :: rest) : pc < c.size := by
+  have h := getElem?_of_drop hd
+  rw [List.getElem?_eq_some_iff] at h
+  obtain ⟨hl, -⟩ := h
+  simpa using hl
+
+theorem getElem_of_drop (hd : c.data.toList.drop pc = b :: rest) :
+    c[pc]'(lt_size_of_drop hd) = b := by
+  have h := getElem?_of_drop hd
+  rw [List.getElem?_eq_some_iff] at h
+  obtain ⟨_, h⟩ := h
+  rw [ByteArray.getElem_eq_getElem_data, ← Array.getElem_toList]
+  exact h
+
+theorem byteAtOrZero_of_drop (hd : c.data.toList.drop pc = b :: rest) :
+    byteAtOrZero c pc = b := by
+  rw [byteAtOrZero_of_lt (lt_size_of_drop hd), getElem_of_drop hd]
+
+theorem drop_succ_of_drop (hd : c.data.toList.drop pc = b :: rest) :
+    c.data.toList.drop (pc + 1) = rest := by
+  rw [← List.tail_drop, hd]; rfl
+
+theorem byteAtOrZero_imm_of_drop (hd : c.data.toList.drop pc = b :: rest) (j : Nat) :
+    byteAtOrZero c (pc + 1 + j) = rest.getD j 0 := by
+  rw [byteAtOrZero_eq_getD, Array.getD_eq_getD_getElem?, ← Array.getElem?_toList,
+    ← List.getElem?_drop, drop_succ_of_drop hd, List.getD_eq_getElem?_getD]
+
+end Drop
+
+/-- The immediate, byte by byte. -/
+theorem immediate_eq (n : Nat) (rest : List UInt8) :
+    immediate n rest = (List.range n).map fun j => rest.getD j 0 := by
+  apply List.ext_getElem
+  · simp [immediate]; omega
+  · intro j h1 h2
+    simp only [List.length_map, List.length_range] at h2
+    simp only [List.getElem_map, List.getElem_range, immediate, List.getD_eq_getElem?_getD]
+    rw [List.getElem_append]
+    split
+    · rename_i h
+      simp only [List.length_take] at h
+      simp [List.getElem?_eq_getElem (show j < rest.length by omega)]
+    · rename_i h
+      simp only [List.length_take] at h
+      simp [List.getElem?_eq_none (show rest.length ≤ j by omega)]
+
+theorem bufferRead_of_drop {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
+    (hd : c.data.toList.drop pc = b :: rest) (n : Nat) :
+    bufferRead c (pc + 1) n = immediate n rest := by
+  rw [bufferRead_eq, immediate_eq]
+  exact List.map_congr_left fun j _ => byteAtOrZero_imm_of_drop hd j
 
 /-! ## Decoding one instruction -/
 
-theorem instrOf_opn (b : UInt8) (rest : List UInt8) :
-    (instrOf b rest).opn = (parseInstr b).getD .INVALID := by
-  dsimp only [instrOf]; split <;> rfl
+theorem toOp?_instrOf (b : UInt8) (rest : List UInt8) : (instrOf b rest).toOp? = Op.decode b := by
+  unfold instrOf
+  split <;> rename_i h <;> simp [Instr.toOp?, h]
 
-theorem instrOf_width (b : UInt8) (rest : List UInt8) :
-    (instrOf b rest).width = 1 + argOnNBytesOfInstr ((parseInstr b).getD .INVALID) := by
-  rw [Instr.width, instrOf_opn]
+/-- The skip of a byte that is no push. -/
+theorem immLen_of_not_push {b : UInt8} (h : ∀ n, Op.decode b ≠ some (.push n)) : immLen b = 0 := by
+  unfold immLen
+  split
+  · rename_i n hn; exact absurd hn (h n)
+  · rfl
+
+theorem immLen_of_push {b : UInt8} {n : Fin 33} (h : Op.decode b = some (.push n)) :
+    immLen b = n.val := by
+  unfold immLen; rw [h]
+
+theorem instrOf_of_push {b : UInt8} {n : Fin 33} (h : Op.decode b = some (.push n))
+    (rest : List UInt8) : instrOf b rest = .push n (ByteOrder.ofBE (immediate n.val rest)) := by
+  unfold instrOf; rw [h]
+
+theorem width_instrOf (b : UInt8) (rest : List UInt8) :
+    (instrOf b rest).width = 1 + immLen b := by
+  by_cases hp : ∃ n, Op.decode b = some (.push n)
+  · obtain ⟨n, hn⟩ := hp
+    rw [instrOf_of_push hn, immLen_of_push hn]; rfl
+  · have hp' : ∀ n, Op.decode b ≠ some (.push n) := fun n hn => hp ⟨n, hn⟩
+    rw [immLen_of_not_push hp']
+    unfold instrOf
+    split
+    · rename_i n hn; exact absurd hn (hp' n)
+    · rfl
+    · rfl
 
 /-- `instrOf` only depends on the immediate bytes. -/
 theorem instrOf_congr (b : UInt8) {r r' : List UInt8}
-    (h : immediate (argOnNBytesOfInstr ((parseInstr b).getD .INVALID)) r
-      = immediate (argOnNBytesOfInstr ((parseInstr b).getD .INVALID)) r') :
-    instrOf b r = instrOf b r' := by
-  dsimp only [instrOf]; rw [h]
+    (h : immediate (immLen b) r = immediate (immLen b) r') : instrOf b r = instrOf b r' := by
+  by_cases hp : ∃ n, Op.decode b = some (.push n)
+  · obtain ⟨n, hn⟩ := hp
+    rw [immLen_of_push hn] at h
+    rw [instrOf_of_push hn, instrOf_of_push hn, h]
+  · unfold instrOf
+    split
+    · rename_i n hn; exact absurd ⟨n, hn⟩ hp
+    · rfl
+    · rfl
 
-theorem isJumpdest_op (o : Operation) : (Instr.op o).isJumpdest = decide (o = .JUMPDEST) := by
-  cases o <;> (rename_i p; cases p <;> rfl)
+theorem isJumpdest_op (o : Op) : (Instr.op o).isJumpdest = decide (o = .jumpdest) := by
+  cases o <;> rfl
+
+theorem decode_eq_jumpdest_iff (b : UInt8) : Op.decode b = some .jumpdest ↔ b = JUMPDEST := by
+  constructor
+  · intro h
+    have := Op.toByte_of_decode h
+    rw [← this]; rfl
+  · rintro rfl; rfl
 
 theorem isJumpdest_instrOf (b : UInt8) (rest : List UInt8) :
-    (instrOf b rest).isJumpdest = decide ((parseInstr b).getD .INVALID = .JUMPDEST) := by
-  dsimp only [instrOf]
+    (instrOf b rest).isJumpdest = decide (b = JUMPDEST) := by
+  unfold instrOf
   split
-  · exact isJumpdest_op _
-  · rename_i h
-    have : (parseInstr b).getD .INVALID ≠ .JUMPDEST := fun he => h (by rw [he]; rfl)
+  · rename_i n hn
+    have : b ≠ JUMPDEST := fun hb => by rw [(decode_eq_jumpdest_iff b).mpr hb] at hn; cases hn
+    simp [Instr.isJumpdest, this]
+  · rename_i o _ hn
+    rw [isJumpdest_op]
+    apply decide_eq_decide.mpr
+    rw [← decode_eq_jumpdest_iff, hn]; simp
+  · rename_i hn
+    have : b ≠ JUMPDEST := fun hb => by rw [(decode_eq_jumpdest_iff b).mpr hb] at hn; cases hn
     simp [Instr.isJumpdest, this]
 
-theorem parseInstr_isSome (b : UInt8) : (parseInstr b).isSome = true := by
-  have h : ∀ n, n < 256 → (parseInstr (UInt8.ofNat n)).isSome = true := by decide +kernel
-  simpa using h b.toNat b.toNat_lt
-
-private theorem drop_lt_size {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
-    (hd : c.data.toList.drop pc = b :: rest) : pc < c.size := by
-  simpa using mt List.drop_eq_nil_iff.mpr (by simp [hd])
-
-/-- `decode` at offset `pc`, where the code from `pc` on is `b :: rest`. -/
-theorem decode_eq {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
-    (hsz : c.size < 2 ^ 256) (hd : c.data.toList.drop pc = b :: rest) (σ : Nat → UInt256) :
-    decode c (UInt256.ofNat pc) = some ((instrOf b rest).sem σ) := by
-  obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp (parseInstr_isSome b)
-  have hop : (parseInstr b).getD Operation.INVALID = o := by rw [ho]; rfl
-  have hpclt : pc < c.size := drop_lt_size hd
-  have hpcN : (UInt256.ofNat pc).toNat = pc :=
-    UInt256.toNat_ofNat_of_lt (by unfold UInt256.size; omega)
-  have hget : c.get? pc = some b := by
-    rw [get?_eq_getElem?, ← List.head?_drop, hd]; rfl
-  have htl : c.data.toList.drop (pc + 1) = rest := by rw [← List.tail_drop, hd]; rfl
-  have himm : (c.readWithPadding (pc + 1) (argOnNBytesOfInstr o)).data.toList
-      = immediate (argOnNBytesOfInstr o) rest := by
-    rw [readWithPadding_toList, htl]
-  simp only [decode, hpcN, hget, Option.bind_eq_bind, Option.bind_some, ho,
-    Nat.succ_eq_add_one, Option.some.injEq]
-  unfold instrOf
-  rw [hop]
-  by_cases hz : argOnNBytesOfInstr o = 0
-  · simp [hz, Instr.sem]
-  · simp only [hz, if_false, Instr.sem, beq_iff_eq]
-    congr 2
-    unfold uInt256OfByteArray
-    rw [himm]; rfl
+/-- The instruction that `scan` reads at `pc` is held there by the code. -/
+theorem raw_instrOf {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
+    (hd : c.data.toList.drop pc = b :: rest) (σ : Nat → U256) : (instrOf b rest).Raw c σ pc := by
+  refine ⟨⟨lt_size_of_drop hd, by rw [getElem_of_drop hd, toOp?_instrOf]⟩, ?_⟩
+  by_cases hp : ∃ n, Op.decode b = some (.push n)
+  · obtain ⟨n, hn⟩ := hp
+    rw [instrOf_of_push hn]
+    show pushData c pc n.val = _
+    rw [pushData, bufferRead_of_drop hd]
+  · unfold instrOf
+    split
+    · rename_i n hn; exact absurd ⟨n, hn⟩ hp
+    · trivial
+    · exact ⟨lt_size_of_drop hd, getElem_of_drop hd⟩
 
 /-! ## Decoding the whole code -/
 
@@ -174,30 +273,38 @@ theorem scan_skip : ∀ (k : Nat) (l : List UInt8), scan k l = scan 0 (l.drop k)
   | k + 1, _ :: rest => by simp only [scan, List.drop_succ_cons]; exact scan_skip k rest
 
 theorem scan_cons (b : UInt8) (rest : List UInt8) :
-    scan 0 (b :: rest) = instrOf b rest
-      :: scan 0 (rest.drop (argOnNBytesOfInstr ((parseInstr b).getD .INVALID))) := by
+    scan 0 (b :: rest) = instrOf b rest :: scan 0 (rest.drop (immLen b)) := by
   rw [scan, scan_skip]
 
 theorem drop_next {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8} (w : Nat)
     (hd : c.data.toList.drop pc = b :: rest) :
     c.data.toList.drop (pc + (1 + w)) = rest.drop w := by
-  rw [← Nat.add_assoc, ← List.drop_drop, ← List.tail_drop, hd]; rfl
+  rw [← Nat.add_assoc, ← List.drop_drop, drop_succ_of_drop hd]
 
-/-- From any offset, the code decodes to what `scan` returns. -/
-theorem decodes_scan (c : ByteArray) (σ : Nat → UInt256) (hsz : c.size < 2 ^ 256) (pc : Nat) :
-    DecodesFrom c σ pc (scan 0 (c.data.toList.drop pc)) := by
+/-- From any offset, the code holds what `scan` reads. -/
+theorem raw_scan (c : ByteArray) (σ : Nat → U256) (pc : Nat) :
+    Along (Instr.Raw c σ) pc (scan 0 (c.data.toList.drop pc)) := by
   cases hd : c.data.toList.drop pc with
   | nil => rw [scan]; trivial
   | cons b rest =>
-      have := drop_lt_size hd
+      have := lt_size_of_drop hd
       rw [scan_cons]
-      refine ⟨decode_eq hsz hd σ, ?_⟩
-      rw [instrOf_width, ← drop_next _ hd]
-      exact decodes_scan c σ hsz _
+      refine ⟨raw_instrOf hd σ, ?_⟩
+      rw [width_instrOf, ← drop_next _ hd]
+      exact raw_scan c σ _
 termination_by c.size - pc
 decreasing_by omega
 
-/-! ## Jump destinations -/
+/-! ## Jump destinations
+
+EthLib's scan steps by `nextOpcode`, which is the width of the instruction that `scan` reads. So
+its opcode boundaries are the offsets of the instructions (`starts`), and its jump destinations
+those of the `JUMPDEST`s (`jds`). -/
+
+/-- The offsets of the instructions, where the first one is at `pc`. -/
+def starts (pc : Nat) : List Instr → List Nat
+  | [] => []
+  | i :: rest => pc :: starts (pc + i.width) rest
 
 /-- The offsets of the `JUMPDEST`s among the instructions, where the first instruction is at `pc`.
 -/
@@ -205,81 +312,144 @@ def jds (pc : Nat) : List Instr → List Nat
   | [] => []
   | i :: rest => if i.isJumpdest then pc :: jds (pc + i.width) rest else jds (pc + i.width) rest
 
-theorem D_J_aux_eq (c : ByteArray) (pc : Nat) (acc : Array UInt256) :
-    (D_J_aux c pc acc).toList
-      = acc.toList ++ (jds pc (scan 0 (c.data.toList.drop pc))).map UInt256.ofNat := by
-  cases hd : c.data.toList.drop pc with
-  | nil =>
-      have hget : c.get? pc = none := by rw [get?_eq_getElem?, ← List.head?_drop, hd]; rfl
-      rw [D_J_aux]; split
-      · simp [scan, jds]
-      · rename_i hc; rw [hget] at hc; simp at hc
+theorem nextOpcode_of_drop {c : ByteArray} {pc : Nat} {b : UInt8} {rest : List UInt8}
+    (hd : c.data.toList.drop pc = b :: rest) :
+    nextOpcode c pc = pc + (instrOf b rest).width := by
+  rw [width_instrOf]
+  unfold nextOpcode
+  rw [byteAtOrZero_of_drop hd]
+  split
+  · rename_i n hn; rw [immLen_of_push hn]; omega
+  · rename_i hn
+    rw [immLen_of_not_push (fun n h => hn n h)]
+
+theorem width_pos (i : Instr) : 1 ≤ i.width := by
+  cases i <;> simp [Instr.width]
+
+theorem le_of_mem_starts : ∀ {pc n : Nat} {is : List Instr}, n ∈ starts pc is → pc ≤ n
+  | _, _, [], h => by simp [starts] at h
+  | pc, n, i :: is, h => by
+      simp only [starts, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact Nat.le_refl _
+      · have := le_of_mem_starts h; omega
+
+theorem jds_sub_starts : ∀ {pc n : Nat} {is : List Instr}, n ∈ jds pc is → n ∈ starts pc is
+  | _, _, [], h => by simp [jds] at h
+  | pc, n, i :: is, h => by
+      simp only [jds] at h
+      simp only [starts, List.mem_cons]
+      split at h
+      · rcases List.mem_cons.mp h with rfl | h
+        · exact Or.inl rfl
+        · exact Or.inr (jds_sub_starts h)
+      · exact Or.inr (jds_sub_starts h)
+
+/-- A boundary of EthLib's scan from `s` is an offset of an instruction that `scan` reads. -/
+theorem mem_starts_of_boundaryFrom {c : ByteArray} {s t : Nat} (h : BoundaryFrom c s t) :
+    t ∈ starts s (scan 0 (c.data.toList.drop s)) := by
+  induction h with
+  | @here s hs =>
+      cases hd : c.data.toList.drop s with
+      | nil => have : c.data.toList.length ≤ s := List.drop_eq_nil_iff.mp hd
+               simp at this; omega
+      | cons b rest => rw [scan_cons]; exact List.mem_cons_self
+  | @step s p hs _ ih =>
+      cases hd : c.data.toList.drop s with
+      | nil => have : c.data.toList.length ≤ s := List.drop_eq_nil_iff.mp hd
+               simp at this; omega
+      | cons b rest =>
+          rw [nextOpcode_of_drop hd, width_instrOf, drop_next _ hd, ← width_instrOf b rest] at ih
+          rw [scan_cons]
+          exact List.mem_cons_of_mem _ ih
+
+/-- Conversely, every offset of an instruction is a boundary. -/
+theorem boundaryFrom_of_mem_starts (c : ByteArray) (s : Nat) {t : Nat}
+    (h : t ∈ starts s (scan 0 (c.data.toList.drop s))) : BoundaryFrom c s t := by
+  cases hd : c.data.toList.drop s with
+  | nil => rw [hd] at h; simp [scan, starts] at h
   | cons b rest =>
-      have := drop_lt_size hd
-      obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp (parseInstr_isSome b)
-      have hop : (parseInstr b).getD Operation.INVALID = o := by rw [ho]; rfl
-      have hgp : c.get? pc >>= parseInstr = some o := by
-        rw [get?_eq_getElem?, ← List.head?_drop, hd]; exact ho
-      have ih := D_J_aux_eq c (pc + (1 + argOnNBytesOfInstr o))
-        (if o = Operation.JUMPDEST then acc.push (UInt256.ofNat pc) else acc)
-      rw [drop_next _ hd] at ih
-      rw [D_J_aux]; split
-      · rename_i hc; rw [hgp] at hc; simp at hc
-      · rename_i ci hc
-        rw [hgp] at hc
-        simp only [Option.some.injEq] at hc
-        subst hc
-        rw [show N pc o = pc + (1 + argOnNBytesOfInstr o) by simp [N]; omega, ih,
-          scan_cons, jds, instrOf_width, isJumpdest_instrOf, hop]
-        by_cases hj : o = Operation.JUMPDEST
-        all_goals simp [hj]
-termination_by c.size - pc
+      have hs := lt_size_of_drop hd
+      simp only [hd, scan_cons] at h
+      simp only [starts, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact .here hs
+      · refine .step hs ?_
+        rw [nextOpcode_of_drop hd]
+        apply boundaryFrom_of_mem_starts
+        have he : c.data.toList.drop (s + (instrOf b rest).width) = rest.drop (immLen b) := by
+          rw [width_instrOf, drop_next _ hd]
+        rw [he]
+        exact h
+termination_by c.size - s
+decreasing_by have := width_pos (instrOf b rest); omega
+
+theorem boundaryFrom_iff (c : ByteArray) (s t : Nat) :
+    BoundaryFrom c s t ↔ t ∈ starts s (scan 0 (c.data.toList.drop s)) :=
+  ⟨mem_starts_of_boundaryFrom, boundaryFrom_of_mem_starts c s⟩
+
+/-- At an offset of an instruction, the instruction is a `JUMPDEST` iff the byte there is. -/
+theorem mem_jds_iff (c : ByteArray) (s : Nat) {t : Nat}
+    (h : t ∈ starts s (scan 0 (c.data.toList.drop s))) :
+    t ∈ jds s (scan 0 (c.data.toList.drop s)) ↔ byteAtOrZero c t = JUMPDEST := by
+  cases hd : c.data.toList.drop s with
+  | nil => rw [hd] at h; simp [scan, starts] at h
+  | cons b rest =>
+      have hs := lt_size_of_drop hd
+      simp only [hd, scan_cons] at h ⊢
+      have hw := width_pos (instrOf b rest)
+      have hnext : rest.drop (immLen b) = c.data.toList.drop (s + (instrOf b rest).width) := by
+        rw [width_instrOf, drop_next _ hd]
+      simp only [starts, List.mem_cons] at h
+      simp only [jds, isJumpdest_instrOf]
+      rcases h with rfl | h
+      · rw [byteAtOrZero_of_drop hd]
+        have hnot : t ∉ jds (t + (instrOf b rest).width) (scan 0 (rest.drop (immLen b))) :=
+          fun hm => by have := le_of_mem_starts (jds_sub_starts hm); omega
+        by_cases hj : b = JUMPDEST
+        · simp [hj]
+        · simp [hj, hnot]
+      · have hne : t ≠ s := by have := le_of_mem_starts h; omega
+        rw [hnext] at h ⊢
+        have ih := mem_jds_iff c (s + (instrOf b rest).width) h
+        split
+        · simp only [List.mem_cons, hne, false_or]; exact ih
+        · exact ih
+termination_by c.size - s
 decreasing_by omega
 
-theorem D_J_toList (c : ByteArray) :
-    (D_J c 0).toList = (jds 0 (scan 0 c.data.toList)).map UInt256.ofNat := by
-  rw [D_J, D_J_aux_eq]; simp
-
-/-- Every `JUMPDEST` offset is inside the code. -/
-theorem jds_scan_lt : ∀ (l : List UInt8) (pc n : Nat), n ∈ jds pc (scan 0 l) →
-    n < pc + l.length
-  | [], _, _, h => by simp [scan, jds] at h
-  | b :: rest, pc, n, h => by
-      rw [scan_cons, jds] at h
-      have ih := jds_scan_lt (rest.drop (argOnNBytesOfInstr ((parseInstr b).getD .INVALID)))
-        (pc + (instrOf b rest).width) n
-      rw [instrOf_width] at ih h
-      simp only [List.length_drop, List.length_cons] at ih ⊢
-      have ih' : n ∈ jds (pc + (1 + argOnNBytesOfInstr ((parseInstr b).getD .INVALID)))
-          (scan 0 (rest.drop (argOnNBytesOfInstr ((parseInstr b).getD .INVALID))))
-          → n < pc + (rest.length + 1) := by
-        intro hn
-        by_cases hr : argOnNBytesOfInstr ((parseInstr b).getD .INVALID) ≤ rest.length
-        · have := ih hn; omega
-        · rw [List.drop_eq_nil_of_le (by omega)] at hn; simp [scan, jds] at hn
-      split at h
-      · rcases List.mem_cons.mp h with h | h
-        · omega
-        · exact ih' h
-      · exact ih' h
-termination_by l => l.length
-decreasing_by simp only [List.length_drop, List.length_cons]; omega
+/-- A valid jump destination of the code is the offset of a `JUMPDEST` that `scan` reads. -/
+theorem isValidJumpDest_iff_jds (c : ByteArray) (t : Nat) :
+    isValidJumpDest (validJumpDestinations c) t = true ↔ t ∈ jds 0 (scan 0 c.data.toList) := by
+  rw [isValidJumpDest_iff_boundaryFrom, boundaryFrom_iff]
+  have key := fun h => mem_jds_iff c 0 (t := t) h
+  simp only [List.drop_zero] at key ⊢
+  constructor
+  · rintro ⟨hs, hb⟩; exact (key hs).mpr hb
+  · intro hj; exact ⟨jds_sub_starts hj, (key (jds_sub_starts hj)).mp hj⟩
 
 /-! ## Instructions with their immutables filled in -/
 
 /-- Replaces an immutable by a `PUSH32` of its value. -/
-def Instr.inst (σ : Nat → UInt256) : Instr → Instr
-  | .op o => .op o
-  | .push o v => .push o v
-  | .immutable k => .push .PUSH32 (σ k).toNat
+def Instr.inst (σ : Nat → U256) : Instr → Instr
+  | .immutable k => .push 32 (σ k).toNat
+  | i => i
 
-theorem inst_sem (σ : Nat → UInt256) (i : Instr) : (i.inst σ).sem σ = i.sem σ := by
-  cases i <;> simp [Instr.inst, Instr.sem, Word.ofNat_toNat]; rfl
+theorem raw_inst {c : ByteArray} {σ : Nat → U256} {pc : Nat} (i : Instr)
+    (h : (i.inst σ).Raw c σ pc) : i.Raw c σ pc := by
+  cases i with
+  | immutable k =>
+    obtain ⟨h1, h2⟩ := h
+    refine ⟨h1, ?_⟩
+    have h2' : pushData c pc 32 = BitVec.ofNat 256 (σ k).toNat := h2
+    show pushData c pc 32 = σ k
+    rw [h2']; simp
+  | _ => exact h
 
-theorem inst_width (σ : Nat → UInt256) (i : Instr) : (i.inst σ).width = i.width := by
+theorem inst_width (σ : Nat → U256) (i : Instr) : (i.inst σ).width = i.width := by
   cases i <;> rfl
 
-theorem inst_isJumpdest (σ : Nat → UInt256) (i : Instr) :
+theorem inst_isJumpdest (σ : Nat → U256) (i : Instr) :
     (i.inst σ).isJumpdest = i.isJumpdest := by
   cases i <;> rfl
 
@@ -287,14 +457,15 @@ theorem erase_width (i : Instr) : i.erase.width = i.width := by cases i <;> rfl
 
 theorem erase_isJumpdest (i : Instr) : i.erase.isJumpdest = i.isJumpdest := by cases i <;> rfl
 
-theorem decodes_inst {c : ByteArray} {σ : Nat → UInt256} :
-    ∀ {pc : Nat} {J : List Instr}, DecodesFrom c σ pc (J.map (Instr.inst σ)) → DecodesFrom c σ pc J
+theorem along_inst {c : ByteArray} {σ : Nat → U256} :
+    ∀ {pc : Nat} {J : List Instr}, Along (Instr.Raw c σ) pc (J.map (Instr.inst σ)) →
+      Along (Instr.Raw c σ) pc J
   | _, [], _ => trivial
   | _, i :: J, h => by
-      refine ⟨by rw [← inst_sem σ i]; exact h.1, ?_⟩
+      refine ⟨raw_inst i h.1, ?_⟩
       have := h.2
       rw [inst_width] at this
-      exact decodes_inst this
+      exact along_inst this
 
 /-- `jds` only depends on the widths and on which instructions are `JUMPDEST`s. -/
 theorem jds_map {f : Instr → Instr} (hw : ∀ i, (f i).width = i.width)
@@ -303,11 +474,17 @@ theorem jds_map {f : Instr → Instr} (hw : ∀ i, (f i).width = i.width)
   | _, [] => rfl
   | pc, i :: J => by simp only [List.map_cons, jds, hw, hj, jds_map hw hj _ J]
 
+/-- `starts` only depends on the widths. -/
+theorem starts_map {f : Instr → Instr} (hw : ∀ i, (f i).width = i.width) :
+    ∀ (pc : Nat) (J : List Instr), starts pc (J.map f) = starts pc J
+  | _, [] => rfl
+  | pc, i :: J => by simp only [List.map_cons, starts, hw, starts_map hw _ J]
+
 /-! ## Decoding the deployed code -/
 
 /-- Scanning the filled template gives the instructions with their immutables filled in. Filling
 does not change the length. -/
-theorem scan_fill (σ : Nat → UInt256) : ∀ (J : List Instr) (l : List UInt8),
+theorem scan_fill (σ : Nat → U256) : ∀ (J : List Instr) (l : List UInt8),
     scan 0 l = J.map Instr.erase → fits J l.length = true →
       scan 0 (fill σ J l) = J.map (Instr.inst σ) ∧ (fill σ J l).length = l.length
   | [], l, h, _ => by
@@ -322,9 +499,9 @@ theorem scan_fill (σ : Nat → UInt256) : ∀ (J : List Instr) (l : List UInt8)
         obtain ⟨hi, hJ⟩ := h
         simp only [fits, Bool.and_eq_true] at hf
         obtain ⟨hfi, hfJ⟩ := hf
-        have hw : i.width = 1 + argOnNBytesOfInstr ((parseInstr b).getD .INVALID) := by
-          rw [← erase_width, ← hi, instrOf_width]
-        generalize hwdef : argOnNBytesOfInstr ((parseInstr b).getD .INVALID) = w at hw hJ
+        have hw : i.width = 1 + immLen b := by
+          rw [← erase_width, ← hi, width_instrOf]
+        generalize hwdef : immLen b = w at hw hJ
         have hlen : (b :: rest).length - i.width = (rest.drop w).length := by
           simp [hw]; omega
         rw [hlen] at hfJ
@@ -340,7 +517,33 @@ theorem scan_fill (σ : Nat → UInt256) : ∀ (J : List Instr) (l : List UInt8)
             | cons _ _ => simp [scan] at hJ
         have hdrop : (b :: rest).drop i.width = rest.drop w := by simp [hw, Nat.add_comm]
         cases i with
-        | op o | push o v =>
+        | immutable k =>
+          have hpush : Op.decode b = some (.push 32) := by
+            have := congrArg Instr.toOp? hi
+            rw [toOp?_instrOf] at this
+            exact this
+          have hw32 : w = 32 := by rw [← hwdef, immLen_of_push hpush]; rfl
+          subst hw32
+          have hr : 32 ≤ rest.length := by simp [Instr.fitsIn] at hfi; omega
+          have hdata : Instr.data σ (.immutable k) (b :: rest) = (wordBytes (σ k)).data.toList :=
+            rfl
+          simp only [fill, hdata, hdrop, List.take_succ_cons, List.take_zero, List.nil_append,
+            List.cons_append]
+          have hwl := wordBytes_length (σ k)
+          refine ⟨?_, ?_⟩
+          · have hdrop2 : ((wordBytes (σ k)).data.toList ++ fill σ J (rest.drop 32)).drop 32
+                = fill σ J (rest.drop 32) := List.drop_left' hwl
+            have htake2 : ((wordBytes (σ k)).data.toList ++ fill σ J (rest.drop 32)).take 32
+                = (wordBytes (σ k)).data.toList := List.take_left' hwl
+            have h32 : ((32 : Fin 33) : Nat) = 32 := rfl
+            have himm : immediate 32 ((wordBytes (σ k)).data.toList ++ fill σ J (rest.drop 32))
+                = (wordBytes (σ k)).data.toList := by
+              unfold immediate; rw [htake2]; simp [hwl]
+            rw [scan_cons, immLen_of_push hpush, h32, hdrop2, ihs, instrOf_of_push hpush, h32, himm,
+              ofBE_wordBytes]
+            rfl
+          · simp [hwl, ihl]; omega
+        | _ =>
           have hdata : ∀ i : Instr, i.width = 1 + w → (∀ k, i ≠ .immutable k) →
               Instr.data σ i (b :: rest) = rest.take w := by
             intro i hi hk
@@ -348,15 +551,15 @@ theorem scan_fill (σ : Nat → UInt256) : ∀ (J : List Instr) (l : List UInt8)
             | immutable k => exact absurd rfl (hk k)
             | _ => simp [Instr.data, hi]
           rw [fill, hdata _ hw (by simp), hdrop]
-          simp only [ List.take_succ_cons, List.take_zero, List.nil_append,
-            List.cons_append]
+          simp only [List.take_succ_cons, List.take_zero, List.nil_append, List.cons_append]
           have h1 : (rest.take w ++ fill σ J (rest.drop w)).take w = rest.take w := by
-            rcases hX with h | h <;> simp [h]
+            rcases hX with h | h <;> simp [h, List.take_take]
           have h2 : (rest.take w ++ fill σ J (rest.drop w)).drop w = fill σ J (rest.drop w) := by
             rcases hX with h | h <;> simp [h]
           have h3 : (rest.take w ++ fill σ J (rest.drop w)).length
               = min w rest.length + (fill σ J (rest.drop w)).length := by simp
-          rw [scan_cons, hwdef, h2, ihs, instrOf_congr b (r := rest.take w ++ fill σ J (rest.drop w)) (r' := rest) (by
+          rw [scan_cons, hwdef, h2, ihs,
+            instrOf_congr b (r := rest.take w ++ fill σ J (rest.drop w)) (r' := rest) (by
               rw [hwdef]; unfold immediate; rw [h1, h3]; congr 2
               rcases hX with h | h
               · omega
@@ -364,38 +567,11 @@ theorem scan_fill (σ : Nat → UInt256) : ∀ (J : List Instr) (l : List UInt8)
           refine ⟨rfl, ?_⟩
           simp only [List.length_cons, h3, ihl, List.length_drop]
           omega
-        | immutable k =>
-          have hpush : (parseInstr b).getD .INVALID = .PUSH32 := by
-            dsimp only [instrOf] at hi
-            split at hi
-            · simp [Instr.erase] at hi
-            · simp only [Instr.erase, Instr.push.injEq] at hi; exact hi.1
-          rw [hpush] at hwdef
-          have hw32 : w = 32 := by rw [← hwdef]; rfl
-          subst hw32
-          have hr : 32 ≤ rest.length := by simp [Instr.fitsIn] at hfi; omega
-          have hdata : Instr.data σ (.immutable k) (b :: rest) = Word.toBytesBE (σ k) := rfl
-          simp only [fill, hdata, hdrop, List.take_succ_cons, List.take_zero, List.nil_append,
-            List.cons_append]
-          have hwl := Word.toBytesBE_length (σ k)
-          refine ⟨?_, ?_⟩
-          · have hdrop2 : (Word.toBytesBE (σ k) ++ fill σ J (rest.drop 32)).drop 32
-                = fill σ J (rest.drop 32) := List.drop_left' hwl
-            have htake2 : (Word.toBytesBE (σ k) ++ fill σ J (rest.drop 32)).take 32
-                = Word.toBytesBE (σ k) := List.take_left' hwl
-            rw [scan_cons, hpush, show argOnNBytesOfInstr Operation.PUSH32 = 32 from rfl, hdrop2,
-              ihs]
-            dsimp only [instrOf]
-            rw [hpush]
-            have himm : immediate 32 (Word.toBytesBE (σ k) ++ fill σ J (rest.drop 32))
-                = Word.toBytesBE (σ k) := by
-              unfold immediate; rw [htake2]; simp [hwl]
-            simp [hwdef, himm, Word.fromBytesBigEndian_toBytesBE, Instr.inst]
-          · simp [hwl, ihl]; omega
 
 /-! ## Sections -/
 
-theorem join_cons (p : Nat × List Instr) (t : List (Nat × List Instr)) : join (p :: t) = p.2 ++ join t := by
+theorem join_cons (p : Nat × List Instr) (t : List (Nat × List Instr)) :
+    join (p :: t) = p.2 ++ join t := by
   simp [join]
 
 theorem join_cut : ∀ (pc : Nat) (L : List Instr), join (cut pc L) = L
@@ -411,11 +587,12 @@ theorem join_cut : ∀ (pc : Nat) (L : List Instr), join (cut pc L) = L
         dsimp only
         split <;> simp [join_cons, ← ih]
 
-theorem join_erase : ∀ t : List (Nat × List Instr), join (eraseImmutables t) = (join t).map Instr.erase
+theorem join_erase : ∀ t : List (Nat × List Instr),
+    join (eraseImmutables t) = (join t).map Instr.erase
   | [] => rfl
   | p :: t => by
-      rw [show eraseImmutables (p :: t) = (p.1, p.2.map Instr.erase) :: eraseImmutables t from rfl, join_cons,
-        join_cons, join_erase t, List.map_append]
+      rw [show eraseImmutables (p :: t) = (p.1, p.2.map Instr.erase) :: eraseImmutables t from rfl,
+        join_cons, join_cons, join_erase t, List.map_append]
 
 theorem sectionWidth_append : ∀ (A B : List Instr),
     sectionWidth (A ++ B) = sectionWidth A + sectionWidth B
@@ -429,7 +606,7 @@ theorem sectionWidth_map {f : Instr → Instr} (hw : ∀ i, (f i).width = i.widt
 
 theorem sectionWidth_pos : ∀ {s : List Instr}, s ≠ [] → 0 < sectionWidth s
   | [], h => absurd rfl h
-  | i :: _, _ => by simp only [sectionWidth, Instr.width]; omega
+  | i :: _, _ => by have := width_pos i; simp only [sectionWidth]; omega
 
 theorem startsJD_erase (s : List Instr) : startsJD (s.map Instr.erase) = startsJD s := by
   cases s with
@@ -464,7 +641,8 @@ theorem shape_cut : ∀ (pc : Nat) (L : List Instr), Shape pc (cut pc L)
               · exact htl j hj'
           · simp only [sectionWidth]; rw [← Nat.add_assoc]; exact hrest
 
-theorem shape_erase : ∀ (pc : Nat) (t : List (Nat × List Instr)), Shape pc (eraseImmutables t) → Shape pc t
+theorem shape_erase : ∀ (pc : Nat) (t : List (Nat × List Instr)),
+    Shape pc (eraseImmutables t) → Shape pc t
   | _, [], _ => trivial
   | pc, p :: t, h => by
       obtain ⟨h1, h2, h3, h4, h5⟩ := h
@@ -483,22 +661,15 @@ theorem shape_erase : ∀ (pc : Nat) (t : List (Nat × List Instr)), Shape pc (e
           rwa [startsJD_erase] at this
       · rw [← sectionWidth_map erase_width]; exact shape_erase _ t h5
 
-theorem decodes_append {c : ByteArray} {σ : Nat → UInt256} : ∀ {pc : Nat} {A B : List Instr},
-    DecodesFrom c σ pc (A ++ B) → DecodesFrom c σ pc A ∧ DecodesFrom c σ (pc + sectionWidth A) B
-  | _, [], _, h => ⟨trivial, by simpa [sectionWidth] using h⟩
-  | _, i :: _, _, h => by
-      obtain ⟨h1, h2⟩ := decodes_append h.2
-      exact ⟨⟨h.1, h1⟩, by rw [sectionWidth, ← Nat.add_assoc]; exact h2⟩
-
-theorem decodes_table {c : ByteArray} {σ : Nat → UInt256} : ∀ {pc : Nat} {t : List (Nat × List Instr)},
-    Shape pc t → DecodesFrom c σ pc (join t) → ∀ p ∈ t, DecodesFrom c σ p.1 p.2
+theorem along_table {P : Nat → Instr → Prop} : ∀ {pc : Nat} {t : List (Nat × List Instr)},
+    Shape pc t → Along P pc (join t) → ∀ p ∈ t, Along P p.1 p.2
   | _, [], _, _, _, hp => absurd hp (by simp)
   | _, _ :: _, hs, hd, p, hp => by
       rw [join_cons] at hd
-      obtain ⟨hA, hB⟩ := decodes_append hd
+      obtain ⟨hA, hB⟩ := Along.append hd
       rcases List.mem_cons.mp hp with rfl | hp
       · rw [hs.1]; exact hA
-      · exact decodes_table hs.2.2.2.2 hB p hp
+      · exact along_table hs.2.2.2.2 hB p hp
 
 theorem jds_append : ∀ (pc : Nat) (A B : List Instr),
     jds pc (A ++ B) = jds pc A ++ jds (pc + sectionWidth A) B
@@ -511,7 +682,7 @@ theorem jds_append : ∀ (pc : Nat) (A B : List Instr),
 theorem jds_none : ∀ (pc : Nat) (s : List Instr), (∀ i ∈ s, i.isJumpdest = false) → jds pc s = []
   | _, [], _ => rfl
   | pc, i :: s, h => by
-      rw [jds, if_neg (by simp [h i (by simp)]), jds_none _ s (fun j hj => h j (by simp [hj]))]
+      rw [jds, ite_eq_right (by simp [h i (by simp)]), jds_none _ s (fun j hj => h j (by simp [hj]))]
 
 theorem jds_section (pc : Nat) (s : List Instr) (h : ∀ i ∈ s.tail, i.isJumpdest = false) :
     jds pc s = if startsJD s then [pc] else [] := by
@@ -530,7 +701,7 @@ theorem jds_table : ∀ {pc : Nat} {t : List (Nat × List Instr)} (n : Nat), Sha
       subst h1
       rw [join_cons, jds_append, jds_section _ _ h3, List.mem_append, jds_table n h5]
       by_cases hj : startsJD s = true
-      · simp only [hj, if_true, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq]
+      · simp only [hj, ite_true, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq]
         constructor
         · rintro (rfl | ⟨s', hm, hj'⟩)
           · exact ⟨s, Or.inl ⟨rfl, rfl⟩, hj⟩
@@ -538,7 +709,7 @@ theorem jds_table : ∀ {pc : Nat} {t : List (Nat × List Instr)} (n : Nat), Sha
         · rintro ⟨s', (⟨rfl, rfl⟩ | hm), hj'⟩
           · exact Or.inl rfl
           · exact Or.inr ⟨s', hm, hj'⟩
-      · simp only [hj, Bool.false_eq_true, if_false, List.not_mem_nil, false_or, List.mem_cons,
+      · simp only [hj, Bool.false_eq_true, ite_false, List.not_mem_nil, false_or, List.mem_cons,
           Prod.mk.injEq]
         constructor
         · rintro ⟨s', hm, hj'⟩; exact ⟨s', Or.inr hm, hj'⟩
@@ -553,7 +724,8 @@ theorem shape_ge : ∀ {pc : Nat} {t : List (Nat × List Instr)}, Shape pc t →
       · exact Nat.le_of_eq hs.1.symm
       · have := shape_ge hs.2.2.2.2 q hq; omega
 
-theorem shape_ascending : ∀ {pc : Nat} {t : List (Nat × List Instr)}, Shape pc t → t.Pairwise (fun a b => a.1 < b.1)
+theorem shape_ascending : ∀ {pc : Nat} {t : List (Nat × List Instr)}, Shape pc t →
+    t.Pairwise (fun a b => a.1 < b.1)
   | _, [], _ => List.Pairwise.nil
   | _, _ :: _, hs => by
       obtain ⟨h1, h2, -, -, h5⟩ := hs
@@ -568,10 +740,19 @@ theorem cut_ne_nil (pc : Nat) (i : Instr) (rest : List Instr) : cut pc (i :: res
   · simp
   · split <;> simp
 
-theorem mem_of_lookup {t : List (Nat × List Instr)} {n : Nat} {s : List Instr} (h : t.lookup n = some s) :
-    (n, s) ∈ t := by
+theorem mem_of_lookup {t : List (Nat × List Instr)} {n : Nat} {s : List Instr}
+    (h : t.lookup n = some s) : (n, s) ∈ t := by
   obtain ⟨_, _, rfl, -⟩ := List.lookup_eq_some_iff.mp h
   exact List.mem_append_right _ List.mem_cons_self
+
+/-- The jump destinations of a code that scans to the sections, up to instructions of the same
+width and `JUMPDEST`-ness. -/
+theorem jumpdest_iff_of_scan {c : ByteArray} {table : List (Nat × List Instr)}
+    {f : Instr → Instr} (hw : ∀ i, (f i).width = i.width) (hj : ∀ i, (f i).isJumpdest = i.isJumpdest)
+    (hscan : scan 0 c.data.toList = (join table).map f) (hs : Shape 0 table) (t : Nat) :
+    isValidJumpDest (validJumpDestinations c) t = true ↔
+      ∃ s, (t, s) ∈ table ∧ startsJD s = true := by
+  rw [isValidJumpDest_iff_jds, hscan, jds_map hw hj, jds_table _ hs]
 
 /-! ## Consequences of `Checked` -/
 
@@ -586,7 +767,7 @@ theorem Checked.scan_eq (h : Checked bytes table) :
   rwa [disassemble, join_cut, join_erase] at this
 
 /-- Scanning the deployed code gives the instructions with their immutables filled in. -/
-theorem Checked.scan_filled (h : Checked bytes table) (σ : Nat → UInt256) :
+theorem Checked.scan_filled (h : Checked bytes table) (σ : Nat → U256) :
     scan 0 (filled bytes σ table).data.toList = (join table).map (Instr.inst σ) ∧
       (filled bytes σ table).size = bytes.length := by
   have := scan_fill σ _ _ h.scan_eq h.fits_eq
@@ -619,108 +800,33 @@ theorem Checked.first (h : Checked bytes table) :
     | nil => exact absurd he (cut_ne_nil _ _ _)
     | cons p t => simp [hs.1]
 
-/-- Every section decodes at its offset in the deployed code. -/
-theorem Checked.decodes (h : Checked bytes table) (σ : Nat → UInt256) :
-    ∀ p ∈ table, DecodesFrom (filled bytes σ table) σ p.1 p.2 := by
-  obtain ⟨hscan, hsize⟩ := h.scan_filled σ
-  have hd := decodes_scan (filled bytes σ table) σ (by rw [hsize]; exact h.small) 0
-  rw [List.drop_zero, hscan] at hd
-  exact decodes_table h.shape (decodes_inst hd)
+/-- Every section is held by the deployed code at its offset. -/
+theorem Checked.decodes (h : Checked bytes table) (σ : Nat → U256) :
+    ∀ p ∈ table, Along (Instr.Raw (filled bytes σ table) σ) p.1 p.2 := by
+  have hd := raw_scan (filled bytes σ table) σ 0
+  rw [List.drop_zero, (h.scan_filled σ).1] at hd
+  exact along_table h.shape (along_inst hd)
 
 /-- `Checked.decodes` for a section found by `lookup`. -/
-theorem Checked.decodes_lookup (h : Checked bytes table) (σ : Nat → UInt256) {t : Nat}
-    {s : List Instr} (hl : table.lookup t = some s) : DecodesFrom (filled bytes σ table) σ t s :=
+theorem Checked.decodes_lookup (h : Checked bytes table) (σ : Nat → U256) {t : Nat}
+    {s : List Instr} (hl : table.lookup t = some s) :
+    Along (Instr.Raw (filled bytes σ table) σ) t s :=
   h.decodes σ _ (mem_of_lookup hl)
 
 /-- An offset is a valid jump destination of the deployed code iff a section starts there with a
 `JUMPDEST`. -/
-theorem Checked.jumpdest_iff (h : Checked bytes table) (σ : Nat → UInt256) (t : UInt256) :
-    (D_J (filled bytes σ table) 0).contains t = true ↔
-      ∃ s, (t.toNat, s) ∈ table ∧ startsJD s = true := by
-  obtain ⟨hscan, hsize⟩ := h.scan_filled σ
-  rw [Array.contains_iff_mem, Array.mem_def, D_J_toList, hscan,
-    jds_map (inst_width σ) (inst_isJumpdest σ), List.mem_map,
-    ← jds_table _ h.shape]
-  constructor
-  · rintro ⟨n, hn, rfl⟩
-    have hlt := jds_scan_lt _ 0 n
-      (by rw [hscan, jds_map (inst_width σ) (inst_isJumpdest σ)]; exact hn)
-    have hs : (filled bytes σ table).data.toList.length = (filled bytes σ table).size := by simp
-    rw [UInt256.toNat_ofNat_of_lt (by have := h.small; unfold UInt256.size; omega)]
-    exact hn
-  · intro hn; exact ⟨t.toNat, hn, Word.ofNat_toNat t⟩
+theorem Checked.jumpdest_iff (h : Checked bytes table) (σ : Nat → U256) (t : Nat) :
+    isValidJumpDest (validJumpDestinations (filled bytes σ table)) t = true ↔
+      ∃ s, (t, s) ∈ table ∧ startsJD s = true :=
+  jumpdest_iff_of_scan (inst_width σ) (inst_isJumpdest σ) (h.scan_filled σ).1 h.shape t
 
-/-- `Checked.jumpdest_iff` for an offset given as a natural number. -/
-theorem Checked.jumpdest_iff_nat (h : Checked bytes table) (σ : Nat → UInt256) {t : Nat}
-    (ht : t < 2 ^ 256) :
-    (D_J (filled bytes σ table) 0).contains (UInt256.ofNat t) = true ↔
-      ∃ s, (t, s) ∈ table ∧ startsJD s = true := by
-  rw [h.jumpdest_iff σ, UInt256.toNat_ofNat_of_lt ht]
+/-- The same for the template, or any code whose bytes are those of the template. -/
+theorem Checked.jumpdest_iff_template (h : Checked bytes table) {c : ByteArray}
+    (hc : c.data.toList = bytes) (t : Nat) :
+    isValidJumpDest (validJumpDestinations c) t = true ↔
+      ∃ s, (t, s) ∈ table ∧ startsJD s = true :=
+  jumpdest_iff_of_scan erase_width erase_isJumpdest (by rw [hc]; exact h.scan_eq) h.shape t
 
 end Checked
-
-/-! ## Decoding with `UInt256` offsets
-
-The `RD` rules take `decode code pc = some …` with `pc : UInt256`, and advance `pc` by adding the
-width of the instruction. `Decodes` is stated the same way, so that a block proof can get the
-`decode` fact of each instruction with `Decodes.head` and move to the next one with
-`Decodes.next`. -/
-
-/-- `decode` returns the instructions `is` one after the other, starting at `pc`. -/
-def Decodes (code : ByteArray) (σ : Nat → UInt256) : UInt256 → List Instr → Prop
-  | _, [] => True
-  | pc, i :: rest =>
-    decode code pc = some (i.sem σ) ∧ Decodes code σ (pc + UInt256.ofNat i.width) rest
-
-section Decodes
-
-variable {code : ByteArray} {σ : Nat → UInt256} {pc : UInt256} {i : Instr} {rest : List Instr}
-
-/-- The `decode` fact of the first instruction. -/
-theorem Decodes.head (h : Decodes code σ pc (i :: rest)) : decode code pc = some (i.sem σ) :=
-  h.1
-
-/-- The remaining instructions. -/
-theorem Decodes.tail (h : Decodes code σ pc (i :: rest)) :
-    Decodes code σ (pc + UInt256.ofNat i.width) rest :=
-  h.2
-
-/-- Like `tail`, but takes the width as a literal `w`. The new offset is then syntactically `pc +
-UInt256.ofNat w`, as in the `RD` rules. -/
-theorem Decodes.next (h : Decodes code σ pc (i :: rest)) (w : Nat) (hw : i.width = w) :
-    Decodes code σ (pc + UInt256.ofNat w) rest :=
-  hw ▸ h.2
-
-/-- `UInt256.ofNat` commutes with addition. -/
-theorem ofNat_add (n m : Nat) : UInt256.ofNat n + UInt256.ofNat m = UInt256.ofNat (n + m) := by
-  apply congrArg UInt256.mk
-  apply Fin.ext
-  show ((Fin.ofNat UInt256.size n) + (Fin.ofNat UInt256.size m)).val
-      = (Fin.ofNat UInt256.size (n + m)).val
-  rw [Fin.val_add, Fin.val_ofNat, Fin.val_ofNat, Fin.val_ofNat, ← Nat.add_mod]
-
-/-- `DecodesFrom` implies `Decodes`. -/
-theorem DecodesFrom.word : ∀ {n : Nat} {is : List Instr},
-    DecodesFrom code σ n is → Decodes code σ (UInt256.ofNat n) is
-  | _, [], _ => trivial
-  | n, i :: _, h => ⟨h.head, by rw [ofNat_add]; exact h.tail.word⟩
-
-/-- Dropping the first `j` instructions advances the offset by their total width. -/
-theorem decodes_drop : ∀ (j : Nat) (s : List Instr) (t : Nat), Decodes code σ (UInt256.ofNat t) s →
-    Decodes code σ (UInt256.ofNat (t + sectionWidth (s.take j))) (s.drop j)
-  | 0, _, _, h => by simpa [sectionWidth] using h
-  | _ + 1, [], _, _ => trivial
-  | j + 1, i :: s, t, h => by
-    have := decodes_drop j s (t + i.width) (by rw [← ofNat_add]; exact h.tail)
-    simpa only [List.take_succ_cons, List.drop_succ_cons, sectionWidth, Nat.add_assoc] using this
-
-/-- Skips the first `j` instructions of a section at offset `t`, where `n` is the offset of the
-instruction it lands on. -/
-theorem Decodes.drop {t : Nat} {s : List Instr} (h : Decodes code σ (UInt256.ofNat t) s)
-    (j n : Nat) (hn : t + sectionWidth (s.take j) = n) :
-    Decodes code σ (UInt256.ofNat n) (s.drop j) :=
-  hn ▸ decodes_drop j s t h
-
-end Decodes
 
 end EVM.Disassembly

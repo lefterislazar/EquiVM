@@ -36,7 +36,8 @@ from bytecode_io import parse_bytecode_text  # noqa: E402
 
 WIDTH = 96
 BYTES_PER_LINE = 16
-OPENS = "open Ethereum Ethereum.EVM EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables"
+OPENS = ("open EthLib.Base EthLib.Execution.Evm EVM.Disassembly Reasoning.Disassembly "
+         "Reasoning.Immutables")
 
 
 def solc_immutable_names(build: dict | None) -> list[str]:
@@ -153,20 +154,22 @@ def render(namespace: str, name: str, qual: str, hex_file: str, code: bytes, cre
         "/-- The sections with their offsets. -/",
         "noncomputable def sections : List (Nat × List Instr) := tree.flat []",
         "",
+        "-- `cut` recurses once per instruction, which the kernel counts against `maxRecDepth`.",
+        "set_option maxRecDepth 100000 in",
         "/-- The sections are the disassembly of the bytes. -/",
         "theorem check : Checked bytes sections := by decide +kernel",
         "",
     ]
     if valid_jumps:
         out += [
-            "/-- Membership in `D_J` as a lookup in `tree`, for the `jump_dest` tactic. -/",
-            f"@[valid_jumps] theorem _root_.{valid_jumps} (t : UInt256) :",
-            f"    (D_J {qual} 0).contains t =",
-            "      ((tree.get? t.toNat).map startsJD).getD false :=",
-            "  contains_eq_tree check t",
+            "/-- The valid jump destinations as a lookup in `tree`, for the `jump_dest` tactic. -/",
+            f"@[valid_jumps] theorem _root_.{valid_jumps} (t : Nat) :",
+            f"    isValidJumpDest (validJumpDestinations {qual}) t =",
+            "      ((tree.get? t).map startsJD).getD false :=",
+            "  isValidJumpDest_tree check t",
             "",
         ]
-    zero = "(fun _ => ⟨0⟩)"
+    zero = "(fun _ => 0)"
     if not layout:
         out += [
             "/-- The bytecode has no immutables to fill in. -/",
@@ -180,36 +183,41 @@ def render(namespace: str, name: str, qual: str, hex_file: str, code: bytes, cre
             "/-- Sections before this offset end inside the code. -/",
             *fit("def lim : Nat :=", f"eval% limOf (sectionsOf {qual} []) {qual}.size"),
             "",
-            "theorem inside : tailCheck sections bytes.length lim = true := by decide +kernel",
+            "theorem inside : insideCheck sections bytes.length lim = true := by decide +kernel",
             "",
-            f"/-- A section found in the tree decodes in the code followed by any `{tail}`. -/",
-            f"theorem decodes_code ({tail} : ByteArray) {{t : Nat}} {{s : List Instr}} (h : tree.get? t = some s)",
-            "    (ht : t < lim := by decide) :",
-            f"    Decodes ({qual} ++ {tail}) {zero} (UInt256.ofNat t) s :=",
-            f"  decodes_appended_tree check code_eq inside {tail} h ht",
+            f"/-- A section found in the tree decodes in the code followed by any `{tail}`, at every fork",
+            "from `F` on if its instructions exist at `F`. -/",
+            f"theorem decodes_code ({tail} : ByteArray) {{F fork : Fork}} (hF : F ≤ fork) {{t : Nat}}",
+            "    {s : List Instr} (h : tree.get? t = some s) (ht : t < lim := by decide)",
+            "    (hs : sinceLe F s = true := by decide) :",
+            f"    Decodes fork ({qual} ++ {tail}) {zero} t s :=",
+            f"  decodes_appended_tree check code_eq inside {tail} hF h ht hs",
             "",
             "/-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination of the",
             f"code followed by any `{tail}`. -/",
             f"theorem jumpdest_code ({tail} : ByteArray) {{t : Nat}} {{s : List Instr}} (h : tree.get? t = some s)",
-            "    (hjd : startsJD s = true) (ht : t < 2 ^ 256 := by decide) :",
-            f"    (D_J ({qual} ++ {tail}) 0).contains (UInt256.ofNat t) = true :=",
-            f"  jumpdest_appended_tree check code_eq {tail} h hjd ht",
+            "    (hjd : startsJD s = true) :",
+            *fit("    isValidJumpDest", f"(validJumpDestinations ({qual} ++ {tail})) t = true :=", "      "),
+            f"  jumpdest_appended_tree check code_eq {tail} h hjd",
             "",
         ]
         if last:
             out += [
+                "/-- The number of instructions of the section at `lim` before its truncated push. -/",
+                *fit("def lastTake : Nat :=", f"eval% lastCount (sectionsOf {qual} []) lim"),
+                "",
                 "/-- The section at `lim` ends in a truncated push. The instructions before it decode in the",
                 f"code followed by any `{tail}`. -/",
-                f"theorem decodes_last ({tail} : ByteArray) :",
-                f"    Decodes ({qual} ++ {tail}) {zero} (UInt256.ofNat lim)",
-                *fit("      (((tree.get? lim).getD []).take",
-                     f"(eval% lastCount (sectionsOf {qual} []) lim)) :=", "        "),
-                f"  decodes_last_tree check code_eq inside (by decide +kernel) {tail}",
+                f"theorem decodes_last ({tail} : ByteArray) {{F fork : Fork}} (hF : F ≤ fork)",
+                "    (hs : sinceLe F (((tree.get? lim).getD []).take lastTake) = true := by decide) :",
+                *fit(f"    Decodes fork ({qual} ++ {tail}) {zero} lim",
+                     "(((tree.get? lim).getD []).take lastTake) :=", "      "),
+                f"  decodes_last_tree check code_eq (by decide +kernel) {tail} hF hs",
                 "",
             ]
     else:
         code_term = f"({layout}.runtime {qual} immWords)" if layout else qual
-        binder = "(immWords : String → UInt256) " if layout else ""
+        binder = "(immWords : String → U256) " if layout else ""
         sigma = "(immσ names immWords)" if layout else zero
         eq = "(code_eq immWords)" if layout else "code_eq"
         if layout:
@@ -219,21 +227,23 @@ def render(namespace: str, name: str, qual: str, hex_file: str, code: bytes, cre
                 "",
                 "/-- The runtime code is the template with its immutables filled in. -/",
                 f"theorem code_eq {binder}:",
-                f"    {code_term} = filled bytes {sigma} sections :=",
+                *fit(f"    {code_term} =", f"filled bytes {sigma} sections :=", "      "),
                 "  runtime_eq_filled check code_check immWords",
                 "",
             ]
         out += [
-            "/-- A section found in the tree decodes at its offset. -/",
-            f"theorem decodes_code {binder}{{t : Nat}} {{s : List Instr}} (h : tree.get? t = some s) :",
-            f"    Decodes {code_term} {sigma} (UInt256.ofNat t) s :=",
-            f"  decodes_tree check {eq} h",
+            "/-- A section found in the tree decodes at its offset, at every fork from `F` on if its",
+            "instructions exist at `F`. -/",
+            f"theorem decodes_code {binder}{{F fork : Fork}} (hF : F ≤ fork) {{t : Nat}}",
+            "    {s : List Instr} (h : tree.get? t = some s) (hs : sinceLe F s = true := by decide) :",
+            f"    Decodes fork {code_term} {sigma} t s :=",
+            f"  decodes_tree check {eq} hF h hs",
             "",
             "/-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination. -/",
-            f"theorem jumpdest_code {binder}{{t : Nat}} {{s : List Instr}} (h : tree.get? t = some s)",
-            "    (hjd : startsJD s = true) (ht : t < 2 ^ 256 := by decide) :",
-            f"    (D_J {code_term} 0).contains (UInt256.ofNat t) = true :=",
-            f"  jumpdest_tree check {eq} h hjd ht",
+            f"theorem jumpdest_code {binder}{{t : Nat}} {{s : List Instr}}",
+            "    (h : tree.get? t = some s) (hjd : startsJD s = true) :",
+            *fit("    isValidJumpDest", f"(validJumpDestinations {code_term}) t = true :=", "      "),
+            f"  jumpdest_tree check {eq} h hjd",
             "",
         ]
     if layout:
@@ -250,10 +260,10 @@ def render(namespace: str, name: str, qual: str, hex_file: str, code: bytes, cre
             f"  simp only [Layout.inBounds, {r}.immutableTemplate_size, {r}.immutableLayout_sites]",
             "  decide",
             "",
-            *fit(f"theorem {b}.immutableTemplate_size64 :", f"{qual}.size < 2 ^ 64 := by", "    "),
+            *fit(f"theorem {b}.immutableTemplate_size_lt :", f"{qual}.size < 2 ^ 256 := by", "    "),
             f"  rw [{r}.immutableTemplate_size]; decide",
             "",
-            f"theorem {b}.immutableRuntime_size (immWords : String → Ethereum.UInt256) :",
+            f"theorem {b}.immutableRuntime_size (immWords : String → U256) :",
             f"    ({layout}.runtime {qual} immWords).size = {qual}.size :=",
             f"  Layout.runtime_size_of_bounds {r}.immutableLayout_inBounds",
             "",

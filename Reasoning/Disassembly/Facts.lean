@@ -3,6 +3,7 @@ import EVM.Disassembly.JumpTable
 import Reasoning.Disassembly.Immutables
 import Reasoning.Disassembly.Appended
 import Reasoning.JumpDest
+import Reasoning.Reach
 import Mathlib.Tactic.Eval
 
 /-!
@@ -27,62 +28,148 @@ end Foo.Bytecode
 `tree` is computed by `eval%` when the file is elaborated, and `check` verifies it in the kernel.
 The other theorems of the file (`decodes_code`, `jumpdest_code`, …) are instances of the lemmas
 below, which restate the results of `EVM.Disassembly` in terms of `tree.get?`.
+
+## Forks
+
+The disassembly is fork-agnostic (`Op.decode`), while the `RD` steppers locate an opcode by
+`opAt fork code pc`, which is `none` for an opcode newer than `fork`. `Decodes fork code σ pc s`
+gives the `opAt` fact of each instruction of a section at `fork`. The theorems ask for a fork `F`
+with `F ≤ fork` and check, per section, that every instruction of the section exists at `F`
+(`sinceLe F s`, by `decide`). The check is per section rather than per contract because the
+bytes after the code (metadata, data) often decode to opcodes of recent forks. A section with an
+opcode newer than `fork` is not covered.
 -/
 
-open Ethereum Ethereum.EVM EVM.Disassembly
+open EthLib.Base EthLib.Execution.Evm EVM.Disassembly Reasoning.Reach
 
 set_option autoImplicit false
 
 namespace Reasoning.Disassembly
 
-variable {bytes : List UInt8} {tree : Tree} {code : ByteArray} {σ : Nat → UInt256}
+/-! ## Decoding at a fork -/
+
+/-- The code holds the instructions `is` one after the other, the first one at `pc`, at `fork`:
+`opAt` gives the opcode of each instruction, and `pushData` its immediate (`Instr.DataAt`). -/
+def Decodes (fork : Fork) (code : ByteArray) (σ : Nat → U256) : Nat → List Instr → Prop
+  | _, [] => True
+  | pc, i :: rest =>
+    (opAt fork code pc = i.toOp? ∧ i.DataAt code σ pc) ∧ Decodes fork code σ (pc + i.width) rest
+
+namespace Decodes
+
+variable {fork : Fork} {code : ByteArray} {σ : Nat → U256} {pc : Nat} {i : Instr}
+  {rest : List Instr}
+
+/-- The `opAt` fact of the first instruction: `opAt fork code pc = some o` for `.op o`, and
+`= some (.push n)` for `.push n v`. -/
+theorem head (h : Decodes fork code σ pc (i :: rest)) : opAt fork code pc = i.toOp? :=
+  h.1.1
+
+/-- The immediate of the first instruction: `pushData code pc n = BitVec.ofNat 256 v` for
+`.push n v`. -/
+theorem data (h : Decodes fork code σ pc (i :: rest)) : i.DataAt code σ pc :=
+  h.1.2
+
+/-- The remaining instructions. -/
+theorem tail (h : Decodes fork code σ pc (i :: rest)) : Decodes fork code σ (pc + i.width) rest :=
+  h.2
+
+/-- Like `tail`, but takes the width as a literal `w`. The new offset is then syntactically
+`pc + w`. -/
+theorem next (h : Decodes fork code σ pc (i :: rest)) (w : Nat) (hw : i.width = w) :
+    Decodes fork code σ (pc + w) rest :=
+  hw ▸ h.2
+
+/-- Dropping the first `j` instructions advances the offset by their total width. -/
+theorem drop_aux : ∀ (j : Nat) (s : List Instr) (t : Nat), Decodes fork code σ t s →
+    Decodes fork code σ (t + sectionWidth (s.take j)) (s.drop j)
+  | 0, _, _, h => by simpa [sectionWidth] using h
+  | _ + 1, [], _, _ => trivial
+  | j + 1, i :: s, t, h => by
+    have := drop_aux j s (t + i.width) h.tail
+    simpa only [List.take_succ_cons, List.drop_succ_cons, sectionWidth, Nat.add_assoc] using this
+
+/-- Skips the first `j` instructions of a section at offset `t`, where `n` is the offset of the
+instruction it lands on. -/
+theorem drop {t : Nat} {s : List Instr} (h : Decodes fork code σ t s) (j n : Nat)
+    (hn : t + sectionWidth (s.take j) = n) : Decodes fork code σ n (s.drop j) :=
+  hn ▸ drop_aux j s t h
+
+end Decodes
+
+/-- At a fork that has the opcode of an instruction, `opAt` gives it. -/
+theorem opAt_of_raw {fork : Fork} {code : ByteArray} {σ : Nat → U256} {pc : Nat} {i : Instr}
+    (h : i.Raw code σ pc) (hF : i.since ≤ fork) : opAt fork code pc = i.toOp? := by
+  obtain ⟨⟨hlt, hdec⟩, -⟩ := h
+  simp only [opAt, dite_eq_left hlt, Op.ofByte, hdec]
+  cases ho : i.toOp? with
+  | none => rfl
+  | some o =>
+    simp only [Instr.since, ho] at hF
+    simp [hF]
+
+/-- Instructions held by the code decode at every fork from `F` on, if they exist at `F`. -/
+theorem decodes_of_along {fork F : Fork} {code : ByteArray} {σ : Nat → U256} (hF : F ≤ fork) :
+    ∀ {pc : Nat} {s : List Instr}, Along (Instr.Raw code σ) pc s → sinceLe F s = true →
+      Decodes fork code σ pc s
+  | _, [], _, _ => trivial
+  | _, i :: rest, h, hs => by
+    simp only [sinceLe, List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at hs
+    exact ⟨⟨opAt_of_raw h.1 (Nat.le_trans hs.1 hF), h.1.2⟩, decodes_of_along hF h.2 hs.2⟩
+
+/-! ## Lookups in the tree -/
+
+variable {bytes : List UInt8} {tree : Tree} {code : ByteArray} {σ : Nat → U256}
 
 /-- Lookup in the tree is lookup in its sections. -/
 theorem tree_get (h : Checked bytes (tree.flat [])) (t : Nat) :
     tree.get? t = (tree.flat []).lookup t :=
   Tree.get?_eq_lookup rfl h.ascending t
 
-/-- Membership in `D_J` is a lookup in the tree. -/
-theorem contains_eq_tree (h : Checked code.data.toList (tree.flat [])) (t : UInt256) :
-    (D_J code 0).contains t = ((tree.get? t.toNat).map startsJD).getD false :=
-  h.contains_eq (tree_get h) t
+/-- A valid jump destination of `code` is a lookup in the tree. This is the form of the
+`@[valid_jumps]` theorem of a bytecode file. -/
+theorem isValidJumpDest_tree (h : Checked code.data.toList (tree.flat [])) (t : Nat) :
+    isValidJumpDest (validJumpDestinations code) t = ((tree.get? t).map startsJD).getD false :=
+  h.isValidJumpDest_eq rfl (tree_get h) t
 
-/-- A section found in the tree decodes at its offset in `code`. -/
+/-- A section found in the tree decodes at its offset in `code`, at every fork from `F` on. -/
 theorem decodes_tree (h : Checked bytes (tree.flat []))
-    (he : code = filled bytes σ (tree.flat [])) {t : Nat} {s : List Instr}
-    (hs : tree.get? t = some s) : Decodes code σ (UInt256.ofNat t) s :=
-  he ▸ (h.decodes_lookup σ (tree_get h t ▸ hs)).word
+    (he : code = filled bytes σ (tree.flat [])) {F fork : Fork} (hF : F ≤ fork) {t : Nat}
+    {s : List Instr} (hs : tree.get? t = some s) (hsince : sinceLe F s = true) :
+    Decodes fork code σ t s :=
+  decodes_of_along hF (he ▸ h.decodes_lookup σ (tree_get h t ▸ hs)) hsince
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination of `code`. -/
 theorem jumpdest_tree (h : Checked bytes (tree.flat []))
     (he : code = filled bytes σ (tree.flat [])) {t : Nat} {s : List Instr}
-    (hs : tree.get? t = some s) (hjd : startsJD s = true) (ht : t < 2 ^ 256) :
-    (D_J code 0).contains (UInt256.ofNat t) = true :=
-  he ▸ (h.jumpdest_iff_nat σ ht).mpr ⟨s, mem_of_lookup (tree_get h t ▸ hs), hjd⟩
+    (hs : tree.get? t = some s) (hjd : startsJD s = true) :
+    isValidJumpDest (validJumpDestinations code) t = true :=
+  he ▸ (h.jumpdest_iff σ t).mpr ⟨s, mem_of_lookup (tree_get h t ▸ hs), hjd⟩
 
 /-! ## Code followed by other data -/
-
-/-- The side conditions for code followed by other data: the sections before `lim` end inside the
-code, and the code size fits in 64 bits. -/
-def tailCheck (table : List (Nat × List Instr)) (len lim : Nat) : Bool :=
-  insideCheck table len lim && decide (len < 2 ^ 64)
 
 /-- A section before `lim` decodes in `code ++ x`, for any `x`. -/
 theorem decodes_appended_tree (h : Checked bytes (tree.flat []))
     (he : code = filled bytes σ (tree.flat [])) {lim : Nat}
-    (hin : tailCheck (tree.flat []) bytes.length lim = true) (x : ByteArray) {t : Nat}
-    {s : List Instr} (hs : tree.get? t = some s) (ht : t < lim) :
-    Decodes (code ++ x) σ (UInt256.ofNat t) s := by
-  simp only [tailCheck, Bool.and_eq_true, decide_eq_true_eq] at hin
-  exact he ▸ (Checked.decodes_appended h σ x hin.1 hin.2 (tree_get h t ▸ hs) ht).word
+    (hin : insideCheck (tree.flat []) bytes.length lim = true) (x : ByteArray) {F fork : Fork}
+    (hF : F ≤ fork) {t : Nat} {s : List Instr} (hs : tree.get? t = some s) (ht : t < lim)
+    (hsince : sinceLe F s = true) :
+    Decodes fork (code ++ x) σ t s :=
+  decodes_of_along hF (he ▸ Checked.decodes_appended h σ x hin (tree_get h t ▸ hs) ht) hsince
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination of `code ++
 x`, for any `x`. -/
 theorem jumpdest_appended_tree (h : Checked bytes (tree.flat []))
     (he : code = filled bytes σ (tree.flat [])) (x : ByteArray) {t : Nat} {s : List Instr}
-    (hs : tree.get? t = some s) (hjd : startsJD s = true) (ht : t < 2 ^ 256) :
-    (D_J (code ++ x) 0).contains (UInt256.ofNat t) = true :=
-  he ▸ Checked.jumpdest_appended h σ x ht (mem_of_lookup (tree_get h t ▸ hs)) hjd
+    (hs : tree.get? t = some s) (hjd : startsJD s = true) :
+    isValidJumpDest (validJumpDestinations (code ++ x)) t = true :=
+  he ▸ Checked.jumpdest_appended h σ x (mem_of_lookup (tree_get h t ▸ hs)) hjd
+
+/-- Inside `code`, a valid jump destination of `code ++ x` is a lookup in the tree. -/
+theorem isValidJumpDest_appended_tree (h : Checked code.data.toList (tree.flat [])) (x : ByteArray)
+    {t : Nat} (ht : t < code.size) :
+    isValidJumpDest (validJumpDestinations (code ++ x)) t = ((tree.get? t).map startsJD).getD false :=
+  (isValidJumpDest_append_of_lt code x ht).trans (isValidJumpDest_tree h t)
 
 /-- The section at `lim` exists and its first `k` instructions end inside the code. -/
 def lastCheck (tree : Tree) (len lim k : Nat) : Bool :=
@@ -90,14 +177,14 @@ def lastCheck (tree : Tree) (len lim k : Nat) : Bool :=
 
 /-- The first `k` instructions of the section at `lim` decode in `code ++ x`, for any `x`. -/
 theorem decodes_last_tree (h : Checked bytes (tree.flat []))
-    (he : code = filled bytes σ (tree.flat [])) {lim : Nat}
-    (hin : tailCheck (tree.flat []) bytes.length lim = true) {k : Nat}
-    (hk : lastCheck tree bytes.length lim k = true) (x : ByteArray) :
-    Decodes (code ++ x) σ (UInt256.ofNat lim) (((tree.get? lim).getD []).take k) := by
-  simp only [tailCheck, Bool.and_eq_true, decide_eq_true_eq] at hin
+    (he : code = filled bytes σ (tree.flat [])) {lim k : Nat}
+    (hk : lastCheck tree bytes.length lim k = true) (x : ByteArray) {F fork : Fork}
+    (hF : F ≤ fork) (hsince : sinceLe F (((tree.get? lim).getD []).take k) = true) :
+    Decodes fork (code ++ x) σ lim (((tree.get? lim).getD []).take k) := by
   simp only [lastCheck, Bool.and_eq_true, decide_eq_true_eq, Option.isSome_iff_exists] at hk
   obtain ⟨⟨s, hs⟩, hle⟩ := hk
-  rw [hs, Option.getD_some] at hle ⊢
-  exact he ▸ (Checked.decodes_appended_take h σ x hin.2 (tree_get h lim ▸ hs) k rfl hle).word
+  rw [hs, Option.getD_some] at hle hsince ⊢
+  exact decodes_of_along hF
+    (he ▸ Checked.decodes_appended_take h σ x (tree_get h lim ▸ hs) k rfl hle) hsince
 
 end Reasoning.Disassembly

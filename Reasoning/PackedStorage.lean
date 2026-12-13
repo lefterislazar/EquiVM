@@ -3,10 +3,14 @@ import Reasoning.Storage
 /-!
 # Packed storage helpers
 
-Shared uint48 and boolean field updates, including their byte-level storage semantics.
+Shared uint48 and boolean field updates, and their storage semantics.  Stele reads and writes a
+packed field numerically (`storageLocLoad_none`, `storageLocStore_none`, `replaceBytes_toNat`), so
+each store lemma is the word arithmetic of the masks that solc's bytecode applies.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Reach
+open ABI EthLib.Base EthLib.Execution.Evm Stele
+open EthLib.Execution.State (TransactionState)
+open Reasoning.Reach (solcSlotWord solcSlotWordAt)
 
 set_option autoImplicit false
 set_option maxRecDepth 2000000
@@ -20,208 +24,135 @@ def packedUInt48StorageType : StorageType := .elem (.int packedUInt48Int)
 def packedUInt256StorageType : StorageType := .elem (.int (.uint ⟨256, by decide⟩))
 def packedAddressStorageType : StorageType := .elem .address
 
-def packedUInt48Loc (slot : UInt256) (offset : Fin 32)
+def packedUInt48Loc (slot : U256) (offset : Fin 32)
     (hbound : offset.val + 6 - 1 < 32) : StorageLoc :=
   { slot := slot, offset := offset, size := 6, hbound := hbound, type := .int packedUInt48Int }
 
-def packedBoolLocAt (slot : UInt256) (offset : Fin 32) : StorageLoc :=
+def packedBoolLocAt (slot : U256) (offset : Fin 32) : StorageLoc :=
   { slot := slot, offset := offset, size := 1, hbound := by omega, type := .bool }
 
-abbrev uint48Mask : UInt256 :=
-  ⟨0xffffffffffff⟩
+abbrev uint48Mask : U256 :=
+  (0xffffffffffff : U256)
 
-def uint48Offset0Word (slot : UInt256) (σ : AccountMap) (I : ExecutionEnv) :
-    UInt256 :=
-  UInt256.land (solcSlotWordAt slot σ I) uint48Mask
+theorem uint48Mask_toNat : uint48Mask.toNat = 2 ^ 48 - 1 := rfl
 
-def uint48Offset6Word (slot : UInt256) (σ : AccountMap) (I : ExecutionEnv) :
-    UInt256 :=
-  UInt256.land uint48Mask
-    (UInt256.div (solcSlotWordAt slot σ I) (UInt256.ofNat (256 ^ 6)))
+variable {fork : Fork}
 
-def uint48Offset20Word (slot : UInt256) (σ : AccountMap) (I : ExecutionEnv) :
-    UInt256 :=
-  UInt256.land uint48Mask
-    (UInt256.div (solcSlotWordAt slot σ I) (UInt256.ofNat (256 ^ 20)))
+def uint48Offset0Word (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  bitwiseAnd (solcSlotWordAt slot σ I) uint48Mask
 
-def uint48Offset26Word (slot : UInt256) (σ : AccountMap) (I : ExecutionEnv) :
-    UInt256 :=
-  UInt256.land uint48Mask
-    (UInt256.div (solcSlotWordAt slot σ I) (UInt256.ofNat (256 ^ 26)))
+def uint48Offset6Word (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  bitwiseAnd uint48Mask (div (solcSlotWordAt slot σ I) (BitVec.ofNat 256 (256 ^ 6)))
 
-theorem uint48Masked_lt (w : UInt256) :
-    (UInt256.land w uint48Mask).toNat < EVM.twoPow 48 := by
-  show Nat.land w.toNat uint48Mask.toNat % UInt256.size < EVM.twoPow 48
-  have hle := nat_land_le_right w.toNat uint48Mask.toNat
-  have hltSize : Nat.land w.toNat uint48Mask.toNat < UInt256.size :=
-    lt_of_le_of_lt hle (by decide)
-  rw [Nat.mod_eq_of_lt hltSize]
-  exact lt_of_le_of_lt hle (by decide)
+def uint48Offset20Word (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  bitwiseAnd uint48Mask (div (solcSlotWordAt slot σ I) (BitVec.ofNat 256 (256 ^ 20)))
 
-theorem uint48Mask_clean_of_canonical {w : UInt256}
+def uint48Offset26Word (slot : U256) (σ : TransactionState) (I : Message fork) : U256 :=
+  bitwiseAnd uint48Mask (div (solcSlotWordAt slot σ I) (BitVec.ofNat 256 (256 ^ 26)))
+
+theorem uint48Masked_toNat (w : U256) : (bitwiseAnd w uint48Mask).toNat = w.toNat % 2 ^ 48 := by
+  rw [uland_toNat, uint48Mask_toNat, Nat.and_two_pow_sub_one_eq_mod]
+
+theorem uint48Masked_lt (w : U256) :
+    (bitwiseAnd w uint48Mask).toNat < EVM.twoPow 48 := by
+  rw [uint48Masked_toNat, EVM.twoPow]
+  exact Nat.mod_lt _ (by decide)
+
+theorem uint48Mask_clean_of_canonical {w : U256}
     (h : w.toNat < EVM.twoPow 48) :
-    UInt256.land w uint48Mask = w := by
-  apply u256_inj
-  change Nat.land w.toNat (2 ^ 48 - 1) % UInt256.size = w.toNat
-  have h' : w.toNat < 2 ^ 48 := by
-    simpa [EVM.twoPow] using h
-  rw [nat_land_mask_eq_mod]
-  rw [Nat.mod_eq_of_lt h']
-  exact Nat.mod_eq_of_lt (lt_trans h (by decide))
+    bitwiseAnd w uint48Mask = w := by
+  apply BitVec.eq_of_toNat_eq
+  rw [uint48Masked_toNat]
+  exact Nat.mod_eq_of_lt h
 
-theorem uint48Mask_clean (w : UInt256) :
-    UInt256.land (UInt256.land w uint48Mask) uint48Mask =
-      UInt256.land w uint48Mask :=
+theorem uint48Mask_clean (w : U256) :
+    bitwiseAnd (bitwiseAnd w uint48Mask) uint48Mask =
+      bitwiseAnd w uint48Mask :=
   uint48Mask_clean_of_canonical (uint48Masked_lt w)
 
-theorem storageLocLoad_uint48_offset0 (evm : EVM.State) (slot : UInt256) :
-    storageLocLoad evm (packedUInt48Loc slot ⟨0, by decide⟩ (by decide)) =
-      .int (Int.ofNat (UInt256.land
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-        uint48Mask).toNat) := by
-  simpa [packedUInt48Loc, uint48Mask] using
-    storageLocLoad_uint_offset0 evm slot ⟨6, by decide⟩ ⟨48, by decide⟩
-      (hbound := by decide) (by decide) (by decide)
+theorem storageLocLoad_uint48_offset0 (s : SlotMap) (slot : U256) :
+    storageLocLoad s (packedUInt48Loc slot ⟨0, by decide⟩ (by decide)) =
+      .int (Int.ofNat (bitwiseAnd (s.load slot) uint48Mask).toNat) :=
+  storageLocLoad_uint_offset0 s slot ⟨6, by decide⟩ ⟨48, by decide⟩
+    (hbound := by decide) (by decide) (by decide)
 
-theorem storageLocLoad_uint48_offset6 (evm : EVM.State) (slot : UInt256) :
-    storageLocLoad evm (packedUInt48Loc slot ⟨6, by decide⟩ (by decide)) =
-      .int (Int.ofNat (UInt256.land
-        (UInt256.div (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-          (UInt256.ofNat (256 ^ 6)))
-        uint48Mask).toNat) := by
-  simpa [packedUInt48Loc, uint48Mask] using
-    storageLocLoad_uint_offset evm slot ⟨6, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
-      (hbound := by decide) (by decide) (by decide) (by decide)
+theorem storageLocLoad_uint48_offset6 (s : SlotMap) (slot : U256) :
+    storageLocLoad s (packedUInt48Loc slot ⟨6, by decide⟩ (by decide)) =
+      .int (Int.ofNat (bitwiseAnd
+        (div (s.load slot) (BitVec.ofNat 256 (256 ^ 6))) uint48Mask).toNat) :=
+  storageLocLoad_uint_offset s slot ⟨6, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
+    (hbound := by decide) (by decide) (by decide) (by decide)
 
-theorem storageLocLoad_uint48_offset20 (evm : EVM.State) (slot : UInt256) :
-    storageLocLoad evm (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) =
-      .int (Int.ofNat (UInt256.land
-        (UInt256.div (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-          (UInt256.ofNat (256 ^ 20)))
-        uint48Mask).toNat) := by
-  simpa [packedUInt48Loc, uint48Mask] using
-    storageLocLoad_uint_offset evm slot ⟨20, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
-      (hbound := by decide) (by decide) (by decide) (by decide)
+theorem storageLocLoad_uint48_offset20 (s : SlotMap) (slot : U256) :
+    storageLocLoad s (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) =
+      .int (Int.ofNat (bitwiseAnd
+        (div (s.load slot) (BitVec.ofNat 256 (256 ^ 20))) uint48Mask).toNat) :=
+  storageLocLoad_uint_offset s slot ⟨20, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
+    (hbound := by decide) (by decide) (by decide) (by decide)
 
-theorem storageLocLoad_uint48_offset26 (evm : EVM.State) (slot : UInt256) :
-    storageLocLoad evm (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) =
-      .int (Int.ofNat (UInt256.land
-        (UInt256.div (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-          (UInt256.ofNat (256 ^ 26)))
-        uint48Mask).toNat) := by
-  simpa [packedUInt48Loc, uint48Mask] using
-    storageLocLoad_uint_offset evm slot ⟨26, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
-      (hbound := by decide) (by decide) (by decide) (by decide)
+theorem storageLocLoad_uint48_offset26 (s : SlotMap) (slot : U256) :
+    storageLocLoad s (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) =
+      .int (Int.ofNat (bitwiseAnd
+        (div (s.load slot) (BitVec.ofNat 256 (256 ^ 26))) uint48Mask).toNat) :=
+  storageLocLoad_uint_offset s slot ⟨26, by decide⟩ ⟨6, by decide⟩ ⟨48, by decide⟩
+    (hbound := by decide) (by decide) (by decide) (by decide)
 
-theorem wordOfInt_emod_uint48 (w : UInt256) :
-    EVM.wordOfInt (Int.ofNat w.toNat % packedUInt48Modulus) =
-      UInt256.land w uint48Mask := by
-  have hnonneg : 0 ≤ Int.ofNat w.toNat % packedUInt48Modulus := by
-    exact Int.emod_nonneg _ (by norm_num [packedUInt48Modulus])
-  have hcast : ((w.toNat % 2 ^ 48 : Nat) : Int) =
-      Int.ofNat w.toNat % packedUInt48Modulus := by
-    norm_num [packedUInt48Modulus, Int.natCast_mod]
-  have htoNat : (Int.ofNat w.toNat % packedUInt48Modulus).toNat = w.toNat % 2 ^ 48 := by
-    have h := congrArg Int.toNat hcast
-    simpa using h.symm
-  rw [wordOfInt_nonneg _ hnonneg]
-  apply u256_inj
-  change (Int.ofNat w.toNat % packedUInt48Modulus).toNat % EVM.twoPow 256 =
-    (UInt256.land w uint48Mask).toNat
-  rw [htoNat]
-  rw [u256_land_toNat]
-  change w.toNat % 2 ^ 48 % EVM.twoPow 256 =
-    Nat.land w.toNat (2 ^ 48 - 1) % UInt256.size
-  rw [nat_land_mask_eq_mod]
-  simp [EVM.twoPow, UInt256.size]
+theorem wordOfInt_emod_uint48 (w : U256) :
+    U256.fromSigned (Int.ofNat w.toNat % packedUInt48Modulus) =
+      bitwiseAnd w uint48Mask := by
+  have hcast : Int.ofNat w.toNat % packedUInt48Modulus = ((w.toNat % 2 ^ 48 : Nat) : Int) := by
+    simp [packedUInt48Modulus, Int.natCast_mod]
+  rw [hcast]
+  apply BitVec.eq_of_toNat_eq
+  rw [uint48Masked_toNat]
+  simp only [U256.fromSigned, BitVec.ofInt_natCast, BitVec.toNat_ofNat]
+  exact Nat.mod_eq_of_lt (lt_trans (Nat.mod_lt _ (by decide)) (by decide))
 
-def setUint48Offset0Word (old data : UInt256) : UInt256 :=
-  UInt256.lor (UInt256.land old (UInt256.lnot uint48Mask))
-    (UInt256.land data uint48Mask)
+theorem valueToWord_uint48 (data : U256) :
+    valueToWord (.int (Int.ofNat data.toNat % packedUInt48Modulus)) =
+      some (bitwiseAnd data uint48Mask) := by
+  simp only [valueToWord, pure, wordOfInt_emod_uint48]
 
-theorem setUint48Offset0Word_toNat (old data : UInt256) :
+theorem valueToWord_int_zero : valueToWord (.int 0) = some 0 := rfl
+
+def setUint48Offset0Word (old data : U256) : U256 :=
+  bitwiseOr (bitwiseAnd old (bitwiseNot uint48Mask)) (bitwiseAnd data uint48Mask)
+
+theorem setUint48Offset0Word_toNat (old data : U256) :
     (setUint48Offset0Word old data).toNat =
-      (UInt256.land data uint48Mask).toNat + (old.toNat / 2 ^ 48) * 2 ^ 48 := by
+      (bitwiseAnd data uint48Mask).toNat + (old.toNat / 2 ^ 48) * 2 ^ 48 := by
   unfold setUint48Offset0Word
-  rw [u256_lor_toNat]
-  have hhighMask :
-      UInt256.lnot uint48Mask = UInt256.ofNat ((2 : Nat) ^ 256 - 2 ^ 48) := by
-    decide
-  rw [hhighMask]
-  rw [u256_land_comm old (UInt256.ofNat ((2 : Nat) ^ 256 - 2 ^ 48))]
-  rw [u256_land_high_mask_toNat old 48 (by norm_num)]
-  rw [nat_lor_comm]
-  have hlow : (UInt256.land data uint48Mask).toNat < 2 ^ 48 := by
-    simpa [uint48Mask, EVM.twoPow] using uint48Masked_lt data
-  rw [nat_lor_shift_add _ _ 48 hlow]
-  have hsumLt :
-      (UInt256.land data uint48Mask).toNat + old.toNat / 2 ^ 48 * 2 ^ 48 <
-        UInt256.size := by
-    have hq : old.toNat / 2 ^ 48 < 2 ^ 208 := by
-      apply Nat.div_lt_of_lt_mul
-      rw [show 2 ^ 48 * 2 ^ 208 = (2 : Nat) ^ 256 by norm_num]
-      change old.val.val < 2 ^ 256
-      exact old.val.isLt
-    have hlowle : (UInt256.land data uint48Mask).toNat ≤ 2 ^ 48 - 1 :=
-      Nat.le_pred_of_lt hlow
-    have hqle : old.toNat / 2 ^ 48 ≤ 2 ^ 208 - 1 := Nat.le_pred_of_lt hq
-    have hqterm : old.toNat / 2 ^ 48 * 2 ^ 48 ≤ (2 ^ 208 - 1) * 2 ^ 48 :=
-      Nat.mul_le_mul_right _ hqle
-    have hmax : (2 ^ 48 - 1) + (2 ^ 208 - 1) * 2 ^ 48 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  rw [Nat.mod_eq_of_lt hsumLt]
+  have hnot : (bitwiseNot uint48Mask).toNat = 2 ^ 256 - 2 ^ 48 := by decide
+  rw [u256_lor_toNat_exact, uland_toNat old, hnot, land_clearLow _ 48 (by norm_num) old.isLt,
+    Nat.lor_comm, uint48Masked_toNat]
+  exact lor_shift_add _ _ 48 (Nat.mod_lt _ (by decide))
 
-theorem storageLocStore_uint48_offset0_word (evm : EVM.State) (slot data : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨0, by decide⟩ (by decide))
+theorem storageLocStore_uint48_offset0_word (s : SlotMap) (slot data : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨0, by decide⟩ (by decide))
         (.int (Int.ofNat data.toNat % packedUInt48Modulus)) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setUint48Offset0Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-          data)) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, wordOfInt_emod_uint48, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  show fromBytes'
-      (List.take (0 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((0 : Fin 32).val + (6 : Fin 33).val) _) =
-      (setUint48Offset0Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-        data).toNat
-  rw [show (0 : Fin 32).val = 0 from rfl, show (6 : Fin 33).val = 6 from rfl,
-    List.take_zero, List.nil_append]
-  rw [fromBytes'_append]
-  rw [fromBytes'_take_wordLE_land_mask _ 6 (by norm_num)]
-  rw [fromBytes'_drop_wordLE]
-  have hlen6 :
-      ((EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).1.take 6).length =
-        6 := by
-    rw [List.length_take,
-      (EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).2]
-    norm_num
-  rw [hlen6]
-  rw [show 2 ^ (8 * 6) = (2 : Nat) ^ 48 by norm_num]
-  rw [show 256 ^ 6 = (2 : Nat) ^ 48 by norm_num]
-  rw [setUint48Offset0Word_toNat]
-  have hclean : UInt256.land (UInt256.land data uint48Mask)
-      (UInt256.ofNat (2 ^ 48 - 1)) = UInt256.land data uint48Mask := by
-    simpa [uint48Mask] using uint48Mask_clean data
-  rw [hclean]
-  ring
+      some (s.store slot (setUint48Offset0Word (s.load slot) data)) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_uint48]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 0 6 (by decide)).trans ?_
+  rw [setUint48Offset0Word_toNat, uint48Masked_toNat]
+  have hx := (s.load slot).isLt
+  simp only [Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-abbrev uint48Offset6Mask : UInt256 :=
-  UInt256.ofNat ((2 : Nat) ^ 96 - 2 ^ 48)
+abbrev uint48Offset6Mask : U256 :=
+  BitVec.ofNat 256 ((2 : Nat) ^ 96 - 2 ^ 48)
 
-def setUint48Offset6Word (old data : UInt256) : UInt256 :=
-  UInt256.lor (UInt256.land old (UInt256.lnot uint48Offset6Mask))
-    (UInt256.mul (UInt256.land data uint48Mask) (UInt256.ofNat (2 ^ 48)))
+def setUint48Offset6Word (old data : U256) : U256 :=
+  bitwiseOr (bitwiseAnd old (bitwiseNot uint48Offset6Mask))
+    (((bitwiseAnd data uint48Mask) * (BitVec.ofNat 256 (2 ^ 48))))
 
 theorem natLandKeepLow48High96 (n : Nat) (hn : n < 2 ^ 256) :
-    Nat.land n (Nat.lor (2 ^ 48 - 1) (((2 : Nat) ^ (256 - 96) - 1) <<< 96)) =
-      Nat.lor (n % 2 ^ 48) ((n / 2 ^ 96) * 2 ^ 96) := by
+    n &&& ((2 ^ 48 - 1) ||| (((2 : Nat) ^ (256 - 96) - 1) <<< 96)) =
+      (n % 2 ^ 48) ||| ((n / 2 ^ 96) * 2 ^ 96) := by
   apply Nat.eq_of_testBit_eq
   intro i
-  change (n &&& ((2 ^ 48 - 1) ||| (((2 : Nat) ^ (256 - 96) - 1) <<< 96))).testBit i =
-    ((n % 2 ^ 48) ||| ((n / 2 ^ 96) * 2 ^ 96)).testBit i
   rw [Nat.testBit_and, Nat.testBit_or, Nat.testBit_or]
   rw [Nat.testBit_mod_two_pow]
   rw [show (n / 2 ^ 96) * 2 ^ 96 = (n / 2 ^ 96) <<< 96 by rw [Nat.shiftLeft_eq]]
@@ -247,310 +178,146 @@ theorem natLandKeepLow48High96 (n : Nat) (hn : n < 2 ^ 256) :
           exact lt_of_lt_of_le hq (Nat.pow_le_pow_right (by norm_num) (by omega))
         exact Nat.testBit_lt_two_pow hpow
 
-theorem setUint48Offset6Word_toNat (old data : UInt256) :
+/-- `low ||| high * 2^m ||| mid * 2^k` is a sum when the parts do not overlap. -/
+private theorem lor3_eq_add (low mid high k m : Nat) (hlow : low < 2 ^ k)
+    (hmid : low + mid * 2 ^ k < 2 ^ m) :
+    (low ||| high * 2 ^ m) ||| mid * 2 ^ k = low + mid * 2 ^ k + high * 2 ^ m := by
+  rw [Nat.or_assoc, Nat.or_comm (high * 2 ^ m), ← Nat.or_assoc, lor_shift_add _ _ _ hlow,
+    lor_shift_add _ _ _ hmid]
+
+theorem setUint48Offset6Word_toNat (old data : U256) :
     (setUint48Offset6Word old data).toNat =
       old.toNat % 2 ^ 48 +
-        (UInt256.land data uint48Mask).toNat * 2 ^ 48 +
+        (bitwiseAnd data uint48Mask).toNat * 2 ^ 48 +
         (old.toNat / 2 ^ 96) * 2 ^ 96 := by
   unfold setUint48Offset6Word
-  rw [u256_lor_toNat]
-  have hnot : UInt256.lnot uint48Offset6Mask =
-      UInt256.ofNat (Nat.lor (2 ^ 48 - 1) (((2 : Nat) ^ (256 - 96) - 1) <<< 96)) := by
+  rw [u256_lor_toNat_exact]
+  have hnot : (bitwiseNot uint48Offset6Mask).toNat =
+      (2 ^ 48 - 1) ||| (((2 : Nat) ^ (256 - 96) - 1) <<< 96) := by
     decide
-  have hcleared : (UInt256.land old (UInt256.lnot uint48Offset6Mask)).toNat =
-      Nat.lor (old.toNat % 2 ^ 48) ((old.toNat / 2 ^ 96) * 2 ^ 96) := by
-    rw [hnot, u256_land_toNat]
-    change Nat.land old.toNat
-        (Nat.lor (2 ^ 48 - 1) (((2 : Nat) ^ (256 - 96) - 1) <<< 96)) %
-        UInt256.size = _
-    have hmaskLt :
-        Nat.lor (2 ^ 48 - 1) (((2 : Nat) ^ (256 - 96) - 1) <<< 96) <
-          UInt256.size := by
-      decide
-    have hlandLt : Nat.land old.toNat
-        (Nat.lor (2 ^ 48 - 1) (((2 : Nat) ^ (256 - 96) - 1) <<< 96)) <
-          UInt256.size :=
-      lt_of_le_of_lt (nat_land_le_right _ _) hmaskLt
-    rw [natLandKeepLow48High96 old.toNat (by
-      change old.val.val < UInt256.size
-      exact old.val.isLt)] at hlandLt ⊢
-    exact Nat.mod_eq_of_lt hlandLt
-  rw [hcleared]
-  have hdataMul : (UInt256.mul (UInt256.land data uint48Mask)
-      (UInt256.ofNat (2 ^ 48))).toNat =
-      (UInt256.land data uint48Mask).toNat * 2 ^ 48 := by
-    rw [u256_mul_toNat]
-    rw [show (UInt256.ofNat (2 ^ 48)).toNat = 2 ^ 48 by decide]
-    apply Nat.mod_eq_of_lt
-    have hlow : (UInt256.land data uint48Mask).toNat < 2 ^ 48 := by
-      simpa [uint48Mask, EVM.twoPow] using uint48Masked_lt data
-    exact lt_trans (Nat.mul_lt_mul_of_pos_right hlow (by norm_num))
-      (by norm_num [UInt256.size])
-  rw [hdataMul]
-  let low := old.toNat % 2 ^ 48
-  let mid := (UInt256.land data uint48Mask).toNat
-  let high := old.toNat / 2 ^ 96
-  change Nat.lor (Nat.lor low (high * 2 ^ 96)) (mid * 2 ^ 48) % UInt256.size =
-    low + mid * 2 ^ 48 + high * 2 ^ 96
-  have hlowLt : low < 2 ^ 48 :=
-    Nat.mod_lt _ (by norm_num)
-  have hmidLt : mid < 2 ^ 48 := by
-    simpa [mid, uint48Mask, EVM.twoPow] using uint48Masked_lt data
-  have hlowMidLt : low + mid * 2 ^ 48 < 2 ^ 96 := by
-    have hlowLe : low ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hlowLt
-    have hmidLe : mid ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hmidLt
-    have hmidTerm : mid * 2 ^ 48 ≤ (2 ^ 48 - 1) * 2 ^ 48 :=
-      Nat.mul_le_mul_right _ hmidLe
-    have hmax : (2 ^ 48 - 1) + (2 ^ 48 - 1) * 2 ^ 48 < 2 ^ 96 := by
-      norm_num [Nat.pow_add]
-    omega
-  have hhighLt : high < 2 ^ 160 := by
-    apply Nat.div_lt_of_lt_mul
-    norm_num [high]
-    change old.val.val < UInt256.size
-    exact old.val.isLt
-  have hsumLt : low + mid * 2 ^ 48 + high * 2 ^ 96 < UInt256.size := by
-    have hlowMidLe : low + mid * 2 ^ 48 ≤ 2 ^ 96 - 1 := Nat.le_pred_of_lt hlowMidLt
-    have hhighLe : high ≤ 2 ^ 160 - 1 := Nat.le_pred_of_lt hhighLt
-    have hhighTerm : high * 2 ^ 96 ≤ (2 ^ 160 - 1) * 2 ^ 96 :=
-      Nat.mul_le_mul_right _ hhighLe
-    have hmax : (2 ^ 96 - 1) + (2 ^ 160 - 1) * 2 ^ 96 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  have hlorReorder : Nat.lor (Nat.lor low (high * 2 ^ 96)) (mid * 2 ^ 48) =
-      Nat.lor low (Nat.lor (mid * 2 ^ 48) (high * 2 ^ 96)) := by
-    calc
-      Nat.lor (Nat.lor low (high * 2 ^ 96)) (mid * 2 ^ 48) =
-          Nat.lor low (Nat.lor (high * 2 ^ 96) (mid * 2 ^ 48)) := by
-            exact Nat.lor_assoc low (high * 2 ^ 96) (mid * 2 ^ 48)
-      _ = Nat.lor low (Nat.lor (mid * 2 ^ 48) (high * 2 ^ 96)) := by
-            exact congrArg (Nat.lor low) (Nat.lor_comm (high * 2 ^ 96) (mid * 2 ^ 48))
-  rw [hlorReorder]
-  rw [show Nat.lor low (Nat.lor (mid * 2 ^ 48) (high * 2 ^ 96)) =
-      Nat.lor (Nat.lor low (mid * 2 ^ 48)) (high * 2 ^ 96) by
-        exact (Nat.lor_assoc low (mid * 2 ^ 48) (high * 2 ^ 96)).symm]
-  rw [nat_lor_shift_add low mid 48 hlowLt]
-  rw [nat_lor_shift_add (low + mid * 2 ^ 48) high 96 hlowMidLt]
-  exact Nat.mod_eq_of_lt hsumLt
+  rw [uland_toNat old, hnot, natLandKeepLow48High96 old.toNat old.isLt, BitVec.toNat_mul,
+    show (BitVec.ofNat 256 (2 ^ 48)).toNat = 2 ^ 48 from rfl]
+  have hmid := uint48Masked_lt data
+  rw [EVM.twoPow] at hmid
+  have hlow := Nat.mod_lt old.toNat (show 0 < 2 ^ 48 by decide)
+  rw [Nat.mod_eq_of_lt (show (bitwiseAnd data uint48Mask).toNat * 2 ^ 48 < 2 ^ 256 by omega),
+    lor3_eq_add _ _ _ 48 96 hlow (by omega)]
 
-theorem storageLocStore_uint48_offset6_word (evm : EVM.State) (slot data : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨6, by decide⟩ (by decide))
+theorem storageLocStore_uint48_offset6_word (s : SlotMap) (slot data : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨6, by decide⟩ (by decide))
         (.int (Int.ofNat data.toNat % packedUInt48Modulus)) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setUint48Offset6Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-          data)) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, wordOfInt_emod_uint48, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  show fromBytes'
-      (List.take (6 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((6 : Fin 32).val + (6 : Fin 33).val) _) =
-      (setUint48Offset6Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
-        data).toNat
-  rw [show (6 : Fin 32).val = 6 from rfl, show (6 : Fin 33).val = 6 from rfl]
-  rw [fromBytes'_append, fromBytes'_append]
-  rw [fromBytes'_take_wordLE, fromBytes'_take_wordLE_land_mask _ 6 (by norm_num),
-    fromBytes'_drop_wordLE]
-  have hlenOld6 :
-      ((EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).1.take 6).length = 6 := by
-    rw [List.length_take,
-      (EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).2]
-    norm_num
-  have hlenVal6 :
-      ((EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).1.take 6).length =
-        6 := by
-    rw [List.length_take,
-      (EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).2]
-    norm_num
-  rw [List.length_append, hlenOld6, hlenVal6]
-  rw [show 2 ^ (8 * 6) = (2 : Nat) ^ 48 by norm_num]
-  rw [show 256 ^ 6 = (2 : Nat) ^ 48 by norm_num]
-  rw [show 256 ^ 12 = (2 : Nat) ^ 96 by norm_num]
-  rw [setUint48Offset6Word_toNat]
-  have hclean : UInt256.land (UInt256.land data uint48Mask)
-      (UInt256.ofNat (2 ^ 48 - 1)) = UInt256.land data uint48Mask := by
-    simpa [uint48Mask] using uint48Mask_clean data
-  rw [hclean]
-  ring
+      some (s.store slot (setUint48Offset6Word (s.load slot) data)) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_uint48]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 6 6 (by decide)).trans ?_
+  rw [setUint48Offset6Word_toNat, uint48Masked_toNat]
+  have hx := (s.load slot).isLt
+  simp only [Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-theorem clearStorage_uint256_zero {layout : StorageLayout} {evm : EVM.State}
-    {er : EvaledStorageRef} {slot : UInt256}
+theorem clearStorage_uint256_zero {layout : StorageLayout} {s : SlotMap}
+    {er : EvaledStorageRef} {slot : U256}
     (hloc : layout er = some (.leaf (uint256Loc slot))) :
-    solidityClearStorage? layout evm er packedUInt256StorageType =
-      .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot ⟨0⟩) := by
+    solidityClearStorage? layout s er packedUInt256StorageType =
+      .ok (s.store slot (0 : U256)) := by
   simp only [solidityClearStorage?, packedUInt256StorageType, solidityLeafLoc?, hloc,
     EvalResult.ofOption, EvalResult.bind, bind]
   change EvalResult.ofOption EvalError.storageError
-      (storageLocStore evm (uint256Loc slot) (.int (Int.ofNat (⟨0⟩ : UInt256).toNat))) =
-    .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot ⟨0⟩)
-  rw [storageLocStore_uint256 evm slot (⟨0⟩ : UInt256)]
+      (storageLocStore s (uint256Loc slot) (.int (Int.ofNat (0 : U256).toNat))) =
+    .ok (s.store slot (0 : U256))
+  rw [storageLocStore_uint256 s slot (0 : U256)]
   rfl
 
-theorem storageLocStore_addr_zero (evm : EVM.State) (slot : UInt256) :
-    storageLocStore evm (addressOffset0Loc slot) (.int 0) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setAddressOffset0Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) ⟨0⟩)) :=
-          by
-  unfold storageLocStore storageLocWriteWord addressOffset0Loc
-  simp only [valueToWord, Reasoning.Theory.wordOfInt_zero, bind, Option.bind]
-  have hvlen := (EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).2
-  congr 2
-  apply u256_inj
-  show fromBytes'
-      (List.take (0 : Fin 32).val _ ++ List.take (20 : Fin 33).val _
-        ++ List.drop ((0 : Fin 32).val + (20 : Fin 33).val) _) =
-        (setAddressOffset0Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) (⟨0⟩ : UInt256)).toNat
-  rw [show (0 : Fin 32).val = 0 from rfl, show (20 : Fin 33).val = 20 from rfl,
-    List.take_zero, List.nil_append]
-  rw [fromBytes'_append, fromBytes'_take20_wordLE_solcAddrMask, fromBytes'_drop_wordLE]
-  have hclean : (UInt256.land (⟨0⟩ : UInt256) solcAddrMask).toNat = (0 : Nat) := by
-    decide
-  rw [hclean]
-  have hlen20 :
-      ((EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).1.take 20).length = 20 := by
-    rw [List.length_take, hvlen]
-    norm_num
-  rw [hlen20]
-  rw [show 2 ^ (8 * 20) = 2 ^ 160 by norm_num]
-  rw [show 256 ^ 20 = 2 ^ 160 by norm_num]
+theorem storageLocStore_addr_zero (s : SlotMap) (slot : U256) :
+    storageLocStore s (addressOffset0Loc slot) (.int 0) =
+      some (s.store slot (setAddressOffset0Word (s.load slot) (0 : U256))) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_int_zero]
+  simp only [addressOffset0Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 0 20 (by decide)).trans ?_
   rw [setAddressOffset0Word_toNat _ _ (by decide)]
-  rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]
-  ring
+  have h0 : (0 : U256).toNat = 0 := rfl
+  have hx := (s.load slot).isLt
+  simp only [h0, Fin.val_zero, Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-theorem clearStorage_addr_zero {layout : StorageLayout} {evm : EVM.State}
-    {er : EvaledStorageRef} {slot : UInt256}
+theorem clearStorage_addr_zero {layout : StorageLayout} {s : SlotMap}
+    {er : EvaledStorageRef} {slot : U256}
     (hloc : layout er = some (.leaf (addressOffset0Loc slot))) :
-    solidityClearStorage? layout evm er packedAddressStorageType =
-      .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setAddressOffset0Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) ⟨0⟩)) :=
-          by
+    solidityClearStorage? layout s er packedAddressStorageType =
+      .ok (s.store slot (setAddressOffset0Word (s.load slot) (0 : U256))) := by
   simp only [solidityClearStorage?, packedAddressStorageType, solidityLeafLoc?, hloc,
     EvalResult.ofOption, EvalResult.bind, bind]
   change EvalResult.ofOption EvalError.storageError
-      (storageLocStore evm (addressOffset0Loc slot) (.int (Int.ofNat (⟨0⟩ : UInt256).toNat))) =
-    .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-      (setAddressOffset0Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) ⟨0⟩))
-  rw [show (Int.ofNat (⟨0⟩ : UInt256).toNat) = 0 from rfl]
-  rw [storageLocStore_addr_zero]
+      (storageLocStore s (addressOffset0Loc slot) (.int (Int.ofNat (0 : U256).toNat))) =
+    .ok (s.store slot (setAddressOffset0Word (s.load slot) (0 : U256)))
+  rw [show (Int.ofNat (0 : U256).toNat) = 0 from rfl, storageLocStore_addr_zero]
   rfl
 
-def clearUint48Offset20Word (old : UInt256) : UInt256 :=
-  UInt256.ofNat (old.toNat % 2 ^ 160 + old.toNat / 2 ^ 208 * 2 ^ 208)
+def clearUint48Offset20Word (old : U256) : U256 :=
+  BitVec.ofNat 256 (old.toNat % 2 ^ 160 + old.toNat / 2 ^ 208 * 2 ^ 208)
 
-def clearUint48Offset26Word (old : UInt256) : UInt256 :=
-  UInt256.ofNat (old.toNat % 2 ^ 208)
+def clearUint48Offset26Word (old : U256) : U256 :=
+  BitVec.ofNat 256 (old.toNat % 2 ^ 208)
 
-def setUint48Offset26Word (old data : UInt256) : UInt256 :=
-  UInt256.ofNat
-    (old.toNat % 2 ^ 208 + (UInt256.land data uint48Mask).toNat * 2 ^ 208)
+def setUint48Offset26Word (old data : U256) : U256 :=
+  BitVec.ofNat 256
+    (old.toNat % 2 ^ 208 + (bitwiseAnd data uint48Mask).toNat * 2 ^ 208)
 
-def setUint48Offset20Word (old data : UInt256) : UInt256 :=
-  UInt256.ofNat
-    (old.toNat % 2 ^ 160 + (UInt256.land data uint48Mask).toNat * 2 ^ 160 +
+def setUint48Offset20Word (old data : U256) : U256 :=
+  BitVec.ofNat 256
+    (old.toNat % 2 ^ 160 + (bitwiseAnd data uint48Mask).toNat * 2 ^ 160 +
       old.toNat / 2 ^ 208 * 2 ^ 208)
 
-theorem clearUint48Offset20Word_toNat (old : UInt256) :
+theorem clearUint48Offset20Word_toNat (old : U256) :
     (clearUint48Offset20Word old).toNat =
       old.toNat % 2 ^ 160 + old.toNat / 2 ^ 208 * 2 ^ 208 := by
   unfold clearUint48Offset20Word
-  have hsumLt : old.toNat % 2 ^ 160 + old.toNat / 2 ^ 208 * 2 ^ 208 < UInt256.size := by
-    have hlow : old.toNat % 2 ^ 160 < 2 ^ 160 := Nat.mod_lt _ (by norm_num)
-    have hhigh : old.toNat / 2 ^ 208 < 2 ^ 48 := by
-      apply Nat.div_lt_of_lt_mul
-      rw [show 2 ^ 208 * 2 ^ 48 = (2 : Nat) ^ 256 by norm_num]
-      change old.val.val < UInt256.size
-      exact old.val.isLt
-    have hlowLe : old.toNat % 2 ^ 160 ≤ 2 ^ 160 - 1 := Nat.le_pred_of_lt hlow
-    have hhighLe : old.toNat / 2 ^ 208 ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hhigh
-    have hhighTerm : old.toNat / 2 ^ 208 * 2 ^ 208 ≤ (2 ^ 48 - 1) * 2 ^ 208 :=
-      Nat.mul_le_mul_right _ hhighLe
-    have hmax : (2 ^ 160 - 1) + (2 ^ 48 - 1) * 2 ^ 208 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  exact UInt256.toNat_ofNat_of_lt hsumLt
+  apply ulit_toNat'
+  have hx := old.isLt
+  simp only [Nat.reducePow] at hx ⊢
+  omega
 
-theorem clearUint48Offset26Word_toNat (old : UInt256) :
+theorem clearUint48Offset26Word_toNat (old : U256) :
     (clearUint48Offset26Word old).toNat = old.toNat % 2 ^ 208 := by
   unfold clearUint48Offset26Word
-  have hlt : old.toNat % 2 ^ 208 < UInt256.size :=
-    lt_trans (Nat.mod_lt _ (by norm_num)) (by norm_num [UInt256.size])
-  exact UInt256.toNat_ofNat_of_lt hlt
+  apply ulit_toNat'
+  have := Nat.mod_lt old.toNat (show 0 < 2 ^ 208 by decide)
+  omega
 
-theorem setUint48Offset26Word_toNat (old data : UInt256) :
+theorem setUint48Offset26Word_toNat (old data : U256) :
     (setUint48Offset26Word old data).toNat =
-      old.toNat % 2 ^ 208 + (UInt256.land data uint48Mask).toNat * 2 ^ 208 := by
+      old.toNat % 2 ^ 208 + (bitwiseAnd data uint48Mask).toNat * 2 ^ 208 := by
   unfold setUint48Offset26Word
-  have hsumLt :
-      old.toNat % 2 ^ 208 + (UInt256.land data uint48Mask).toNat * 2 ^ 208 <
-        UInt256.size := by
-    have hlow : old.toNat % 2 ^ 208 < 2 ^ 208 := Nat.mod_lt _ (by norm_num)
-    have hdata : (UInt256.land data uint48Mask).toNat < 2 ^ 48 := by
-      simpa [uint48Mask, EVM.twoPow] using uint48Masked_lt data
-    have hlowLe : old.toNat % 2 ^ 208 ≤ 2 ^ 208 - 1 := Nat.le_pred_of_lt hlow
-    have hdataLe : (UInt256.land data uint48Mask).toNat ≤ 2 ^ 48 - 1 :=
-      Nat.le_pred_of_lt hdata
-    have hdataTerm :
-        (UInt256.land data uint48Mask).toNat * 2 ^ 208 ≤
-          (2 ^ 48 - 1) * 2 ^ 208 :=
-      Nat.mul_le_mul_right _ hdataLe
-    have hmax : (2 ^ 208 - 1) + (2 ^ 48 - 1) * 2 ^ 208 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  exact UInt256.toNat_ofNat_of_lt hsumLt
+  apply ulit_toNat'
+  have hd := uint48Masked_lt data
+  simp only [EVM.twoPow, Nat.reducePow] at hd ⊢
+  omega
 
-theorem setUint48Offset20Word_toNat (old data : UInt256) :
+theorem setUint48Offset20Word_toNat (old data : U256) :
     (setUint48Offset20Word old data).toNat =
-      old.toNat % 2 ^ 160 + (UInt256.land data uint48Mask).toNat * 2 ^ 160 +
+      old.toNat % 2 ^ 160 + (bitwiseAnd data uint48Mask).toNat * 2 ^ 160 +
         old.toNat / 2 ^ 208 * 2 ^ 208 := by
   unfold setUint48Offset20Word
-  have hsumLt :
-      old.toNat % 2 ^ 160 + (UInt256.land data uint48Mask).toNat * 2 ^ 160 +
-          old.toNat / 2 ^ 208 * 2 ^ 208 <
-        UInt256.size := by
-    have hlow : old.toNat % 2 ^ 160 < 2 ^ 160 := Nat.mod_lt _ (by norm_num)
-    have hdata : (UInt256.land data uint48Mask).toNat < 2 ^ 48 := by
-      simpa [uint48Mask, EVM.twoPow] using uint48Masked_lt data
-    have hhigh : old.toNat / 2 ^ 208 < 2 ^ 48 := by
-      apply Nat.div_lt_of_lt_mul
-      rw [show 2 ^ 208 * 2 ^ 48 = (2 : Nat) ^ 256 by norm_num]
-      change old.val.val < UInt256.size
-      exact old.val.isLt
-    have hlowLe : old.toNat % 2 ^ 160 ≤ 2 ^ 160 - 1 := Nat.le_pred_of_lt hlow
-    have hdataLe : (UInt256.land data uint48Mask).toNat ≤ 2 ^ 48 - 1 :=
-      Nat.le_pred_of_lt hdata
-    have hhighLe : old.toNat / 2 ^ 208 ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hhigh
-    have hdataTerm :
-        (UInt256.land data uint48Mask).toNat * 2 ^ 160 ≤
-          (2 ^ 48 - 1) * 2 ^ 160 :=
-      Nat.mul_le_mul_right _ hdataLe
-    have hhighTerm : old.toNat / 2 ^ 208 * 2 ^ 208 ≤ (2 ^ 48 - 1) * 2 ^ 208 :=
-      Nat.mul_le_mul_right _ hhighLe
-    have hmax :
-        (2 ^ 160 - 1) + (2 ^ 48 - 1) * 2 ^ 160 +
-            (2 ^ 48 - 1) * 2 ^ 208 <
-          UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  exact UInt256.toNat_ofNat_of_lt hsumLt
+  apply ulit_toNat'
+  have hd := uint48Masked_lt data
+  have hx := old.isLt
+  simp only [EVM.twoPow, Nat.reducePow] at hd hx ⊢
+  omega
 
-def setUint48Offset20RawWord (old data : UInt256) : UInt256 :=
-  UInt256.lor
-    (UInt256.land old (UInt256.lnot (UInt256.shiftLeft uint48Mask ⟨160⟩)))
-    (UInt256.mul (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩)
-      (UInt256.land uint48Mask data))
+def setUint48Offset20RawWord (old data : U256) : U256 :=
+  bitwiseOr
+    (bitwiseAnd old (bitwiseNot (bitwiseShl (160 : U256) uint48Mask)))
+    ((bitwiseShl (160 : U256) (1 : U256)) * (bitwiseAnd uint48Mask data))
 
 theorem natLandKeepLow160High208 (n : Nat) (hn : n < 2 ^ 256) :
-    Nat.land n (Nat.lor (2 ^ 160 - 1) (((2 : Nat) ^ (256 - 208) - 1) <<< 208)) =
-      Nat.lor (n % 2 ^ 160) ((n / 2 ^ 208) * 2 ^ 208) := by
+    n &&& ((2 ^ 160 - 1) ||| (((2 : Nat) ^ (256 - 208) - 1) <<< 208)) =
+      (n % 2 ^ 160) ||| ((n / 2 ^ 208) * 2 ^ 208) := by
   apply Nat.eq_of_testBit_eq
   intro i
-  change
-    (n &&& ((2 ^ 160 - 1) ||| (((2 : Nat) ^ (256 - 208) - 1) <<< 208))).testBit i =
-      ((n % 2 ^ 160) ||| ((n / 2 ^ 208) * 2 ^ 208)).testBit i
   rw [Nat.testBit_and, Nat.testBit_or, Nat.testBit_or]
   rw [Nat.testBit_mod_two_pow]
   rw [show (n / 2 ^ 208) * 2 ^ 208 = (n / 2 ^ 208) <<< 208 by
@@ -577,509 +344,257 @@ theorem natLandKeepLow160High208 (n : Nat) (hn : n < 2 ^ 256) :
           exact lt_of_lt_of_le hq (Nat.pow_le_pow_right (by norm_num) (by omega))
         exact Nat.testBit_lt_two_pow hpow
 
-theorem setUint48Offset20RawWord_eq_setUint48Offset20Word (old data : UInt256) :
+theorem setUint48Offset20RawWord_eq_setUint48Offset20Word (old data : U256) :
     setUint48Offset20RawWord old data = setUint48Offset20Word old data := by
-  apply u256_inj
-  rw [setUint48Offset20RawWord]
-  rw [u256_lor_toNat]
-  have hnot :
-      UInt256.lnot (UInt256.shiftLeft uint48Mask ⟨160⟩) =
-        UInt256.ofNat (Nat.lor (2 ^ 160 - 1) (((2 : Nat) ^ (256 - 208) - 1) <<< 208)) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [setUint48Offset20RawWord, setUint48Offset20Word_toNat, u256_lor_toNat_exact]
+  have hnot : (bitwiseNot (bitwiseShl (160 : U256) uint48Mask)).toNat =
+      (2 ^ 160 - 1) ||| (((2 : Nat) ^ (256 - 208) - 1) <<< 208) := by
     decide
-  have hcleared :
-      (UInt256.land old (UInt256.lnot (UInt256.shiftLeft uint48Mask ⟨160⟩))).toNat =
-        Nat.lor (old.toNat % 2 ^ 160) ((old.toNat / 2 ^ 208) * 2 ^ 208) := by
-    rw [hnot, u256_land_toNat]
-    change Nat.land old.toNat
-        (Nat.lor (2 ^ 160 - 1) (((2 : Nat) ^ (256 - 208) - 1) <<< 208)) %
-        UInt256.size =
-      _
-    have hmaskLt :
-        Nat.lor (2 ^ 160 - 1) (((2 : Nat) ^ (256 - 208) - 1) <<< 208) <
-          UInt256.size := by
-      decide
-    have hlandLt :
-        Nat.land old.toNat
-            (Nat.lor (2 ^ 160 - 1) (((2 : Nat) ^ (256 - 208) - 1) <<< 208)) <
-          UInt256.size :=
-      lt_of_le_of_lt (nat_land_le_right _ _) hmaskLt
-    rw [natLandKeepLow160High208 old.toNat (by
-      change old.val.val < UInt256.size
-      exact old.val.isLt)] at hlandLt ⊢
-    exact Nat.mod_eq_of_lt hlandLt
-  have hshifted :
-      (UInt256.mul (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩)
-          (UInt256.land uint48Mask data)).toNat =
-        (UInt256.land data uint48Mask).toNat * 2 ^ 160 := by
-    rw [u256_mul_toNat]
-    rw [show (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩).toNat = 2 ^ 160 by
-      decide]
-    rw [show (UInt256.land uint48Mask data).toNat =
-      (UInt256.land data uint48Mask).toNat by rw [u256_land_comm]]
-    rw [Nat.mul_comm (2 ^ 160) (UInt256.land data uint48Mask).toNat]
-    apply Nat.mod_eq_of_lt
-    have hmid : (UInt256.land data uint48Mask).toNat < 2 ^ 48 := by
-      simpa [uint48Mask, EVM.twoPow] using uint48Masked_lt data
-    exact lt_trans (Nat.mul_lt_mul_of_pos_right hmid (by norm_num))
-      (by norm_num [UInt256.size])
-  rw [hcleared, hshifted]
-  rw [setUint48Offset20Word_toNat]
-  let low := old.toNat % 2 ^ 160
-  let mid := (UInt256.land data uint48Mask).toNat
-  let high := old.toNat / 2 ^ 208
-  change Nat.lor (Nat.lor low (high * 2 ^ 208)) (mid * 2 ^ 160) % UInt256.size =
-    low + mid * 2 ^ 160 + high * 2 ^ 208
-  have hlowLt : low < 2 ^ 160 :=
-    Nat.mod_lt _ (by norm_num)
-  have hmidLt : mid < 2 ^ 48 := by
-    simpa [mid, uint48Mask, EVM.twoPow] using uint48Masked_lt data
-  have hlowMidLt : low + mid * 2 ^ 160 < 2 ^ 208 := by
-    have hlowLe : low ≤ 2 ^ 160 - 1 := Nat.le_pred_of_lt hlowLt
-    have hmidLe : mid ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hmidLt
-    have hmidTerm : mid * 2 ^ 160 ≤ (2 ^ 48 - 1) * 2 ^ 160 :=
-      Nat.mul_le_mul_right _ hmidLe
-    have hmax : (2 ^ 160 - 1) + (2 ^ 48 - 1) * 2 ^ 160 < 2 ^ 208 := by
-      norm_num [Nat.pow_add]
-    omega
-  have hhighLt : high < 2 ^ 48 := by
-    apply Nat.div_lt_of_lt_mul
-    norm_num [high]
-    change old.val.val < UInt256.size
-    exact old.val.isLt
-  have hsumLt : low + mid * 2 ^ 160 + high * 2 ^ 208 < UInt256.size := by
-    have hlowMidLe : low + mid * 2 ^ 160 ≤ 2 ^ 208 - 1 :=
-      Nat.le_pred_of_lt hlowMidLt
-    have hhighLe : high ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hhighLt
-    have hhighTerm : high * 2 ^ 208 ≤ (2 ^ 48 - 1) * 2 ^ 208 :=
-      Nat.mul_le_mul_right _ hhighLe
-    have hmax : (2 ^ 208 - 1) + (2 ^ 48 - 1) * 2 ^ 208 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  have hlorReorder :
-      Nat.lor (Nat.lor low (high * 2 ^ 208)) (mid * 2 ^ 160) =
-        Nat.lor low (Nat.lor (mid * 2 ^ 160) (high * 2 ^ 208)) := by
-    calc
-      Nat.lor (Nat.lor low (high * 2 ^ 208)) (mid * 2 ^ 160) =
-          Nat.lor low (Nat.lor (high * 2 ^ 208) (mid * 2 ^ 160)) := by
-            exact Nat.lor_assoc low (high * 2 ^ 208) (mid * 2 ^ 160)
-      _ = Nat.lor low (Nat.lor (mid * 2 ^ 160) (high * 2 ^ 208)) := by
-            exact congrArg (Nat.lor low) (Nat.lor_comm (high * 2 ^ 208) (mid * 2 ^ 160))
-  rw [hlorReorder]
-  rw [show Nat.lor low (Nat.lor (mid * 2 ^ 160) (high * 2 ^ 208)) =
-      Nat.lor (Nat.lor low (mid * 2 ^ 160)) (high * 2 ^ 208) by
-        exact (Nat.lor_assoc low (mid * 2 ^ 160) (high * 2 ^ 208)).symm]
-  rw [nat_lor_shift_add low mid 160 hlowLt]
-  rw [nat_lor_shift_add (low + mid * 2 ^ 160) high 208 hlowMidLt]
-  exact Nat.mod_eq_of_lt hsumLt
+  have hshl : (bitwiseShl (160 : U256) (1 : U256)).toNat = 2 ^ 160 := by decide
+  rw [uland_toNat old, hnot, natLandKeepLow160High208 old.toNat old.isLt, BitVec.toNat_mul, hshl,
+    show bitwiseAnd uint48Mask data = bitwiseAnd data uint48Mask from BitVec.and_comm _ _]
+  have hmid := uint48Masked_lt data
+  rw [EVM.twoPow] at hmid
+  have hlow := Nat.mod_lt old.toNat (show 0 < 2 ^ 160 by decide)
+  rw [Nat.mul_comm (2 ^ 160),
+    Nat.mod_eq_of_lt (show (bitwiseAnd data uint48Mask).toNat * 2 ^ 160 < 2 ^ 256 by omega),
+    lor3_eq_add _ _ _ 160 208 hlow (by omega)]
 
 theorem clearUint48Offset26Word_zero :
-    clearUint48Offset26Word ⟨0⟩ = ⟨0⟩ := by
-  apply u256_inj
+    clearUint48Offset26Word (0 : U256) = (0 : U256) := by
+  apply BitVec.eq_of_toNat_eq
   rw [clearUint48Offset26Word_toNat]
   rfl
 
-theorem clearUint48Offset26_after_offset20_after_address_zero (old : UInt256) :
+theorem clearUint48Offset26_after_offset20_after_address_zero (old : U256) :
     clearUint48Offset26Word
-        (clearUint48Offset20Word (setAddressOffset0Word old ⟨0⟩)) =
-      ⟨0⟩ := by
-  apply u256_inj
-  rw [clearUint48Offset26Word_toNat, clearUint48Offset20Word_toNat]
-  rw [setAddressOffset0Word_toNat _ _ (by decide)]
-  rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]
-  simp
+        (clearUint48Offset20Word (setAddressOffset0Word old (0 : U256))) =
+      (0 : U256) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [clearUint48Offset26Word_toNat, clearUint48Offset20Word_toNat,
+    setAddressOffset0Word_toNat _ _ (by decide)]
+  have h0 : (0 : U256).toNat = 0 := rfl
+  rw [h0]
+  simp only [Nat.reducePow]
+  omega
 
-theorem storageLocStore_uint48_offset20_zero (evm : EVM.State) (slot : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) (.int 0) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (clearUint48Offset20Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot))) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, Reasoning.Theory.wordOfInt_zero, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  let old := Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot
-  show fromBytes'
-      (List.take (20 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((20 : Fin 32).val + (6 : Fin 33).val) _) =
-      (clearUint48Offset20Word old).toNat
-  rw [show (20 : Fin 32).val = 20 from rfl, show (6 : Fin 33).val = 6 from rfl]
-  rw [fromBytes'_append, fromBytes'_append]
-  rw [fromBytes'_take_wordLE, fromBytes'_take_wordLE, fromBytes'_drop_wordLE]
-  have hlenOld20 :
-      ((EVM.Word.toBytesLEWithSizeProof old).1.take 20).length = 20 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof old).2]
-    norm_num
-  have hlenZero6 :
-      ((EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).1.take 6).length = 6 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).2]
-    norm_num
-  rw [List.length_append, hlenOld20, hlenZero6]
-  rw [show 256 ^ 20 = (2 : Nat) ^ 160 by norm_num]
-  rw [show 256 ^ 6 = (2 : Nat) ^ 48 by norm_num]
-  rw [show 256 ^ 26 = (2 : Nat) ^ 208 by norm_num]
-  unfold clearUint48Offset20Word
-  have hsumLt : old.toNat % 2 ^ 160 + old.toNat / 2 ^ 208 * 2 ^ 208 < UInt256.size := by
-    have hlow : old.toNat % 2 ^ 160 < 2 ^ 160 := Nat.mod_lt _ (by norm_num)
-    have hhigh : old.toNat / 2 ^ 208 < 2 ^ 48 := by
-      apply Nat.div_lt_of_lt_mul
-      rw [show 2 ^ 208 * 2 ^ 48 = (2 : Nat) ^ 256 by norm_num]
-      change old.val.val < UInt256.size
-      exact old.val.isLt
-    have hlowLe : old.toNat % 2 ^ 160 ≤ 2 ^ 160 - 1 := Nat.le_pred_of_lt hlow
-    have hhighLe : old.toNat / 2 ^ 208 ≤ 2 ^ 48 - 1 := Nat.le_pred_of_lt hhigh
-    have hhighTerm : old.toNat / 2 ^ 208 * 2 ^ 208 ≤ (2 ^ 48 - 1) * 2 ^ 208 :=
-      Nat.mul_le_mul_right _ hhighLe
-    have hmax : (2 ^ 160 - 1) + (2 ^ 48 - 1) * 2 ^ 208 < UInt256.size := by
-      norm_num [UInt256.size, Nat.pow_add]
-    omega
-  rw [UInt256.toNat_ofNat_of_lt hsumLt]
-  rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]
-  ring_nf
-  rfl
+theorem storageLocStore_uint48_offset20_zero (s : SlotMap) (slot : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) (.int 0) =
+      some (s.store slot (clearUint48Offset20Word (s.load slot))) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_int_zero]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 20 6 (by decide)).trans ?_
+  rw [clearUint48Offset20Word_toNat]
+  have h0 : (0 : U256).toNat = 0 := rfl
+  simp only [h0, Nat.reduceMul, Nat.reduceAdd, Nat.reducePow]
+  omega
 
-theorem storageLocStore_uint48_offset26_zero (evm : EVM.State) (slot : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) (.int 0) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (clearUint48Offset26Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot))) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, Reasoning.Theory.wordOfInt_zero, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  let old := Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot
-  show fromBytes'
-      (List.take (26 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((26 : Fin 32).val + (6 : Fin 33).val) _) =
-      (clearUint48Offset26Word old).toNat
-  rw [show (26 : Fin 32).val = 26 from rfl, show (6 : Fin 33).val = 6 from rfl]
-  rw [fromBytes'_append, fromBytes'_append]
-  rw [fromBytes'_take_wordLE, fromBytes'_take_wordLE, fromBytes'_drop_wordLE]
-  have hlenOld26 :
-      ((EVM.Word.toBytesLEWithSizeProof old).1.take 26).length = 26 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof old).2]
-    norm_num
-  have hlenZero6 :
-      ((EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).1.take 6).length = 6 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof (⟨0⟩ : UInt256)).2]
-    norm_num
-  rw [List.length_append, hlenOld26, hlenZero6]
-  rw [show 256 ^ 26 = (2 : Nat) ^ 208 by norm_num]
-  rw [show 256 ^ 6 = (2 : Nat) ^ 48 by norm_num]
-  rw [show 2 ^ (8 * (26 + 6)) = (2 : Nat) ^ 256 by norm_num]
-  rw [show 256 ^ (26 + 6) = (2 : Nat) ^ 256 by norm_num]
-  unfold clearUint48Offset26Word
-  have hsumLt : old.toNat % 2 ^ 208 < UInt256.size := by
-    exact lt_trans (Nat.mod_lt _ (by norm_num)) (by norm_num [UInt256.size])
-  rw [UInt256.toNat_ofNat_of_lt hsumLt]
-  rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]
-  have hdiv : old.toNat / 2 ^ 256 = 0 := by
-    exact Nat.div_eq_of_lt (by
-      change old.val.val < 2 ^ 256
-      exact old.val.isLt)
-  dsimp [old]
-  ring_nf
-  have hdiv' :
-      (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot).toNat /
-          115792089237316195423570985008687907853269984665640564039457584007913129639936 =
-        0 := by
-    simpa [old] using hdiv
-  rw [hdiv']
-  simp
+theorem storageLocStore_uint48_offset26_zero (s : SlotMap) (slot : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) (.int 0) =
+      some (s.store slot (clearUint48Offset26Word (s.load slot))) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_int_zero]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 26 6 (by decide)).trans ?_
+  rw [clearUint48Offset26Word_toNat]
+  have h0 : (0 : U256).toNat = 0 := rfl
+  have hx := (s.load slot).isLt
+  simp only [h0, Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-theorem storageLocStore_uint48_offset26_word (evm : EVM.State) (slot data : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨26, by decide⟩ (by decide))
+theorem storageLocStore_uint48_offset26_word (s : SlotMap) (slot data : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨26, by decide⟩ (by decide))
         (.int (Int.ofNat data.toNat % packedUInt48Modulus)) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setUint48Offset26Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) data)) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, wordOfInt_emod_uint48, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  let old := Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot
-  show fromBytes'
-      (List.take (26 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((26 : Fin 32).val + (6 : Fin 33).val) _) =
-      (setUint48Offset26Word old data).toNat
-  rw [show (26 : Fin 32).val = 26 from rfl, show (6 : Fin 33).val = 6 from rfl]
-  rw [fromBytes'_append, fromBytes'_append]
-  rw [fromBytes'_take_wordLE, fromBytes'_take_wordLE_land_mask _ 6 (by norm_num),
-    fromBytes'_drop_wordLE]
-  have hlenOld26 :
-      ((EVM.Word.toBytesLEWithSizeProof old).1.take 26).length = 26 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof old).2]
-    norm_num
-  have hlenData6 :
-      ((EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).1.take 6).length =
-        6 := by
-    rw [List.length_take,
-      (EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).2]
-    norm_num
-  rw [List.length_append, hlenOld26, hlenData6]
-  rw [show 2 ^ (8 * 26) = (2 : Nat) ^ 208 by norm_num]
-  rw [show 2 ^ (8 * 6) = (2 : Nat) ^ 48 by norm_num]
-  rw [show 2 ^ (8 * (26 + 6)) = (2 : Nat) ^ 256 by norm_num]
-  rw [show 256 ^ (26 + 6) = (2 : Nat) ^ 256 by norm_num]
-  rw [setUint48Offset26Word_toNat]
-  have hclean : UInt256.land (UInt256.land data uint48Mask)
-      (UInt256.ofNat (2 ^ 48 - 1)) = UInt256.land data uint48Mask := by
-    simpa [uint48Mask] using uint48Mask_clean data
-  rw [hclean]
-  have hdiv : old.toNat / 2 ^ 256 = 0 := by
-    exact Nat.div_eq_of_lt (by
-      change old.val.val < 2 ^ 256
-      exact old.val.isLt)
-  dsimp [old]
-  ring_nf
-  have hdiv' :
-      (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot).toNat /
-          115792089237316195423570985008687907853269984665640564039457584007913129639936 =
-        0 := by
-    simpa [old] using hdiv
-  rw [hdiv']
-  simp
+      some (s.store slot (setUint48Offset26Word (s.load slot) data)) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_uint48]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 26 6 (by decide)).trans ?_
+  rw [setUint48Offset26Word_toNat, uint48Masked_toNat]
+  have hx := (s.load slot).isLt
+  simp only [Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-theorem storageLocStore_uint48_offset20_word (evm : EVM.State) (slot data : UInt256) :
-    storageLocStore evm (packedUInt48Loc slot ⟨20, by decide⟩ (by decide))
+theorem storageLocStore_uint48_offset20_word (s : SlotMap) (slot data : U256) :
+    storageLocStore s (packedUInt48Loc slot ⟨20, by decide⟩ (by decide))
         (.int (Int.ofNat data.toNat % packedUInt48Modulus)) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setUint48Offset20Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) data)) := by
-  unfold storageLocStore storageLocWriteWord packedUInt48Loc
-  simp only [valueToWord, wordOfInt_emod_uint48, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  let old := Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot
-  show fromBytes'
-      (List.take (20 : Fin 32).val _ ++ List.take (6 : Fin 33).val _ ++
-        List.drop ((20 : Fin 32).val + (6 : Fin 33).val) _) =
-      (setUint48Offset20Word old data).toNat
-  rw [show (20 : Fin 32).val = 20 from rfl, show (6 : Fin 33).val = 6 from rfl]
-  rw [fromBytes'_append, fromBytes'_append]
-  rw [fromBytes'_take_wordLE, fromBytes'_take_wordLE_land_mask _ 6 (by norm_num),
-    fromBytes'_drop_wordLE]
-  have hlenOld20 :
-      ((EVM.Word.toBytesLEWithSizeProof old).1.take 20).length = 20 := by
-    rw [List.length_take, (EVM.Word.toBytesLEWithSizeProof old).2]
-    norm_num
-  have hlenData6 :
-      ((EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).1.take 6).length =
-        6 := by
-    rw [List.length_take,
-      (EVM.Word.toBytesLEWithSizeProof (UInt256.land data uint48Mask)).2]
-    norm_num
-  rw [List.length_append, hlenOld20, hlenData6]
-  rw [show 2 ^ (8 * 20) = (2 : Nat) ^ 160 by norm_num]
-  rw [show 2 ^ (8 * 6) = (2 : Nat) ^ 48 by norm_num]
-  rw [show 2 ^ (8 * (20 + 6)) = (2 : Nat) ^ 208 by norm_num]
-  rw [show 256 ^ (20 + 6) = (2 : Nat) ^ 208 by norm_num]
-  rw [setUint48Offset20Word_toNat]
-  have hclean : UInt256.land (UInt256.land data uint48Mask)
-      (UInt256.ofNat (2 ^ 48 - 1)) = UInt256.land data uint48Mask := by
-    simpa [uint48Mask] using uint48Mask_clean data
-  rw [hclean]
-  dsimp [old]
-  ring_nf
+      some (s.store slot (setUint48Offset20Word (s.load slot) data)) := by
+  rw [storageLocStore_none _ _ rfl, valueToWord_uint48]
+  simp only [packedUInt48Loc, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 20 6 (by decide)).trans ?_
+  rw [setUint48Offset20Word_toNat, uint48Masked_toNat]
+  have hx := (s.load slot).isLt
+  simp only [Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
+  omega
 
-theorem clearStorage_uint48_offset20_zero {layout : StorageLayout} {evm : EVM.State}
-    {er : EvaledStorageRef} {slot : UInt256}
+theorem clearStorage_uint48_offset20_zero {layout : StorageLayout} {s : SlotMap}
+    {er : EvaledStorageRef} {slot : U256}
     (hloc :
       layout er = some (.leaf (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)))) :
-    solidityClearStorage? layout evm er packedUInt48StorageType =
-      .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (clearUint48Offset20Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot))) := by
+    solidityClearStorage? layout s er packedUInt48StorageType =
+      .ok (s.store slot (clearUint48Offset20Word (s.load slot))) := by
   simp only [solidityClearStorage?, packedUInt48StorageType, solidityLeafLoc?, hloc,
     EvalResult.ofOption, EvalResult.bind, bind]
   change EvalResult.ofOption EvalError.storageError
-      (storageLocStore evm (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) (.int 0)) =
-    .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-      (clearUint48Offset20Word
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)))
+      (storageLocStore s (packedUInt48Loc slot ⟨20, by decide⟩ (by decide)) (.int 0)) =
+    .ok (s.store slot (clearUint48Offset20Word (s.load slot)))
   rw [storageLocStore_uint48_offset20_zero]
   rfl
 
-theorem clearStorage_uint48_offset26_zero {layout : StorageLayout} {evm : EVM.State}
-    {er : EvaledStorageRef} {slot : UInt256}
+theorem clearStorage_uint48_offset26_zero {layout : StorageLayout} {s : SlotMap}
+    {er : EvaledStorageRef} {slot : U256}
     (hloc :
       layout er = some (.leaf (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)))) :
-    solidityClearStorage? layout evm er packedUInt48StorageType =
-      .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (clearUint48Offset26Word
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot))) := by
+    solidityClearStorage? layout s er packedUInt48StorageType =
+      .ok (s.store slot (clearUint48Offset26Word (s.load slot))) := by
   simp only [solidityClearStorage?, packedUInt48StorageType, solidityLeafLoc?, hloc,
     EvalResult.ofOption, EvalResult.bind, bind]
   change EvalResult.ofOption EvalError.storageError
-      (storageLocStore evm (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) (.int 0)) =
-    .ok (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-      (clearUint48Offset26Word
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)))
+      (storageLocStore s (packedUInt48Loc slot ⟨26, by decide⟩ (by decide)) (.int 0)) =
+    .ok (s.store slot (clearUint48Offset26Word (s.load slot)))
   rw [storageLocStore_uint48_offset26_zero]
   rfl
 
-def setBoolPairTrueWord (old : UInt256) : UInt256 :=
-  UInt256.lor (UInt256.land old (UInt256.lnot ⟨65535⟩)) ⟨257⟩
+def setBoolPairTrueWord (old : U256) : U256 :=
+  bitwiseOr (bitwiseAnd old (bitwiseNot (65535 : U256))) (257 : U256)
 
-def clearBoolOffset1Word (old : UInt256) : UInt256 :=
-  UInt256.land old (UInt256.lnot ⟨65280⟩)
+def clearBoolOffset1Word (old : U256) : U256 :=
+  bitwiseAnd old (bitwiseNot (65280 : U256))
 
-theorem solcSlotWord_absent {σ : AccountMap} {I : ExecutionEnv}
-    (ha : σ.get? I.codeOwner = none) (slot : UInt256) : solcSlotWord σ I slot = ⟨0⟩ := by
-  simp [-Std.ExtTreeMap.get?_eq_getElem?, solcSlotWord, ha, Option.option]
-
-theorem solcSlotWord_sstore_ne (σ : AccountMap) (I : ExecutionEnv)
-    (readSlot writeSlot value : UInt256) (hne : readSlot ≠ writeSlot) :
-    solcSlotWord (sstoreAccountMap I.codeOwner σ writeSlot value) I readSlot =
+theorem solcSlotWord_sstore_ne (σ : TransactionState) (I : Message fork)
+    (readSlot writeSlot value : U256) (hne : readSlot ≠ writeSlot) :
+    solcSlotWord (sstoreState σ I.currentTarget (U256.toBeBytes writeSlot) value) I readSlot =
       solcSlotWord σ I readSlot :=
-  sstoreAccountMap_storage_getD_ne σ I.codeOwner readSlot writeSlot value hne
+  sstoreState_getStorage_ne σ I.currentTarget readSlot writeSlot value hne
 
-theorem clearLow16Bits_toNat (old : UInt256) :
-    (UInt256.land old (UInt256.lnot ⟨65535⟩)).toNat = old.toNat / 65536 * 65536 := by
-  rw [u256_land_comm]
-  exact u256_land_high_mask_toNat old 16 (by decide)
+theorem clearLow16Bits_toNat (old : U256) :
+    (bitwiseAnd old (bitwiseNot (65535 : U256))).toNat = old.toNat / 65536 * 65536 := by
+  have hnot : (bitwiseNot (65535 : U256)).toNat = 2 ^ 256 - 2 ^ 16 := by decide
+  rw [uland_toNat, hnot, land_clearLow _ 16 (by decide) old.isLt]
+  simp only [Nat.reducePow]
 
-theorem setBoolPairTrueWord_toNat (old : UInt256) :
+theorem setBoolPairTrueWord_toNat (old : U256) :
     (setBoolPairTrueWord old).toNat = 257 + old.toNat / 65536 * 65536 := by
   rw [setBoolPairTrueWord, u256_lor_toNat_exact, clearLow16Bits_toNat, Nat.or_comm]
-  exact nat_lor_shift_add 257 (old.toNat / 65536) 16 (by decide)
+  exact lor_shift_add 257 (old.toNat / 65536) 16 (by decide)
 
-theorem clearBoolOffset1Word_toNat (old : UInt256) :
+theorem clearBoolOffset1Word_toNat (old : U256) :
     (clearBoolOffset1Word old).toNat = old.toNat % 256 + old.toNat / 65536 * 65536 := by
   rw [clearBoolOffset1Word, uland_toNat]
-  have hm : (UInt256.lnot (⟨65280⟩ : UInt256)).toNat =
-      255 ||| (2 ^ 256 - 2 ^ 16) := by decide
-  rw [hm, Nat.and_or_distrib_left]
-  change Nat.lor (Nat.land old.toNat (2 ^ 8 - 1))
-    (Nat.land old.toNat (2 ^ 256 - 2 ^ 16)) = _
-  rw [nat_land_mask_eq_mod, natLandClearLow old.toNat 16 (by decide) old.val.isLt]
-  exact nat_lor_shift_add (old.toNat % 256) (old.toNat / 65536) 16
-    (by have := Nat.mod_lt old.toNat (by decide : 0 < 256); omega)
+  have hm : (bitwiseNot (65280 : U256)).toNat =
+      (2 ^ 8 - 1) ||| (2 ^ 256 - 2 ^ 16) := by decide
+  rw [hm, Nat.and_or_distrib_left, Nat.and_two_pow_sub_one_eq_mod,
+    land_clearLow old.toNat 16 (by decide) old.isLt]
+  exact lor_shift_add (old.toNat % 2 ^ 8) (old.toNat / 2 ^ 16) 16
+    (by have := Nat.mod_lt old.toNat (by decide : 0 < 2 ^ 8); omega)
 
-def setBoolOffset1Word (old : UInt256) (value : Bool) : UInt256 :=
-  UInt256.ofNat (old.toNat % 256 + 256 * value.toNat + old.toNat / 65536 * 65536)
+def setBoolOffset1Word (old : U256) (value : Bool) : U256 :=
+  BitVec.ofNat 256 (old.toNat % 256 + 256 * value.toNat + old.toNat / 65536 * 65536)
 
-theorem setBoolOffset1Word_toNat (old : UInt256) (value : Bool) :
+theorem setBoolOffset1Word_toNat (old : U256) (value : Bool) :
     (setBoolOffset1Word old value).toNat =
       old.toNat % 256 + 256 * value.toNat + old.toNat / 65536 * 65536 := by
   apply ulit_toNat'
-  have h := old.val.isLt
-  have hlow := Nat.mod_lt old.toNat (by decide : 0 < 256)
-  cases value <;> change _ < 2 ^ 256 <;> change old.toNat < 2 ^ 256 at h <;>
-    simp only [Bool.toNat_false, Bool.toNat_true, Nat.mul_zero, Nat.mul_one] <;> omega
+  have h := old.isLt
+  cases value <;>
+    simp only [Bool.toNat_false, Bool.toNat_true, Nat.mul_zero, Nat.mul_one, Nat.reducePow]
+      at h ⊢ <;> omega
 
-theorem setBoolOffset1Word_false (old : UInt256) :
+theorem setBoolOffset1Word_false (old : U256) :
     setBoolOffset1Word old false = clearBoolOffset1Word old := by
-  apply u256_inj
+  apply BitVec.eq_of_toNat_eq
   rw [setBoolOffset1Word_toNat, clearBoolOffset1Word_toNat]
   rfl
 
-theorem setInitializingThenInitialized (old : UInt256) :
-    UInt256.lor (UInt256.land (setBoolOffset1Word old true) (UInt256.lnot ⟨255⟩)) ⟨1⟩ =
+theorem setInitializingThenInitialized (old : U256) :
+    bitwiseOr (bitwiseAnd (setBoolOffset1Word old true) (bitwiseNot (255 : U256))) (1 : U256) =
       setBoolPairTrueWord old := by
-  apply u256_inj
+  apply BitVec.eq_of_toNat_eq
   rw [packedSetTrueWord_toNat, setBoolOffset1Word_toNat, setBoolPairTrueWord_toNat]
-  have hlow := Nat.mod_lt old.toNat (by decide : 0 < 256)
   simp only [Bool.toNat_true, Nat.mul_one]
   omega
 
-theorem storageLocStore_bool_offset1 (evm : EVM.State) (slot : UInt256) (value : Bool) :
-    storageLocStore evm (packedBoolLocAt slot 1) (.bool value) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setBoolOffset1Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) value))
-          := by
-  unfold storageLocStore storageLocWriteWord packedBoolLocAt
-  simp only [valueToWord, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  change fromBytes'
-    ((EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).1.take 1 ++
-      (EVM.Word.toBytesLEWithSizeProof value.toUInt256).1.take 1 ++
-      (EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).1.drop 2) = _
-  rw [fromBytes'_append, fromBytes'_append, fromBytes'_take_wordLE,
-    fromBytes'_take_wordLE, fromBytes'_drop_wordLE, setBoolOffset1Word_toNat]
-  simp only [List.length_append, List.length_take,
-    (EVM.Word.toBytesLEWithSizeProof
-      (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).2,
-    (EVM.Word.toBytesLEWithSizeProof value.toUInt256).2]
-  cases value <;> simp [Bool.toUInt256, Nat.mul_comm] <;> decide
+theorem storageLocStore_bool_offset1 (s : SlotMap) (slot : U256) (value : Bool) :
+    storageLocStore s (packedBoolLocAt slot 1) (.bool value) =
+      some (s.store slot (setBoolOffset1Word (s.load slot) value)) := by
+  rw [storageLocStore_none _ _ rfl]
+  simp only [packedBoolLocAt, valueToWord, pure, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 1 1 (by decide)).trans ?_
+  rw [setBoolOffset1Word_toNat]
+  have h1 : ((1 : Fin 32) : Nat) = 1 := rfl
+  have hw0 : (0 : U256).toNat = 0 := rfl
+  have hw1 : (1 : U256).toNat = 1 := rfl
+  have hx := (s.load slot).isLt
+  cases value <;>
+    simp only [h1, hw0, hw1, Bool.toNat_false, Bool.toNat_true, Bool.false_eq_true, ite_true,
+      ite_false, Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢ <;>
+    omega
 
-theorem solcSlotWord_sstore_present (σ : AccountMap) (I : ExecutionEnv)
-    {acc : Account} (ha : σ.get? I.codeOwner = some acc) (slot value : UInt256) :
-    solcSlotWord (sstoreAccountMap I.codeOwner σ slot value) I slot = value := by
-  unfold solcSlotWord sstoreAccountMap
-  rw [ha]
-  simp only [Option.option, Std.ExtTreeMap.get?_eq_getElem?,
-    Std.ExtTreeMap.getElem?_insert_self]
-  by_cases hz : value = (default : UInt256)
-  · subst value
-    simp
-    rfl
-  · simp [hz]
+theorem solcSlotWord_sstore_present (σ : TransactionState) (I : Message fork)
+    (slot value : U256) :
+    solcSlotWord (sstoreState σ I.currentTarget (U256.toBeBytes slot) value) I slot = value :=
+  sstoreState_getStorage_self σ I.currentTarget slot value
 
-theorem initializingBeginWord (old : UInt256) :
-    UInt256.land (UInt256.div (setBoolPairTrueWord old) ⟨256⟩) ⟨255⟩ = ⟨1⟩ := by
-  apply u256_inj
-  rw [uland_toNat]
-  change Nat.land ((setBoolPairTrueWord old).toNat / 256) (2 ^ 8 - 1) = 1
-  rw [nat_land_mask_eq_mod, setBoolPairTrueWord_toNat]
+theorem initializingBeginWord (old : U256) :
+    bitwiseAnd (div (setBoolPairTrueWord old) (256 : U256)) (255 : U256) = (1 : U256) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [uland_toNat, div_eq_ofNat_div _ _ (by decide), BitVec.toNat_ofNat,
+    show (255 : U256).toNat = 2 ^ 8 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
+    setBoolPairTrueWord_toNat, show (256 : U256).toNat = 256 from rfl]
+  have hx := old.isLt
+  have h1 : (1 : U256).toNat = 1 := rfl
+  simp only [h1, Nat.reducePow] at hx ⊢
   omega
 
-def setBoolTrueOffset20Word (old : UInt256) : UInt256 :=
-  UInt256.lor (UInt256.land old (UInt256.lnot (UInt256.shiftLeft ⟨255⟩ ⟨160⟩)))
-    (UInt256.shiftLeft ⟨1⟩ ⟨160⟩)
+def setBoolTrueOffset20Word (old : U256) : U256 :=
+  bitwiseOr (bitwiseAnd old (bitwiseNot (bitwiseShl (160 : U256) (255 : U256))))
+    (bitwiseShl (160 : U256) (1 : U256))
 
-theorem setBoolTrueOffset20Word_toNat (old : UInt256) :
+theorem setBoolTrueOffset20Word_toNat (old : U256) :
     (setBoolTrueOffset20Word old).toNat =
       old.toNat % 2 ^ 160 + 2 ^ 160 + old.toNat / 2 ^ 168 * 2 ^ 168 := by
-  have hm : (UInt256.lnot (UInt256.shiftLeft (⟨255⟩ : UInt256) ⟨160⟩)).toNat =
+  have hm : (bitwiseNot (bitwiseShl (160 : U256) (255 : U256))).toNat =
       (2 ^ 160 - 1) ||| (2 ^ 256 - 2 ^ 168) := by decide
-  have hp : (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩).toNat = 2 ^ 160 := by decide
-  rw [setBoolTrueOffset20Word, u256_lor_toNat_exact, uland_toNat, hm, hp, Nat.and_or_distrib_left]
-  change Nat.lor (Nat.lor (Nat.land old.toNat (2 ^ 160 - 1))
-    (Nat.land old.toNat (2 ^ 256 - 2 ^ 168))) (2 ^ 160) = _
-  rw [nat_land_mask_eq_mod, natLandClearLow old.toNat 168 (by decide) old.val.isLt]
-  rw [show Nat.lor (Nat.lor (old.toNat % 2 ^ 160) (old.toNat / 2 ^ 168 * 2 ^ 168))
-      (2 ^ 160) = Nat.lor (Nat.lor (old.toNat % 2 ^ 160) (2 ^ 160))
-        (old.toNat / 2 ^ 168 * 2 ^ 168) from Nat.or_right_comm _ _ _]
+  have hp : (bitwiseShl (160 : U256) (1 : U256)).toNat = 2 ^ 160 := by decide
+  rw [setBoolTrueOffset20Word, u256_lor_toNat_exact, uland_toNat, hm, hp, Nat.and_or_distrib_left,
+    Nat.and_two_pow_sub_one_eq_mod, land_clearLow old.toNat 168 (by decide) old.isLt,
+    Nat.or_right_comm]
   have hlo : old.toNat % 2 ^ 160 < 2 ^ 160 := Nat.mod_lt _ (by decide)
-  have hbit : Nat.lor (old.toNat % 2 ^ 160) (2 ^ 160) = old.toNat % 2 ^ 160 + 2 ^ 160 := by
-    simpa only [Nat.one_mul] using nat_lor_shift_add _ 1 160 hlo
+  have hbit : old.toNat % 2 ^ 160 ||| 2 ^ 160 = old.toNat % 2 ^ 160 + 2 ^ 160 := by
+    simpa only [Nat.one_mul] using lor_shift_add _ 1 160 hlo
   rw [hbit]
-  exact nat_lor_shift_add _ _ 168 (by omega)
+  exact lor_shift_add _ _ 168 (by omega)
 
-theorem storageLocStore_bool_true_offset20 (evm : EVM.State) (slot : UInt256) :
-    storageLocStore evm (packedBoolLocAt slot 20) (.bool true) =
-      some (Stele.EVM.storageStore evm evm.executionEnv.codeOwner slot
-        (setBoolTrueOffset20Word (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot))) := by
-  unfold storageLocStore storageLocWriteWord packedBoolLocAt
-  simp only [valueToWord, bind, Option.bind]
-  congr 2
-  apply u256_inj
-  change fromBytes'
-    ((EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).1.take 20 ++
-      (EVM.Word.toBytesLEWithSizeProof true.toUInt256).1.take 1 ++
-      (EVM.Word.toBytesLEWithSizeProof
-        (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).1.drop 21) = _
-  rw [fromBytes'_append, fromBytes'_append, fromBytes'_take_wordLE,
-    fromBytes'_take_wordLE, fromBytes'_drop_wordLE, setBoolTrueOffset20Word_toNat]
-  simp only [List.length_append, List.length_take,
-    (EVM.Word.toBytesLEWithSizeProof
-      (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)).2,
-    (EVM.Word.toBytesLEWithSizeProof true.toUInt256).2]
-  change _ % 2 ^ 160 + 2 ^ 160 * 1 + 2 ^ 168 * (_ / 2 ^ 168) = _
-  omega
+theorem storageLocStore_bool_true_offset20 (s : SlotMap) (slot : U256) :
+    storageLocStore s (packedBoolLocAt slot 20) (.bool true) =
+      some (s.store slot (setBoolTrueOffset20Word (s.load slot))) := by
+  rw [storageLocStore_none _ _ rfl]
+  simp only [packedBoolLocAt, valueToWord, pure, ite_true, Option.map_some]
+  refine congrArg some (congrArg (SlotMap.store _ _) ?_)
+  apply BitVec.eq_of_toNat_eq
+  refine (replaceBytes_toNat _ _ 20 1 (by decide)).trans ?_
+  rw [setBoolTrueOffset20Word_toNat]
+  have h20 : ((20 : Fin 32) : Nat) = 20 := rfl
+  have h1 : (1 : U256).toNat = 1 := rfl
+  have hx := (s.load slot).isLt
+  simp only [h20, h1, Fin.val_one, Nat.reduceMul, Nat.reduceAdd, Nat.reducePow] at hx ⊢
 
-theorem setAddressOffset0Word_comm (old bidder : UInt256)
-    (hcanon : bidder.toNat < EVM.addressModulus) :
-    UInt256.lor (UInt256.land bidder solcAddrMask)
-        (UInt256.land (UInt256.lnot solcAddrMask) old) =
+theorem setAddressOffset0Word_comm (old bidder : U256)
+    (hcanon : bidder.toNat < 2 ^ 160) :
+    bitwiseOr (bitwiseAnd bidder solcAddrMask)
+        (bitwiseAnd (bitwiseNot solcAddrMask) old) =
       setAddressOffset0Word old bidder := by
   unfold setAddressOffset0Word
-  rw [Reasoning.Theory.u256_land_comm (UInt256.lnot solcAddrMask) old]
-  rw [solcAddrMask_clean hcanon]
-  exact u256_lor_comm bidder (UInt256.land old (UInt256.lnot solcAddrMask))
+  rw [u256_land_comm (bitwiseNot solcAddrMask) old, solcAddrMask_clean hcanon]
+  exact BitVec.or_comm _ _
 
 end Reasoning.Theory

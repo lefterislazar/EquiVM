@@ -18,59 +18,34 @@ what `eval%` needs to turn the result into a term.
 None of this is trusted: the bytecode file checks the result against `disassemble` in the kernel.
 -/
 
-open Ethereum Ethereum.EVM Lean
+open EthLib.Base EthLib.Execution.Evm Lean
 
 set_option autoImplicit false
 
-deriving instance ToExpr for Ethereum.Operation.SAOp
-deriving instance ToExpr for Ethereum.Operation.CBLOp
-deriving instance ToExpr for Ethereum.Operation.KOp
-deriving instance ToExpr for Ethereum.Operation.EOp
-deriving instance ToExpr for Ethereum.Operation.BOp
-deriving instance ToExpr for Ethereum.Operation.SMSFOp
-deriving instance ToExpr for Ethereum.Operation.POp
-deriving instance ToExpr for Ethereum.Operation.DOp
-deriving instance ToExpr for Ethereum.Operation.ExOp
-deriving instance ToExpr for Ethereum.Operation.LOp
-deriving instance ToExpr for Ethereum.Operation.SOp
-
-/-- Uses the abbreviations of `Ethereum.Operation`, e.g. `Operation.JUMPDEST` rather than
-`.StackMemFlow .JUMPDEST`. -/
-instance : ToExpr Ethereum.Operation where
-  toExpr o :=
-    let abbr (e : Expr) : Expr := mkConst (`Ethereum.Operation ++ Name.mkSimple e.constName!.getString!)
-    match o with
-    | .StopArith x => abbr (toExpr x)
-    | .CompBit x => abbr (toExpr x)
-    | .Keccak x => abbr (toExpr x)
-    | .Env x => abbr (toExpr x)
-    | .Block x => abbr (toExpr x)
-    | .StackMemFlow x => abbr (toExpr x)
-    | .Push x => abbr (toExpr x)
-    | .Dup x => abbr (toExpr x)
-    | .Exchange x => abbr (toExpr x)
-    | .Log x => abbr (toExpr x)
-    | .System x => abbr (toExpr x)
-  toTypeExpr := mkConst ``Ethereum.Operation
+deriving instance ToExpr for EthLib.Execution.Evm.Op
 
 namespace EVM.Disassembly
 
 deriving instance ToExpr for Instr
 deriving instance ToExpr for Tree
 
-/-- Decodes `code` from offset `pc` on, appending to `acc`. A `PUSH32` whose immediate starts at one
-of the `sites` becomes an immutable. -/
+/-- Decodes `code` from offset `pc` on, appending to `acc`. A push whose immediate starts at one of
+the `sites` becomes an immutable. -/
 partial def instrsFrom (code : Array UInt8) (sites : List (Nat × Nat)) (pc : Nat)
     (acc : Array (Nat × Instr)) : Array (Nat × Instr) :=
   if h : pc < code.size then
-    let o := (parseInstr code[pc]).getD .INVALID
-    let w := argOnNBytesOfInstr o
+    let b := code[pc]
     let i : Instr :=
-      if w = 0 then .op o
-      else match sites.lookup (pc + 1) with
-        | some n => .immutable n
-        | none => .push o (fromBytesBigEndian (immediate w (code.extract (pc + 1) (pc + 1 + w)).toList))
-    instrsFrom code sites (pc + 1 + w) (acc.push (pc, i))
+      match Op.decode b with
+      | some (.push n) =>
+        if n.val = 0 then .push n 0
+        else match sites.lookup (pc + 1) with
+          | some k => .immutable k
+          | none =>
+            .push n (ByteOrder.ofBE (immediate n.val (code.extract (pc + 1) (pc + 1 + n.val)).toList))
+      | some o => .op o
+      | none => .invalid b
+    instrsFrom code sites (pc + i.width) (acc.push (pc, i))
   else acc
 
 /-- The sections of `code`, with the pushes at `sites` as immutables. -/
