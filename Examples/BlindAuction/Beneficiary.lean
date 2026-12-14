@@ -1,169 +1,97 @@
-import Examples.BlindAuction.Storage
+import Examples.BlindAuction.Common
+import Examples.BlindAuction.RuntimeBlocks_001
+import Reasoning.Storage
 import Reasoning.SteleBody
-import Mathlib.Data.Nat.Bitwise
-import Mathlib.Data.Nat.Digits.Defs
-import Mathlib.Data.Nat.Digits.Lemmas
 
-variable {fork : Ethereum.Fork}
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option maxRecDepth 2000000
+/-! # BlindAuction — the `beneficiary()` getter -/
 
 namespace BlindAuction
 
-/-! ## `beneficiary()` getter -/
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open RuntimeBlocks
 
-def beneficiaryWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨0⟩ ⟨0⟩)
+set_option maxRecDepth 100000
 
-abbrev beneficiaryReturnWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  UInt256.land (beneficiaryWord σ I) solcAddrMask
+variable {fork : Fork}
 
-theorem blindAuctionBeneficiaryBodyReturns (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩)
-    (hlocals : locals.get? "beneficiary" = none) :
-    ExecTransitionBody fork blindAuctionConfig blindAuctionContract evm locals beneficiaryGetter.body
-      (.returned { contract := blindAuctionContract, locals := locals } evm
-        (some [(.address (AccountAddress.ofNat
-          (UInt256.land (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner ⟨0⟩)
-            solcAddrMask).toNat))])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      have her : evalStorageRef blindAuctionConfig
-          { contract := blindAuctionContract, locals := locals } evm beneficiaryRef =
-          .ok { base := "beneficiary", steps := [] } := by
-        simp [evalStorageRef, evalStorageRefSteps, beneficiaryRef, EvalResult.bind, pure, bind]
-      have hty : storageTypeAt? blindAuctionContract.storage
-          ({ base := "beneficiary", steps := [] } : EvaledStorageRef) =
-          some (.elem .address) := by
-        decide
-      erw [evalExpr_storage_scalar (hbackend := rfl) (t := .address) (hbase := hlocals) (her := her)
-        (hty := hty) (hloc := blindAuctionConfig_storage_beneficiary),
-        storageLocLoad_address_offset0])
+/-- The word the getter returns: slot 0, masked to an address. -/
+abbrev beneficiaryReturnWord (σ : TransactionState) (msg : Message fork) : U256 :=
+  bitwiseAnd (solcSlotWord σ msg 0) solcAddrMask
 
-theorem blindAuctionX_beneficiary {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ σ₀ g A I) ⟨278⟩ [blindAuctionSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork blindAuctionBytecode g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (beneficiaryReturnWord σ I)) := by
-  obtain ⟨_, _, rd278⟩ := hreach
-  have rd289 := evm_run rd278 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨289⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest)]
-  have rd292 := evm_run rd289 with [jumpdest, pop, push0]
-  obtain ⟨_, _, rd293₀⟩ := rd292.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd293⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ σ₀ g A I) ⟨293⟩
-        [beneficiaryWord σ I, blindAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [beneficiaryWord, initState] using rd293₀⟩
-  have rd308 := evm_run rd293 with [
-    push2 ⟨308⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeAddress308
-    (val := UInt256.land solcAddrMask (beneficiaryWord σ I)) (ret := ⟨308⟩)
-    (R := [blindAuctionSelWord I]) rd308 (by simp only [List.length_singleton]; omega)
-  have hval : UInt256.land solcAddrMask (beneficiaryWord σ I) =
-      UInt256.land (beneficiaryWord σ I) solcAddrMask :=
-    Reasoning.Theory.u256_land_comm solcAddrMask (beneficiaryWord σ I)
-  have hclean : UInt256.land (UInt256.land solcAddrMask (beneficiaryWord σ I)) solcAddrMask =
-      beneficiaryReturnWord σ I := by
-    rw [hval]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (beneficiaryWord σ I))
-  have hret := blindAuctionReturnOneWord206 (R := [⟨308⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [beneficiaryReturnWord, hclean] using hret
+/-- With zero call value, the body returns the address in slot 0. -/
+theorem blindAuctionBeneficiaryBodyReturns {Meter : Type} [GasMeter Meter]
+    [LawfulGasMeter Meter] {imms : Store} (evm : Evm fork Meter) (locals : Store)
+    (h : evm.message.value = 0) (hlocals : locals.get? "beneficiary" = none) :
+    ExecTransitionBody fork blindAuctionConfig blindAuctionContract evm locals
+      beneficiaryGetter.body
+      (.returned { contract := blindAuctionContract, locals := locals, immutables := imms } evm
+        (some [(.address (toAddressMasked (bitwiseAnd ((ownStorage evm).load 0) solcAddrMask)))]))
+      imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns
+      (evalExpr_storage_scalar_value (layout := blindAuctionStorageLayout)
+        (er := { base := "beneficiary", steps := [] }) (hbase := hlocals) (t := .address)
+        (her := by simp [evalStorageRef, evalStorageRefSteps, beneficiaryRef, EvalResult.bind,
+          pure, bind])
+        (hty := rfl) (hbackend := rfl) (hloc := blindAuctionConfig_storage_beneficiary)
+        (storageLocLoad_address_offset0 (ownStorage evm) 0))
 
-theorem blindAuctionX_beneficiary_nonpayable {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue ≠ ⟨0⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ σ₀ g A I) ⟨278⟩ [blindAuctionSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork blindAuctionBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd278⟩ := hreach
-  have rd286 := evm_run rd278 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨289⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd286.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+section Runs
 
-theorem blindAuctionBeneficiarySelector_size {I : ExecutionEnv}
-    (hsel : selIs I ⟨#[0x38, 0xaf, 0x3e, 0xed]⟩) :
-    4 ≤ I.calldata.size := by
-  have hs := byteArray_size_eq_of_beq hsel
-  have hleft : (⟨#[0x38, 0xaf, 0x3e, 0xed]⟩ : ByteArray).size = 4 := rfl
-  rw [hleft, ByteArray.size_extract] at hs
-  omega
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat}
+include hF
+
+/-- `callvalue = 0`: the getter returns the masked slot-0 word, the state untouched. -/
+theorem blindAuctionX_beneficiary (hwv : msg.value = 0)
+    (hreach : AtEntry fork msg state substate g 278) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (beneficiaryReturnWord state msg)) := by
+  obtain ⟨_, h278⟩ := hreach
+  obtain ⟨_, -, h308⟩ := blindAuction_block_289 hF (by rd_ov)
+    (blindAuction_block_278_taken hF (by rd_ov) (by rw [hwv]; decide) h278)
+  have hret := blindAuctionReturnAddress hF (by simp) h308
+  simp only [solcAddrMask_build'] at hret
+  rwa [show bitwiseAnd (bitwiseAnd solcAddrMask (solcSlotWord state msg 0)) solcAddrMask =
+      beneficiaryReturnWord state msg from by
+    rw [u256_land_comm solcAddrMask, solcAddrMask_clean (solcAddrMask_result_canonical _)]] at hret
+
+/-- `callvalue ≠ 0`: the non-payable guard reverts. -/
+theorem blindAuctionX_beneficiary_nonzero (hwv : msg.value ≠ 0)
+    (hreach : AtEntry fork msg state substate g 278) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h278⟩ := hreach
+  blindAuction_block_286 hF (by rd_ov)
+    (blindAuction_block_278_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv) h278)
+
+end Runs
 
 theorem blindAuctionDispatch_beneficiary {cd : ByteArray}
-    (hsel : ((⟨#[0x38, 0xaf, 0x3e, 0xed]⟩ : ByteArray) == cd.extract 0 4) = true) :
+    (hsel : (beneficiarySel == cd.extract 0 4) = true) :
     dispatchMsg blindAuctionContract cd = some beneficiaryGetter := by
-  have hcd : cd.extract 0 4 = (⟨#[0x38, 0xaf, 0x3e, 0xed]⟩ : ByteArray) :=
-    (byteArray_eq_of_beq hsel).symm
-  refine dispatchMsg_eq_some_of_split
-    (pre := [bidTransition, revealTransition, withdrawTransition, auctionEndTransition])
-    (post := [biddingEndGetter, revealEndGetter, endedGetter, highestBidderGetter,
-      highestBidGetter, bidsGetter])
-    rfl rfl ?_ (by rw [selectorOf, blindAuctionBeneficiarySelectorBytes]; exact hsel)
-  intro t ht
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl | rfl
-  · rw [selectorOf, blindAuctionBidSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionRevealSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionWithdrawSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionAuctionEndSelectorBytes, hcd]; decide
+  have hcd : cd.extract 0 4 = beneficiarySel := (byteArray_eq_of_beq hsel).symm
+  rw [blindAuctionDispatch_eq, hcd]; decide +kernel
 
-theorem blindAuctionDecode_beneficiary {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
-    decodeCalldata (beneficiaryGetter.params.map Param.name)
-      (transitionSignature beneficiaryGetter).paramTypes I.calldata = some ∅ := by
-  show decodeCalldata [] [] I.calldata = some ∅
-  exact decodeCalldata_empty_ok hsz
-
-/-- `beneficiary()` getter body (pc 278) refines its transition. -/
-theorem blindAuctionBeneficiaryBodyCore {σ σ₀ A I}
-    {g : UInt256}
-    (hcode : I.code = blindAuctionBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hsel : selIs I ⟨#[0x38, 0xaf, 0x3e, 0xed]⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ⟨278⟩
-      [blindAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ
-      k C) :
-    runtimeRefinementFor fork blindAuctionConfig blindAuctionContract
-      σ σ₀ g A I := by
-  have _hsize : I.calldata.size < UInt256.size := hsize
-
-  have hsz := blindAuctionBeneficiarySelector_size hsel
-  have hd := blindAuctionDispatch_beneficiary (cd := I.calldata) hsel
-  have hdec := blindAuctionDecode_beneficiary (I := I) hsz
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · have hbody :
-        ExecTransitionBody fork blindAuctionConfig blindAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          beneficiaryGetter.body
-          (.returned { contract := blindAuctionContract, locals := ∅ }
-            (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-            (some [(.address (AccountAddress.ofNat (beneficiaryReturnWord σ I).toNat))])) := by
-      simpa [beneficiaryWord, beneficiaryReturnWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using blindAuctionBeneficiaryBodyReturns
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          (by simp only [initState]; exact hwv) (by simp)
-    exact (blindAuctionX_beneficiary (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionGen hcode hd hdec hbody (by rfl)
-        (returnEquiv_of_encode (solcAddressReturnEncoding (addrTy := addr) rfl (beneficiaryWord σ I)))
-  · have hbody :
-        ExecTransitionBody fork blindAuctionConfig blindAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          beneficiaryGetter.body .reverted := by
-      simpa [beneficiaryGetter, initState] using
-        (bodyReverts_nonPayable (cfg := blindAuctionConfig) (contract := blindAuctionContract)
-          (evm := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          (locals := (∅ : Store))
-          (rest := [.return [(.storage beneficiaryRef)]])
-          (by simp only [initState]; exact hwv))
-    exact (blindAuctionX_beneficiary_nonpayable (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionRevert hcode hd hdec hbody
+/-- `beneficiary()` refines its transition. -/
+theorem blindAuctionBeneficiaryBody (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hsel : selIs msg beneficiarySel) (hreach : AtEntry fork msg state substate g 278) :
+    runtimeRefinementFor fork blindAuctionConfig blindAuctionContract msg state substate g
+      held := by
+  have hsz := selIs_size rfl hsel
+  have hd := blindAuctionDispatch_beneficiary hsel
+  have hdec : decodeCalldata (beneficiaryGetter.params.map Param.name)
+      (transitionSignature beneficiaryGetter).paramTypes msg.data = some ∅ :=
+    decodeCalldata_empty_ok hsz
+  by_cases hwv : msg.value = 0
+  · have hbody := blindAuctionBeneficiaryBodyReturns (imms := ∅)
+      (startFrame msg state substate g) ∅ hwv (by simp)
+    rw [storage_initState_load] at hbody
+    exact (blindAuctionX_beneficiary hF hwv hreach).reEquivExecution hd hdec hbody
+      (returnEquiv_of_encode (solcAddressReturnEncoding _))
+  · exact (blindAuctionX_beneficiary_nonzero hF hwv hreach).reEquivExecutionRevert hd hdec
+      (bodyReverts_nonPayable hwv)
 
 end BlindAuction

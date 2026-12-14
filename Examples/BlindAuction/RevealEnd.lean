@@ -1,153 +1,90 @@
-import Examples.BlindAuction.Storage
+import Examples.BlindAuction.Common
+import Examples.BlindAuction.RuntimeBlocks_002
+import Reasoning.Storage
 import Reasoning.SteleBody
 
-variable {fork : Ethereum.Fork}
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-set_option maxRecDepth 2000000
+/-! # BlindAuction — the `revealEnd()` getter -/
 
 namespace BlindAuction
 
-def blindAuctionRevealEndWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩)
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open RuntimeBlocks
 
-theorem blindAuctionRevealEndBodyReturns (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩)
-    (hlocals : locals.get? "revealEnd" = none) :
-    ExecTransitionBody fork blindAuctionConfig blindAuctionContract evm locals revealEndGetter.body
-      (.returned { contract := blindAuctionContract, locals := locals } evm
-        (some [(.int (Int.ofNat
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner ⟨2⟩).toNat))])) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      have her : evalStorageRef blindAuctionConfig
-          { contract := blindAuctionContract, locals := locals } evm revealEndRef =
-          .ok { base := "revealEnd", steps := [] } := by
-        simp [evalStorageRef, evalStorageRefSteps, revealEndRef, EvalResult.bind, pure, bind]
-      have hty : storageTypeAt? blindAuctionContract.storage
-          ({ base := "revealEnd", steps := [] } : EvaledStorageRef) =
-          some (.elem (.int uint256Int)) := by
-        decide
-      rw [evalExpr_storage_scalar (hbackend := rfl) (t := .int uint256Int) (hbase := hlocals) (her := her)
-        (hty := hty) (hloc := blindAuctionConfig_storage_revealEnd)]
-      erw [storageLocLoad_uint256])
+set_option maxRecDepth 100000
 
-theorem blindAuctionX_revealEnd {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ σ₀ g A I) ⟨468⟩ [blindAuctionSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork blindAuctionBytecode g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (blindAuctionRevealEndWord σ I)) := by
-  obtain ⟨_, _, rd468⟩ := hreach
-  have rd486 := evm_run rd468 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨479⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨373⟩, push1 ⟨2⟩]
-  obtain ⟨_, _, rd487₀⟩ := rd486.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd487⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ σ₀ g A I) ⟨487⟩
-        [blindAuctionRevealEndWord σ I, ⟨373⟩, blindAuctionSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [blindAuctionRevealEndWord, initState] using rd487₀⟩
-  have rd373 := evm_run rd487 with [
-    dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeWord373
-    (val := blindAuctionRevealEndWord σ I) (ret := ⟨373⟩) (R := [blindAuctionSelWord I])
-    rd373 (by simp only [List.length_singleton]; omega)
-  exact blindAuctionReturnOneWord206 (R := [⟨373⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
+variable {fork : Fork}
 
-theorem blindAuctionX_revealEnd_nonpayable {σ σ₀ A I} {g : Sat256}
-    (hwv : I.weiValue ≠ ⟨0⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ σ₀ g A I) ⟨468⟩ [blindAuctionSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork blindAuctionBytecode g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd468⟩ := hreach
-  have rd476 := evm_run rd468 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨479⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd476.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+/-- With zero call value, the body returns the word in slot 2. -/
+theorem blindAuctionRevealEndBodyReturns {Meter : Type} [GasMeter Meter]
+    [LawfulGasMeter Meter] {imms : Store} (evm : Evm fork Meter) (locals : Store)
+    (h : evm.message.value = 0) (hlocals : locals.get? "revealEnd" = none) :
+    ExecTransitionBody fork blindAuctionConfig blindAuctionContract evm locals
+      revealEndGetter.body
+      (.returned { contract := blindAuctionContract, locals := locals, immutables := imms } evm
+        (some [(.int (Int.ofNat ((ownStorage evm).load 2).toNat))]))
+      imms :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns
+      (evalExpr_storage_scalar_value (layout := blindAuctionStorageLayout)
+        (er := { base := "revealEnd", steps := [] }) (hbase := hlocals)
+        (t := .int uint256Int)
+        (her := by simp [evalStorageRef, evalStorageRefSteps, revealEndRef, EvalResult.bind,
+          pure, bind])
+        (hty := rfl) (hbackend := rfl) (hloc := blindAuctionConfig_storage_revealEnd)
+        (storageLocLoad_uint256 (ownStorage evm) 2))
 
-theorem blindAuctionRevealEndSelector_size {I : ExecutionEnv}
-    (hsel : selIs I ⟨#[0xa6, 0xe6, 0x64, 0x77]⟩) :
-    4 ≤ I.calldata.size := by
-  have hs := byteArray_size_eq_of_beq hsel
-  have hleft : (⟨#[0xa6, 0xe6, 0x64, 0x77]⟩ : ByteArray).size = 4 := rfl
-  rw [hleft, ByteArray.size_extract] at hs
-  omega
+section Runs
+
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat}
+include hF
+
+/-- `callvalue = 0`: the getter returns the slot-2 word, the state untouched. -/
+theorem blindAuctionX_revealEnd (hwv : msg.value = 0)
+    (hreach : AtEntry fork msg state substate g 468) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (solcSlotWord state msg 2)) := by
+  obtain ⟨_, h468⟩ := hreach
+  obtain ⟨_, -, h373⟩ := blindAuction_block_479 hF (by rd_ov)
+    (blindAuction_block_468_taken hF (by rd_ov) (by rw [hwv]; decide) h468)
+  exact blindAuctionReturnWord hF (by simp) h373
+
+/-- `callvalue ≠ 0`: the non-payable guard reverts. -/
+theorem blindAuctionX_revealEnd_nonzero (hwv : msg.value ≠ 0)
+    (hreach : AtEntry fork msg state substate g 468) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  let ⟨_, h468⟩ := hreach
+  blindAuction_block_476 hF (by rd_ov)
+    (blindAuction_block_468_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv) h468)
+
+end Runs
 
 theorem blindAuctionDispatch_revealEnd {cd : ByteArray}
-    (hsel : ((⟨#[0xa6, 0xe6, 0x64, 0x77]⟩ : ByteArray) == cd.extract 0 4) = true) :
+    (hsel : (revealEndSel == cd.extract 0 4) = true) :
     dispatchMsg blindAuctionContract cd = some revealEndGetter := by
-  have hcd : cd.extract 0 4 = (⟨#[0xa6, 0xe6, 0x64, 0x77]⟩ : ByteArray) :=
-    (byteArray_eq_of_beq hsel).symm
-  refine dispatchMsg_eq_some_of_split
-    (pre := [bidTransition, revealTransition, withdrawTransition, auctionEndTransition,
-      beneficiaryGetter, biddingEndGetter])
-    (post := [endedGetter, highestBidderGetter, highestBidGetter, bidsGetter])
-    rfl rfl ?_ (by rw [selectorOf, blindAuctionRevealEndSelectorBytes]; exact hsel)
-  intro t ht
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
-  rcases ht with rfl | rfl | rfl | rfl | rfl | rfl
-  · rw [selectorOf, blindAuctionBidSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionRevealSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionWithdrawSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionAuctionEndSelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionBeneficiarySelectorBytes, hcd]; decide
-  · rw [selectorOf, blindAuctionBiddingEndSelectorBytes, hcd]; decide
+  have hcd : cd.extract 0 4 = revealEndSel := (byteArray_eq_of_beq hsel).symm
+  rw [blindAuctionDispatch_eq, hcd]; decide +kernel
 
-theorem blindAuctionDecode_revealEnd {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
-    decodeCalldata (revealEndGetter.params.map Param.name)
-      (transitionSignature revealEndGetter).paramTypes I.calldata = some ∅ := by
-  show decodeCalldata [] [] I.calldata = some ∅
-  exact decodeCalldata_empty_ok hsz
-
-/-- `revealEnd()` getter body (pc 468) refines its transition. -/
-theorem blindAuctionRevealEndBodyCore {σ σ₀ A I}
-    {g : UInt256}
-    (hcode : I.code = blindAuctionBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hsel : selIs I ⟨#[0xa6, 0xe6, 0x64, 0x77]⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I (Sat256.ofUInt256 g)
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ⟨468⟩
-      [blindAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ
-      k C) :
-    runtimeRefinementFor fork blindAuctionConfig blindAuctionContract
-      σ σ₀ g A I := by
-  have _hsize : I.calldata.size < UInt256.size := hsize
-
-  have hsz := blindAuctionRevealEndSelector_size hsel
-  have hd := blindAuctionDispatch_revealEnd (cd := I.calldata) hsel
-  have hdec := blindAuctionDecode_revealEnd (I := I) hsz
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · have hbody :
-        ExecTransitionBody fork blindAuctionConfig blindAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          revealEndGetter.body
-          (.returned { contract := blindAuctionContract, locals := ∅ }
-            (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-            (some [(.int (Int.ofNat (blindAuctionRevealEndWord σ I).toNat))])) := by
-      simpa [blindAuctionRevealEndWord, initState, Stele.EVM.storageLoad, State.lookupAccount] using
-        blindAuctionRevealEndBodyReturns
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          (by simp only [initState]; exact hwv) (by simp)
-    exact (blindAuctionX_revealEnd (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionGen hcode hd hdec hbody (by rfl)
-        (returnEquiv_of_encode (uint256ReturnEncoding (blindAuctionRevealEndWord σ I)))
-  · have hbody :
-        ExecTransitionBody fork blindAuctionConfig blindAuctionContract
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-          revealEndGetter.body .reverted := by
-      simpa [revealEndGetter, initState] using
-        (bodyReverts_nonPayable (cfg := blindAuctionConfig) (contract := blindAuctionContract)
-          (evm := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          (locals := (∅ : Store))
-          (rest := [.return [(.storage revealEndRef)]])
-          (by simp only [initState]; exact hwv))
-    exact (blindAuctionX_revealEnd_nonpayable (g := Sat256.ofUInt256 g) hwv hreach)
-      |>.reEquivExecutionRevert hcode hd hdec hbody
+/-- `revealEnd()` refines its transition. -/
+theorem blindAuctionRevealEndBody (hF : Fork.dencun ≤ fork) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hsel : selIs msg revealEndSel) (hreach : AtEntry fork msg state substate g 468) :
+    runtimeRefinementFor fork blindAuctionConfig blindAuctionContract msg state substate g
+      held := by
+  have hsz := selIs_size rfl hsel
+  have hd := blindAuctionDispatch_revealEnd hsel
+  have hdec : decodeCalldata (revealEndGetter.params.map Param.name)
+      (transitionSignature revealEndGetter).paramTypes msg.data = some ∅ :=
+    decodeCalldata_empty_ok hsz
+  by_cases hwv : msg.value = 0
+  · have hbody := blindAuctionRevealEndBodyReturns (imms := ∅)
+      (startFrame msg state substate g) ∅ hwv (by simp)
+    rw [storage_initState_load] at hbody
+    exact (blindAuctionX_revealEnd hF hwv hreach).reEquivExecution hd hdec hbody
+      (returnEquiv_of_encode (uint256ReturnEncoding _))
+  · exact (blindAuctionX_revealEnd_nonzero hF hwv hreach).reEquivExecutionRevert hd hdec
+      (bodyReverts_nonPayable hwv)
 
 end BlindAuction

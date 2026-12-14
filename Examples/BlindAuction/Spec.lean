@@ -1,5 +1,6 @@
 import Stele.Semantics
 import Stele.SolidityLayout
+import Stele.SolidityStorage
 import Stele.MetaSolidityLayout
 
 /-!
@@ -22,7 +23,7 @@ Notable Stele features exercised:
 * the solc-generated public getters, including the two-key `bids(address,uint256)` array getter;
 * the `reveal` hash check `bidToCheck.blindedBid != keccak256(abi.encodePacked(value, fake, secret))`,
   using the **`keccak256`** and **`abiEncodePacked`** `Expr` nodes (`Stele/Syntax.lean`).  The spec
-  `keccak256` evaluates to the same `KEC` the EVM's `KECCAK256` opcode uses, so runtime-equivalence
+  `keccak256` is the hash the EVM's `KECCAK256` opcode uses, so runtime-equivalence
   reduces to equality of the hashed bytes — i.e. that our packed encoding matches what solc lays out
   in memory before hashing.
 
@@ -30,7 +31,8 @@ The generated Solidity storage layout matches the deployed bytecode. The (empty)
 the generic default.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI EthLib.Base
+open EthLib.Execution.Evm (wordBytes)
 
 namespace BlindAuction
 
@@ -293,32 +295,32 @@ keeps its **length** at its base slot `M = keccak256(a ‖ 4)` with elements (ea
 `keccak256(M) + 2·i` (`.blindedBid` at `+0`, `.deposit` at `+1`).
 -/
 
-def blindAuctionUint256Loc (slot : Ethereum.UInt256) : StorageLoc :=
+def blindAuctionUint256Loc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
 
-def blindAuctionAddrLoc (slot : Ethereum.UInt256) : StorageLoc :=
+def blindAuctionAddrLoc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 20, hbound := by decide, type := .address }
 
-def blindAuctionBoolLoc (slot : Ethereum.UInt256) : StorageLoc :=
+def blindAuctionBoolLoc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 1, hbound := by decide, type := .bool }
 
-def blindAuctionBytes32Loc (slot : Ethereum.UInt256) : StorageLoc :=
+def blindAuctionBytes32Loc (slot : U256) : StorageLoc :=
   { slot := slot, offset := 0, size := 32, hbound := by decide, type := .bytes ⟨31, by decide⟩ }
 
-def blindAuctionMappingSlot (key baseSlot : Ethereum.UInt256) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (KEC (key.toByteArray ++ baseSlot.toByteArray))
+def blindAuctionMappingSlot (key baseSlot : U256) : U256 :=
+  EthLib.Execution.Evm.keccak (wordBytes key ++ wordBytes baseSlot)
 
 /-- Base slot of `bids[a]` (mapping at decl slot 4); the array **length** lives here. -/
-def bidsBase (a : KeyValue) : Ethereum.UInt256 :=
-  blindAuctionMappingSlot (keyValueToWord a) ⟨4⟩
+def bidsBase (a : KeyValue) : U256 :=
+  blindAuctionMappingSlot (keyValueToWord a) 4
 
 /-- Slot of `bids[a][i]` — data region `keccak256(base)` plus `2·i` (each `Bid` is two words). -/
-def bidsElemSlot (a i : KeyValue) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (KEC (bidsBase a).toByteArray)
-    + Ethereum.UInt256.ofNat ((keyValueToWord i).toNat * 2)
+def bidsElemSlot (a i : KeyValue) : U256 :=
+  EthLib.Execution.Evm.keccak (wordBytes (bidsBase a))
+    + BitVec.ofNat 256 ((keyValueToWord i).toNat * 2)
 
-def pendingReturnsSlot (a : KeyValue) : Ethereum.UInt256 :=
-  blindAuctionMappingSlot (keyValueToWord a) ⟨7⟩
+def pendingReturnsSlot (a : KeyValue) : U256 :=
+  blindAuctionMappingSlot (keyValueToWord a) 7
 
 def blindAuctionStorageLayout : StorageLayout :=
   solidityLayout! [[bidStructDecl]] [storageDecls]
@@ -333,22 +335,22 @@ def blindAuctionConfig : Config :=
 
 @[simp] theorem blindAuctionConfig_storage_beneficiary :
     blindAuctionConfig.storageBackend.locate? { base := "beneficiary", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionAddrLoc ⟨0⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionAddrLoc 0)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_biddingEnd :
     blindAuctionConfig.storageBackend.locate? { base := "biddingEnd", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionUint256Loc ⟨1⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionUint256Loc 1)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_revealEnd :
     blindAuctionConfig.storageBackend.locate? { base := "revealEnd", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionUint256Loc ⟨2⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionUint256Loc 2)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_ended :
     blindAuctionConfig.storageBackend.locate? { base := "ended", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionBoolLoc ⟨3⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionBoolLoc 3)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_bids_length (a : KeyValue) :
@@ -365,17 +367,17 @@ def blindAuctionConfig : Config :=
 @[simp] theorem blindAuctionConfig_storage_bids_deposit (a i : KeyValue) :
     blindAuctionConfig.storageBackend.locate?
         { base := "bids", steps := [.mindex a, .aindex i, .field "deposit"] } =
-      some (.leaf (BlindAuction.blindAuctionUint256Loc (BlindAuction.bidsElemSlot a i + ⟨1⟩))) :=
+      some (.leaf (BlindAuction.blindAuctionUint256Loc (BlindAuction.bidsElemSlot a i + 1))) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_highestBidder :
     blindAuctionConfig.storageBackend.locate? { base := "highestBidder", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionAddrLoc ⟨5⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionAddrLoc 5)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_highestBid :
     blindAuctionConfig.storageBackend.locate? { base := "highestBid", steps := [] } =
-      some (.leaf (BlindAuction.blindAuctionUint256Loc ⟨6⟩)) :=
+      some (.leaf (BlindAuction.blindAuctionUint256Loc 6)) :=
   rfl
 
 @[simp] theorem blindAuctionConfig_storage_pendingReturns (a : KeyValue) :
