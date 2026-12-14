@@ -38,7 +38,7 @@ This is spec-level data only; the bytecode/jump facts live in `Bytecode.lean` an
 the per-function files / `Correct.lean`.
 -/
 
-open Stele ABI Ethereum
+open Stele ABI EthLib.Base
 
 namespace Ballot
 
@@ -103,23 +103,24 @@ def ballotStorageDecls : List StorageDecl :=
 
 /-! ## Storage layout (generated, matches deployed bytecode) -/
 
-/-- Solidity mapping slot: `keccak256(key ‖ baseSlot)`. -/
-def mapSlot (key baseSlot : Ethereum.UInt256) : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (Ethereum.KEC (key.toByteArray ++ baseSlot.toByteArray))
+/-- Solidity mapping slot: `keccak256(key ‖ baseSlot)`, both as 32-byte words. -/
+def mapSlot (key baseSlot : U256) : U256 :=
+  EthLib.Execution.Evm.keccak
+    (EthLib.Execution.Evm.wordBytes key ++ EthLib.Execution.Evm.wordBytes baseSlot)
 
 /-- Base slot of `voters[a]` (the mapping lives at declaration slot `1`). -/
-def voterBase (a : KeyValue) : Ethereum.UInt256 := mapSlot (keyValueToWord a) ⟨1⟩
+def voterBase (a : KeyValue) : U256 := mapSlot (keyValueToWord a) 1
 
 /-- Data region of `proposals` (the dynamic array length lives at declaration slot `2`). -/
-def proposalsDataBase : Ethereum.UInt256 :=
-  Ethereum.uInt256OfByteArray (Ethereum.KEC (Ethereum.UInt256.toByteArray ⟨2⟩))
+def proposalsDataBase : U256 :=
+  EthLib.Execution.Evm.keccak (EthLib.Execution.Evm.wordBytes 2)
 
 /-- Base slot of `proposals[i]` (each `Proposal` element occupies two words). -/
-def proposalElemSlot (i : KeyValue) : Ethereum.UInt256 :=
-  proposalsDataBase + Ethereum.UInt256.ofNat ((keyValueToWord i).toNat * 2)
+def proposalElemSlot (i : KeyValue) : U256 :=
+  proposalsDataBase + BitVec.ofNat 256 ((keyValueToWord i).toNat * 2)
 
 /-- A full-word `uint256` storage location. -/
-def wordLoc (s : Ethereum.UInt256) : StorageLoc :=
+def wordLoc (s : U256) : StorageLoc :=
   { slot := s, offset := 0, size := 32, hbound := by decide, type := .int uint256Int }
 
 def ballotStorageLayout : StorageLayout :=
@@ -127,7 +128,7 @@ def ballotStorageLayout : StorageLayout :=
 
 @[simp] theorem ballotStorageLayout_chairperson :
     ballotStorageLayout { base := "chairperson" } =
-      some (.leaf { slot := ⟨0⟩, offset := 0, size := 20, hbound := by decide, type := .address }) := by
+      some (.leaf { slot := 0, offset := 0, size := 20, hbound := by decide, type := .address }) := by
   rfl
 
 @[simp] theorem ballotStorageLayout_voterWeight (a : KeyValue) :
@@ -137,21 +138,21 @@ def ballotStorageLayout : StorageLayout :=
 
 @[simp] theorem ballotStorageLayout_voterVoted (a : KeyValue) :
     ballotStorageLayout { base := "voters", steps := [.mindex a, .field "voted"] } =
-      some (.leaf ({ slot := voterBase a + ⟨1⟩, offset := 0, size := 1, hbound := by decide, type := .bool } : StorageLoc)) := by
+      some (.leaf ({ slot := voterBase a + BitVec.ofNat 256 1, offset := 0, size := 1, hbound := by decide, type := .bool } : StorageLoc)) := by
   rfl
 
 @[simp] theorem ballotStorageLayout_voterDelegate (a : KeyValue) :
     ballotStorageLayout { base := "voters", steps := [.mindex a, .field "delegate"] } =
-      some (.leaf ({ slot := voterBase a + ⟨1⟩, offset := 1, size := 20, hbound := by decide, type := .address } : StorageLoc)) := by
+      some (.leaf ({ slot := voterBase a + BitVec.ofNat 256 1, offset := 1, size := 20, hbound := by decide, type := .address } : StorageLoc)) := by
   rfl
 
 @[simp] theorem ballotStorageLayout_voterVote (a : KeyValue) :
     ballotStorageLayout { base := "voters", steps := [.mindex a, .field "vote"] } =
-      some (.leaf (wordLoc (voterBase a + ⟨2⟩))) := by
+      some (.leaf (wordLoc (voterBase a + BitVec.ofNat 256 2))) := by
   rfl
 
 @[simp] theorem ballotStorageLayout_proposals :
-    ballotStorageLayout { base := "proposals" } = some (.anchor ⟨2⟩) := by
+    ballotStorageLayout { base := "proposals" } = some (.anchor 2) := by
   rfl
 
 @[simp] theorem ballotStorageLayout_proposalName (i : KeyValue) :
@@ -161,7 +162,7 @@ def ballotStorageLayout : StorageLayout :=
 
 @[simp] theorem ballotStorageLayout_proposalVoteCount (i : KeyValue) :
     ballotStorageLayout { base := "proposals", steps := [.aindex i, .field "voteCount"] } =
-      some (.leaf (wordLoc (proposalElemSlot i + ⟨1⟩))) := by
+      some (.leaf (wordLoc (proposalElemSlot i + BitVec.ofNat 256 1))) := by
   rfl
 
 /-! ## Constructor

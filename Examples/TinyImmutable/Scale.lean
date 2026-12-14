@@ -1,76 +1,63 @@
 import Examples.TinyImmutable.BlocksProof
 import Reasoning.SteleBody
+import Reasoning.ABI
 
-variable {fork : Ethereum.Fork}
+/-! # TinyImmutable — `scale()` -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open Reasoning.Immutables
 open TinyImmutable.Immutables
-open Reasoning.Immutables (wordsOf)
 
 namespace TinyImmutable
 
-/-! ## `scale()` -/
+set_option maxRecDepth 100000
 
-theorem tinyScaleDecode_empty {v : TinyImmutables} {I : ExecutionEnv}
-    (hsz : 4 ≤ I.calldata.size) :
+variable {fork : Fork}
+
+theorem tinyScaleDecode_empty {cd : ByteArray} (hsz : 4 ≤ cd.size) :
     decodeCalldata (scaleTransition.params.map Param.name)
-      (transitionSignature scaleTransition).paramTypes I.calldata = some ∅ := by
-  show decodeCalldata [] [] I.calldata = some ∅
-  exact decodeCalldata_empty_ok hsz
+      (transitionSignature scaleTransition).paramTypes cd = some ∅ :=
+  decodeCalldata_empty_ok hsz
 
-theorem tinyScaleBodyReturns (v : TinyImmutables) (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+/-- With zero call value, the body returns the immutable `scale`. -/
+theorem tinyScaleBodyReturns {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    (v : TinyImmutables) (evm : Evm fork Meter) (locals : Store)
+    (h : evm.message.value = 0) :
     ExecTransitionBody fork config contract evm locals scaleTransition.body
       (.returned { contract := contract, locals := locals, immutables := immStore v } evm
-        (some [.int (Int.ofNat v.scale.toNat)])) (immStore v) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      simp [evalExprs?, evalImmutable_scale, pure])
+        (some [.int (Int.ofNat v.scale.toNat)])) (immStore v) :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (evalImmutable_scale _ _ _ _ v)
 
-theorem tinyScaleX {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨181⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork (deployedRuntime v) g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray v.scale) := by
-  obtain ⟨k, C, rd181⟩ := hreach
-  have rd167 : RD fork (deployedRuntime v) I g (initState σ σ₀ g A I) ⟨167⟩
-      [EVM.wordOfInt (Int.ofNat v.scale.toNat), ⟨167⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ (k + 5) (C + 18) := by
-    have h := tinyImmutableBlocks.tinyImmutable_block_181 (immWords := wordsOf (immStore v))
-      (by simp) rd181
-    simpa [tinyImmutableBlocks.tinyImmutable_block_181_stack, wordsOf_immStore_owner, wordsOf_immStore_scale,
-      deployedRuntime] using h
-  have hret := RD.tinyBlocksReturnWord167 (v := v) (R := [⟨167⟩, solcSelectorWord I]) rd167
-    (by simp)
-  rw [wordOfInt_ofNat_toNat] at hret
-  exact hret
+/-- `scale()` with zero call value: the patched `PUSH32` word is returned from the free
+    pointer. -/
+theorem tinyScaleX (hF : Fork.dencun ≤ fork) {w : String → U256} {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 181
+      [solcSelectorWord msg] solcFreePtrMem .empty state C) :
+    RDret fork msg (startFrame msg state substate g) state (wordBytes (w "scale")) := by
+  obtain ⟨_, h181⟩ := hreach
+  have h167 := Examples.TinyImmutable.RuntimeBlocks.tinyImmutable_block_181 hF (by rd_ov) h181
+  have h139 := Examples.TinyImmutable.RuntimeBlocks.tinyImmutable_block_167 hF (by rd_ov)
+    solcFreePtrMem_holds64 h167
+  exact RD.tinyBlocksReturnWord139 hF (x := w "scale") (by rd_ov) h139
 
-theorem tinyScaleBodyCore
-    {σ σ₀ A I} {g : UInt256} (v : TinyImmutables)
-    (hcode : I.code = deployedRuntime v) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩)
-    (howner : (ownerSelBytes == I.calldata.extract 0 4) = false)
-    (hquote : (quoteSelBytes == I.calldata.extract 0 4) = false)
-    (hsel : (scaleSelBytes == I.calldata.extract 0 4) = true) :
-    runtimeRefinementFor fork config contract σ σ₀ g A I (immStore v) := by
-  have hsz := tinyScaleSelector_size hsel
-  have hd := tinyDispatch_scale v howner hquote hsel
-  have hreach := tinyBlocksReachScaleBody (fork := fork) (σ := σ)
-    (σ₀ := σ₀) (A := A) (I := I) (g := Sat256.ofUInt256 g) v hcode hwv hsz hsize
-    howner hquote hsel
-  have hdec := tinyScaleDecode_empty (v := v) (I := I) hsz
-  have hbody :
-      ExecTransitionBody fork config contract
-        (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-        scaleTransition.body
-        (.returned { contract := contract, locals := ∅, immutables := immStore v }
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          (some [.int (Int.ofNat v.scale.toNat)])) (immStore v) := by
-    exact tinyScaleBodyReturns v
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-      (by simp only [initState]; exact hwv)
-  exact (tinyScaleX v hreach).reEquivExecution hcode hd hdec hbody
-    (returnEquiv_of_encode (by simpa [uint256] using uint256ReturnEncoding v.scale))
+/-- `scale()` refines its transition. -/
+theorem tinyScaleBodyCore (hF : Fork.dencun ≤ fork) (v : TinyImmutables) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hcode : msg.code = deployedRuntime v) (hsize : msg.data.size < 2 ^ 256)
+    (hwv : msg.value = 0)
+    (howner : (ownerSelBytes == msg.data.extract 0 4) = false)
+    (hquote : (quoteSelBytes == msg.data.extract 0 4) = false)
+    (hsel : (scaleSelBytes == msg.data.extract 0 4) = true) :
+    runtimeRefinementFor fork config contract msg state substate g held (immStore v) := by
+  have hsz := calldata_size_ge_of_selIs msg.data scaleSelBytes rfl hsel
+  have hret := tinyScaleX hF (tinyBlocksReachScaleBody hF (state := state) (substate := substate)
+    (hcode.trans (deployedRuntime_eq v)) held hwv hsz hsize howner hquote hsel)
+  rw [wordsOf_immStore_scale] at hret
+  exact hret.reEquivExecution (tinyDispatch_scale howner hquote hsel) (tinyScaleDecode_empty hsz)
+    (tinyScaleBodyReturns v _ ∅ hwv) (returnEquiv_of_encode (uint256ReturnEncoding v.scale))
 
 end TinyImmutable

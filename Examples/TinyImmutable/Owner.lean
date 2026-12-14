@@ -1,80 +1,67 @@
 import Examples.TinyImmutable.BlocksProof
 import Reasoning.SteleBody
+import Reasoning.ABI
 
-variable {fork : Ethereum.Fork}
+/-! # TinyImmutable — `owner()` -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
+open Reasoning.Immutables
 open TinyImmutable.Immutables
-open Reasoning.Immutables (wordsOf)
 
 namespace TinyImmutable
 
-/-! ## `owner()` -/
+set_option maxRecDepth 100000
 
-theorem tinyOwnerDecode_empty {v : TinyImmutables} {I : ExecutionEnv}
-    (hsz : 4 ≤ I.calldata.size) :
+variable {fork : Fork}
+
+theorem tinyOwnerDecode_empty {cd : ByteArray} (hsz : 4 ≤ cd.size) :
     decodeCalldata (ownerTransition.params.map Param.name)
-      (transitionSignature ownerTransition).paramTypes I.calldata = some ∅ := by
-  show decodeCalldata [] [] I.calldata = some ∅
-  exact decodeCalldata_empty_ok hsz
+      (transitionSignature ownerTransition).paramTypes cd = some ∅ :=
+  decodeCalldata_empty_ok hsz
 
-theorem tinyOwnerBodyReturns (v : TinyImmutables) (evm : EVM.State) (locals : Store)
-    (h : evm.executionEnv.weiValue = ⟨0⟩) :
+/-- With zero call value, the body returns the immutable `owner`. -/
+theorem tinyOwnerBodyReturns {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    (v : TinyImmutables) (evm : Evm fork Meter) (locals : Store)
+    (h : evm.message.value = 0) :
     ExecTransitionBody fork config contract evm locals ownerTransition.body
       (.returned { contract := contract, locals := locals, immutables := immStore v } evm
-        (some [.address v.owner])) (immStore v) := by
-  exact ExecFuncBody.execBlockRet <|
-    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
-      simp [evalExprs?, evalImmutable_owner, pure])
+        (some [.address v.owner])) (immStore v) :=
+  ExecFuncBody.execBlockRet <|
+    (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (evalImmutable_owner _ _ _ _ v)
 
+/-- `owner`'s ABI encoding is its word, which the runtime returns. -/
 theorem tinyOwnerReturnEncoding (v : TinyImmutables) :
-    encodeReturnValue? addr (.address v.owner) =
-      some (UInt256.toByteArray (EVM.Word.ofNat (↑v.owner : Nat))) := by
-  have hclean := tinyOwnerWord_clean v
-  simpa [addr, hclean, tinyOwnerWord_toNat v, accountAddress_ofNat_val] using
-    solcAddressReturnEncoding (addrTy := addr) rfl (EVM.Word.ofNat (↑v.owner : Nat))
+    encodeReturnValue? addr (.address v.owner) = some (wordBytes v.owner.toU256) := by
+  have h := solcAddressReturnEncoding v.owner.toU256
+  rwa [tinyOwnerWord_clean, toAddressMasked_toU256] at h
 
-theorem tinyOwnerX {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨67⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork (deployedRuntime v) g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (EVM.Word.ofNat (↑v.owner : Nat))) := by
-  obtain ⟨k, C, rd67⟩ := hreach
-  have rd106 : RD fork (deployedRuntime v) I g (initState σ σ₀ g A I) ⟨106⟩
-      [EVM.Word.ofNat (↑v.owner : Nat), ⟨106⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ (k + 5) (C + 18) := by
-    have h := tinyImmutableBlocks.tinyImmutable_block_67 (immWords := wordsOf (immStore v))
-      (by simp) rd67
-    simpa [tinyImmutableBlocks.tinyImmutable_block_67_stack, wordsOf_immStore_owner, wordsOf_immStore_scale,
-      deployedRuntime] using h
-  have hret := RD.tinyBlocksReturnAddress106 (v := v) (R := [solcSelectorWord I]) rd106
-    (by simp only [List.length_singleton]; omega)
-  simpa [tinyOwnerWord_clean v] using hret
+/-- `owner()` with zero call value: the patched `PUSH32` word, masked, is returned from the free
+    pointer. -/
+theorem tinyOwnerX (hF : Fork.dencun ≤ fork) {w : String → U256} {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 67
+      [solcSelectorWord msg] solcFreePtrMem .empty state C) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (bitwiseAnd (w "owner") solcAddrMask)) := by
+  obtain ⟨_, h67⟩ := hreach
+  have h106 := Examples.TinyImmutable.RuntimeBlocks.tinyImmutable_block_67 hF (by rd_ov) h67
+  have h139 := Examples.TinyImmutable.RuntimeBlocks.tinyImmutable_block_106 hF (by rd_ov)
+    solcFreePtrMem_holds64 h106
+  exact RD.tinyBlocksReturnWord139 hF (x := bitwiseAnd (w "owner") solcAddrMask) (by rd_ov) h139
 
-theorem tinyOwnerBodyCore
-    {σ σ₀ A I} {g : UInt256} (v : TinyImmutables)
-    (hcode : I.code = deployedRuntime v) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩)
-    (hsel : (ownerSelBytes == I.calldata.extract 0 4) = true) :
-    runtimeRefinementFor fork config contract σ σ₀ g A I (immStore v) := by
-  have hsz := tinyOwnerSelector_size hsel
-  have hd := tinyDispatch_owner v hsel
-  have hreach := tinyBlocksReachOwnerBody (fork := fork) (σ := σ)
-    (σ₀ := σ₀) (A := A) (I := I) (g := Sat256.ofUInt256 g) v hcode hwv hsz hsize
-    hsel
-  have hdec := tinyOwnerDecode_empty (v := v) (I := I) hsz
-  have hbody :
-      ExecTransitionBody fork config contract
-        (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-        ownerTransition.body
-        (.returned { contract := contract, locals := ∅, immutables := immStore v }
-          (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-          (some [.address v.owner])) (immStore v) := by
-    exact tinyOwnerBodyReturns v
-      (initState σ σ₀ (Sat256.ofUInt256 g) A I) ∅
-      (by simp only [initState]; exact hwv)
-  exact (tinyOwnerX v hreach).reEquivExecution hcode hd hdec hbody
-    (returnEquiv_of_encode (tinyOwnerReturnEncoding v))
+/-- `owner()` refines its transition. -/
+theorem tinyOwnerBodyCore (hF : Fork.dencun ≤ fork) (v : TinyImmutables) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hcode : msg.code = deployedRuntime v) (hsize : msg.data.size < 2 ^ 256)
+    (hwv : msg.value = 0) (hsel : (ownerSelBytes == msg.data.extract 0 4) = true) :
+    runtimeRefinementFor fork config contract msg state substate g held (immStore v) := by
+  have hsz := calldata_size_ge_of_selIs msg.data ownerSelBytes rfl hsel
+  have hret := tinyOwnerX hF (tinyBlocksReachOwnerBody hF (state := state) (substate := substate)
+    (hcode.trans (deployedRuntime_eq v)) held hwv hsz hsize hsel)
+  rw [wordsOf_immStore_owner, tinyOwnerWord_clean] at hret
+  exact hret.reEquivExecution (tinyDispatch_owner hsel) (tinyOwnerDecode_empty hsz)
+    (tinyOwnerBodyReturns v _ ∅ hwv) (returnEquiv_of_encode (tinyOwnerReturnEncoding v))
 
 end TinyImmutable

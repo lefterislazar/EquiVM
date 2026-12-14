@@ -33,30 +33,55 @@ function is the contract's `runtimeCodeOf`. The runtime proofs work with a valua
 `v : TinyImmutables` and its store `immStore v`; `deployedRuntime v` is the code deployed for
 `immStore v`, and `wordsOf_immStore_owner`/`_scale` give its patched words.
 `tinyImmutableCorrect v` proves the runtime refinement of `deployedRuntime v` with the spec run
-with the immutables `immStore v`; `tinyImmutableContractCorrect` combines it with the
-constructor proof into `contractRefinement`.
+with the immutables `immStore v` (`runtimeRefinementNat`, every supported fork, meter `Nat`);
+`tinyImmutableConstructorCorrect` proves that the initcode refines the Stele constructor and
+returns `immutableLayout.deployed tinyImmutableBytecode` of its final immutables
+(`typedConstructorRefinementNat`); `tinyImmutableContractCorrect` combines them into
+`contractRefinementNat` for the initcode `tinyImmutableInitcode`.
 
-## Generated runtime summaries
+`creation.hex` holds only solc's constructor prefix (202 bytes); solc's creation code is that
+prefix followed by `runtime.hex`, which is `tinyImmutableInitcode`.  The constructor summaries are
+generated over the prefix followed by an arbitrary `tail`, so they do not re-summarize the
+runtime.
 
-`BlocksAuto.lean` contains summaries for every supported block of the template, with
+## Generated summaries
+
+`RuntimeBlocks.lean` contains summaries for every supported block of the template, with
 the immutable words left symbolic. The generator evaluates the Lean layout in
 `ImmutableCode.lean` to identify patched sites, then uses that same layout when
 proving the summaries. The generated module does not define a layout of its own.
-`BlocksProof.lean` composes those summaries for dispatch, the getter and quote
-paths, return encoding, and revert paths. `Correct.lean` uses these composed
-proofs for the runtime equivalence theorem.
+`BlocksProof.lean` composes those summaries for the guard and dispatch, `Owner.lean`, `Scale.lean`
+and `Quote.lean` for the transitions, and `Correct.lean` for the runtime theorem.
+`InitcodeBlocks.lean` summarizes the constructor prefix; `Constructor.lean` composes it.
 
 To regenerate them from the repository root:
 
 ```sh
 lake build Examples.TinyImmutable.ImmutableCode
+python3 scripts/gen_bytecode.py --dir Examples/TinyImmutable --module Examples.TinyImmutable \
+  --prefix tinyImmutable --constant-namespace TinyImmutable \
+  --layout TinyImmutable.immutableLayout --layout-import Examples.TinyImmutable.ImmutableCode \
+  --blocks-namespace Examples.TinyImmutable.Bytecode \
+  --valid-jumps TinyImmutable.tinyImmutableValidJumps --provenance <notes> --force
+python3 scripts/gen_bytecode.py --dir Examples/TinyImmutable --module Examples.TinyImmutable \
+  --creation --prefix tinyImmutable --constant-namespace TinyImmutable --force
 python3 scripts/generate_rd_blocks.py Examples/TinyImmutable/runtime.hex \
   --name tinyImmutable \
   --code-term TinyImmutable.tinyImmutableBytecode \
   --bytecode-import Examples.TinyImmutable.Bytecode \
   --import Examples.TinyImmutable.ImmutableCode \
   --layout-term TinyImmutable.immutableLayout \
-  --output Examples/TinyImmutable/BlocksAuto.lean
+  --disassembly Examples.TinyImmutable.Bytecode \
+  --namespace Examples.TinyImmutable.RuntimeBlocks \
+  -o Examples/TinyImmutable/RuntimeBlocks.lean
+python3 scripts/generate_rd_blocks.py Examples/TinyImmutable/creation.hex \
+  --name tinyImmutableInit \
+  --code-term TinyImmutable.tinyImmutableCreationBytecode \
+  --bytecode-import Examples.TinyImmutable.CreationBytecode \
+  --disassembly Examples.TinyImmutable.CreationBytecode \
+  --creation-code \
+  --namespace Examples.TinyImmutable.InitcodeBlocks \
+  -o Examples/TinyImmutable/InitcodeBlocks.lean
 ```
 
 This example models fixed-width writes into complete `PUSH32` arguments.

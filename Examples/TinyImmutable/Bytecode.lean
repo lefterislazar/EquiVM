@@ -53,7 +53,7 @@ def TinyImmutable.tinyImmutableBytecode : ByteArray := ⟨#[
 
 namespace Examples.TinyImmutable.Bytecode
 
-open Ethereum Ethereum.EVM EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
+open EthLib.Base EthLib.Execution.Evm EVM.Disassembly Reasoning.Disassembly Reasoning.Immutables
 
 /-- The layout key of each immutable. -/
 def names : List String := eval% keyOrder TinyImmutable.immutableLayout.sites
@@ -68,34 +68,40 @@ def bytes : List UInt8 := TinyImmutable.tinyImmutableBytecode.data.toList
 /-- The sections with their offsets. -/
 noncomputable def sections : List (Nat × List Instr) := tree.flat []
 
+-- `cut` recurses once per instruction, which the kernel counts against `maxRecDepth`.
+set_option maxRecDepth 100000 in
 /-- The sections are the disassembly of the bytes. -/
 theorem check : Checked bytes sections := by decide +kernel
 
-/-- Membership in `D_J` as a lookup in `tree`, for the `jump_dest` tactic. -/
-@[valid_jumps] theorem _root_.TinyImmutable.tinyImmutableValidJumps (t : UInt256) :
-    (D_J TinyImmutable.tinyImmutableBytecode 0).contains t =
-      ((tree.get? t.toNat).map startsJD).getD false :=
-  contains_eq_tree check t
+/-- The valid jump destinations as a lookup in `tree`, for the `jump_dest` tactic. -/
+@[valid_jumps] theorem _root_.TinyImmutable.tinyImmutableValidJumps (t : Nat) :
+    isValidJumpDest (validJumpDestinations TinyImmutable.tinyImmutableBytecode) t =
+      ((tree.get? t).map startsJD).getD false :=
+  isValidJumpDest_tree check t
 
 /-- The sites of the layout are the immutables of the sections. -/
 theorem code_check :
     codeCheck TinyImmutable.immutableLayout.sites sections names = true := by decide +kernel
 
 /-- The runtime code is the template with its immutables filled in. -/
-theorem code_eq (immWords : String → UInt256) :
-    (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords) = filled bytes (immσ names immWords) sections :=
+theorem code_eq (immWords : String → U256) :
+    (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords) =
+      filled bytes (immσ names immWords) sections :=
   runtime_eq_filled check code_check immWords
 
-/-- A section found in the tree decodes at its offset. -/
-theorem decodes_code (immWords : String → UInt256) {t : Nat} {s : List Instr} (h : tree.get? t = some s) :
-    Decodes (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords) (immσ names immWords) (UInt256.ofNat t) s :=
-  decodes_tree check (code_eq immWords) h
+/-- A section found in the tree decodes at its offset, at every fork from `F` on if its
+instructions exist at `F`. -/
+theorem decodes_code (immWords : String → U256) {F fork : Fork} (hF : F ≤ fork) {t : Nat}
+    {s : List Instr} (h : tree.get? t = some s) (hs : sinceLe F s = true := by decide) :
+    Decodes fork (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords) (immσ names immWords) t s :=
+  decodes_tree check (code_eq immWords) hF h hs
 
 /-- The offset of a section that starts with a `JUMPDEST` is a valid jump destination. -/
-theorem jumpdest_code (immWords : String → UInt256) {t : Nat} {s : List Instr} (h : tree.get? t = some s)
-    (hjd : startsJD s = true) (ht : t < 2 ^ 256 := by decide) :
-    (D_J (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords) 0).contains (UInt256.ofNat t) = true :=
-  jumpdest_tree check (code_eq immWords) h hjd ht
+theorem jumpdest_code (immWords : String → U256) {t : Nat} {s : List Instr}
+    (h : tree.get? t = some s) (hjd : startsJD s = true) :
+    isValidJumpDest
+      (validJumpDestinations (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords)) t = true :=
+  jumpdest_tree check (code_eq immWords) h hjd
 
 /-- The size of the template. -/
 theorem _root_.Examples.TinyImmutable.Bytecode.immutableTemplate_size :
@@ -110,11 +116,11 @@ theorem _root_.Examples.TinyImmutable.Bytecode.immutableLayout_inBounds :
   simp only [Layout.inBounds, Examples.TinyImmutable.Bytecode.immutableTemplate_size, Examples.TinyImmutable.Bytecode.immutableLayout_sites]
   decide
 
-theorem _root_.Examples.TinyImmutable.Bytecode.immutableTemplate_size64 :
-    TinyImmutable.tinyImmutableBytecode.size < 2 ^ 64 := by
+theorem _root_.Examples.TinyImmutable.Bytecode.immutableTemplate_size_lt :
+    TinyImmutable.tinyImmutableBytecode.size < 2 ^ 256 := by
   rw [Examples.TinyImmutable.Bytecode.immutableTemplate_size]; decide
 
-theorem _root_.Examples.TinyImmutable.Bytecode.immutableRuntime_size (immWords : String → Ethereum.UInt256) :
+theorem _root_.Examples.TinyImmutable.Bytecode.immutableRuntime_size (immWords : String → U256) :
     (TinyImmutable.immutableLayout.runtime TinyImmutable.tinyImmutableBytecode immWords).size = TinyImmutable.tinyImmutableBytecode.size :=
   Layout.runtime_size_of_bounds Examples.TinyImmutable.Bytecode.immutableLayout_inBounds
 

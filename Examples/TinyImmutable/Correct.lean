@@ -4,90 +4,82 @@ import Examples.TinyImmutable.Quote
 import Examples.TinyImmutable.Scale
 import Reasoning.Dispatch
 import Reasoning.SteleBody
+import Reasoning.RefineNat
 import Stele.Refine
-
-variable {fork : Ethereum.Fork}
 
 /-!
 # TinyImmutable correctness
 
-The contract refines its spec in the immutable-aware sense (`contractRefinement`): every
+The contract refines its spec in the immutable-aware sense (`contractRefinementNat`): every
 deployment returns solc's runtime template patched with the words of the immutables the
 constructor set (`immutableLayout.deployed`), and that code refines the spec run with those
-immutables.  The runtime half is proved for every
-valuation `v` (`tinyImmutableCorrect`); the constructor passes on that its immutables are well
-typed (`immutablesFit`).
+immutables.  The runtime half is proved for every valuation `v` (`tinyImmutableCorrect`); the
+constructor passes on that its immutables are well typed (`immutablesFit`).
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.State (TransactionState)
 open TinyImmutable.Immutables
 
 namespace TinyImmutable
 
-theorem tinyBodyReverts_nonPayable (v : TinyImmutables) (t : TransitionDecl)
-    (ht : t ∈ contract.transitions) (evm : EVM.State) (callargs : Store)
-    (hwv : evm.executionEnv.weiValue ≠ ⟨0⟩) :
-    ExecTransitionBody fork config contract evm callargs t.body .reverted (immStore v) := by
-  simp [contract, transitions] at ht
-  rcases ht with rfl | rfl | rfl <;>
-    exact ExecFuncBody.execBlockRevert (blockReverts_nonPayable hwv)
+variable {fork : Fork}
 
-theorem tinyNonPayable {σ σ₀ A I} {g : UInt256}
-    (v : TinyImmutables) (hcode : I.code = deployedRuntime v) (hwv : I.weiValue ≠ ⟨0⟩) :
-    runtimeRefinementFor fork config contract σ σ₀ g A I (immStore v) := by
-  exact (tinyBlocksX_callvalue_ne (g := Sat256.ofUInt256 g) v hcode hwv).reEquivElim hcode
-    fun _ _ hrev => by
-      by_cases hdisp : dispatchMsg contract I.calldata = none
-      · exact reEquiv_noDispatch hdisp hrev
-      · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
-        have htmem : t ∈ contract.transitions := by
-          rw [dispatchMsg_eq_dispatchList contract I.calldata (by rfl)] at ht
-          exact dispatchList_some_mem ht
-        by_cases hdec : config.externalABI.decodeCalldata?
-            (t.params.map Param.name) (transitionSignature t).paramTypes I.calldata = none
-        · exact reEquiv_decodingFailed ht hdec hrev
-        · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
-          exact reEquiv_execution ht hca
-            (tinyBodyReverts_nonPayable v t htmem
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-              callargs (by simp only [initState]; exact hwv))
-            (by rw [hrev]; exact execResultsEquiv.revert rfl rfl)
+/-- With call value, every transition reverts at its non-payable check. -/
+theorem tinyNonPayable (v : TinyImmutables) {msg : Message fork} {state : TransactionState}
+    {substate : Substate} {g : Nat} {held : GasMeter.gasHeld g ≤ msg.gas}
+    (h : RDrev fork msg (startFrame msg state substate g)) (hwv : msg.value ≠ 0) :
+    runtimeRefinementFor fork config contract msg state substate g held (immStore v) := by
+  by_cases hdisp : dispatchMsg contract msg.data = none
+  · exact h.reEquivNoDispatch hdisp
+  · obtain ⟨t, ht⟩ := Option.ne_none_iff_exists'.mp hdisp
+    have htmem : t ∈ contract.transitions := by
+      rw [dispatchMsg_eq_dispatchList contract msg.data] at ht
+      exact dispatchList_some_mem ht
+    by_cases hdec : config.externalABI.decodeCalldata? (t.params.map Param.name)
+        (transitionSignature t).paramTypes msg.data = none
+    · exact h.reEquivDecodingFailed ht hdec
+    · obtain ⟨callargs, hca⟩ := Option.ne_none_iff_exists'.mp hdec
+      simp only [contract, transitions, List.mem_cons, List.not_mem_nil, or_false] at htmem
+      exact h.reEquivExecutionRevert ht hca
+        (by rcases htmem with rfl | rfl | rfl <;> exact bodyReverts_nonPayable hwv)
 
+/-- **Runtime refinement** for every valuation of the immutables, at every supported fork, at the
+    meter `Nat`. -/
 theorem tinyImmutableCorrect (v : TinyImmutables) :
-    runtimeRefinement config (deployedRuntime v) contract (immStore v) := by
-  refine ⟨fun fork _hfork σ σ₀ g A I hIcode hsize => ?_⟩
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · by_cases hshort : I.calldata.size < 4
-    · exact (tinyBlocksX_short (g := Sat256.ofUInt256 g) v hIcode hwv hshort)
-        |>.reEquivNoDispatch hIcode (tinyDispatch_none_short v hshort)
-    · have hsz4 : 4 ≤ I.calldata.size := by omega
-      by_cases howner : (ownerSelBytes == I.calldata.extract 0 4) = true
-      · exact tinyOwnerBodyCore v hIcode hsize hwv howner
-      · have hownerF : (ownerSelBytes == I.calldata.extract 0 4) = false :=
-          Bool.eq_false_of_not_eq_true howner
-        by_cases hquote : (quoteSelBytes == I.calldata.extract 0 4) = true
-        · exact tinyQuoteBodyCore v hIcode hsize hwv hownerF hquote
-        · have hquoteF : (quoteSelBytes == I.calldata.extract 0 4) = false :=
-            Bool.eq_false_of_not_eq_true hquote
-          by_cases hscale : (scaleSelBytes == I.calldata.extract 0 4) = true
-          · exact tinyScaleBodyCore v hIcode hsize hwv hownerF hquoteF hscale
-          · have hscaleF : (scaleSelBytes == I.calldata.extract 0 4) = false :=
-              Bool.eq_false_of_not_eq_true hscale
-            exact (tinyBlocksX_noMatch (g := Sat256.ofUInt256 g) v hIcode hwv hsz4 hsize
-                hownerF hquoteF hscaleF)
-              |>.reEquivNoDispatch hIcode
-                (tinyDispatch_none_nomatch v hownerF hquoteF hscaleF)
-  · exact tinyNonPayable v hIcode hwv
+    runtimeRefinementNat config (deployedRuntime v) contract (immStore v) := by
+  refine runtimeRefinementNatOn.intro fun fork hF msg state substate g held hcode hsize => ?_
+  have hg : g ≤ msg.gas := held
+  have hcode' := hcode.trans (deployedRuntime_eq v)
+  by_cases hwv : msg.value = 0
+  · by_cases hshort : msg.data.size < 4
+    · exact (tinyBlocksX_short hF (state := state) (substate := substate) hcode' hg hwv hshort)
+        |>.reEquivNoDispatch (tinyDispatch_none_short hshort)
+    rw [Nat.not_lt] at hshort
+    cases howner : (ownerSelBytes == msg.data.extract 0 4)
+    · cases hquote : (quoteSelBytes == msg.data.extract 0 4)
+      · cases hscale : (scaleSelBytes == msg.data.extract 0 4)
+        · exact (tinyBlocksX_noMatch hF (state := state) (substate := substate) hcode' hg hwv
+            hshort hsize howner hquote hscale).reEquivNoDispatch
+            (tinyDispatch_none_nomatch howner hquote hscale)
+        · exact tinyScaleBodyCore hF v hcode hsize hwv howner hquote hscale
+      · exact tinyQuoteBodyCore hF v hcode hsize hwv howner hquote
+    · exact tinyOwnerBodyCore hF v hcode hsize hwv howner
+  · exact tinyNonPayable v (tinyBlocksX_callvalue_ne hF hcode' hg hwv) hwv
 
+/-- Runtime refinement of the code deployed with any well-typed immutables store. -/
 theorem tinyImmutableRuntimeCorrect (imms : Store) (hfit : immutablesFit contract imms) :
-    runtimeRefinement config (immutableLayout.deployed tinyImmutableBytecode imms) contract
+    runtimeRefinementNat config (immutableLayout.deployed tinyImmutableBytecode imms) contract
       (restrictImmutables contract imms) := by
   obtain ⟨v, hv⟩ := restrictImmutables_of_fit hfit
   rw [← Reasoning.Immutables.Layout.deployed_restrict immutableLayout_keys, hv]
   exact tinyImmutableCorrect v
 
+/-- **Whole-contract refinement** at the meter `Nat`: the constructor, and the runtime code it
+    deploys for the immutables it set. -/
 theorem tinyImmutableContractCorrect :
-    contractRefinement config tinyImmutableCreationBytecode contract :=
-  .of_runtime tinyImmutableConstructorCorrect tinyImmutableRuntimeCorrect
+    contractRefinementNat config tinyImmutableInitcode contract :=
+  contractRefinementWFNat.of_runtime tinyImmutableConstructorCorrect
+    fun imms hfit => tinyImmutableRuntimeCorrect imms hfit
 
 end TinyImmutable

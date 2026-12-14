@@ -66,6 +66,14 @@ FORKS = ["frontier", "homestead", "daoFork", "tangerineWhistle", "spuriousDragon
 DEFAULT_MIN_FORK = "dencun"
 
 
+
+# Closes a counter equation. A stepper may leave a literal as `(n : U256).toNat` where the
+# statement has `n` (e.g. CODECOPY's source offset inside a memory term), which `omega` sees as
+# different atoms; reducing those literals first makes them agree.
+COUNTER_TACTIC = "(by rd_counters)"
+COUNTER_MACRO = ("local macro \"rd_counters\" : tactic => `(tactic| first | omega | "
+                 "(simp only [BitVec.toNat_ofNat, BitVec.ofNat_eq_ofNat, Nat.reduceMod, Nat.reducePow]; omega))")
+
 def fork_index(name: str) -> int:
     try:
         return FORKS.index(name)
@@ -926,7 +934,7 @@ def simulate(block: list[Instruction], branch: str | None,
                 counter = f"C + ({block_cost(costs)})" if costs else "C"
                 stack.insert(0, f"(BitVec.ofNat 256 (g - ({counter} + 2)))")
                 emit(f"  have {after} := (RD.normalizeCounters (C' := {counter}) {before} "
-                     f"(by omega)).gas {dec} {ov}", "gas")
+                     f"{COUNTER_TACTIC}).gas {dec} {ov}", "gas")
             costs.append(2)
         elif op == 0x5B:
             emit(f"  have {after} := {before}.jumpdest {dec}", "jumpdest")
@@ -1293,7 +1301,7 @@ def render_summary(prefix: str, code_term: str, block: list[Instruction], summar
             witnesses = ["_"] * len(summary.existential_words) + ["_", "by omega", last]
             lines.append(f"  exact ⟨{', '.join(witnesses)}⟩")
         else:
-            lines.append(f"  exact RD.normalizeCounters {last} (by omega)")
+            lines.append(f"  exact RD.normalizeCounters {last} {COUNTER_TACTIC}")
         lines.append("")
         lines += render_packed_summary(name, params, assumptions, code, summary, final_defs,
                                        call_args)
@@ -1461,7 +1469,9 @@ def render_module(prefix: str, imports: list[str], units: list[Unit],
                "open EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach",
                "open EthLib.Execution.Evm.Logic (Holds)",
                "open EthLib.Execution.State (TransactionState)", "",
-               "variable {fork : Fork}", ""]
+               "variable {fork : Fork}", "",
+               "/-- Closes a counter equation, reducing `(n : U256).toNat` literals if needed. -/",
+               COUNTER_MACRO, ""]
     # block proofs look their section up in the tree
     output += [f"set_option maxRecDepth {max_rec_depth or 10000}", ""]
     for unit in units:

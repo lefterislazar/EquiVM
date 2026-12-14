@@ -1,1151 +1,525 @@
 import Examples.TinyImmutable.Common
+import Examples.TinyImmutable.InitcodeBlocks
 import Reasoning.SteleBody
+import Reasoning.Constructor
+import Reasoning.Memory
+import Reasoning.MemCascade
+import Reasoning.VyperImmutables
 import Stele.Refine
-
-variable {fork : Ethereum.Fork}
 
 /-!
 # TinyImmutable constructor correctness
 
 The constructor has two source paths for `scale`: one assigns `_scale`, and the other leaves the
-immutable at its zero value. The constructor returns a runtime whose bytes depend on the final
-`owner` and `scale`; `typedConstructorRefinement` checks that the EVM-returned runtime is
-`immutableLayout.deployed` of the Stele constructor's final immutables, and that those are well typed.
+immutable at its zero value.  It returns a runtime whose bytes depend on the final `owner` and
+`scale`; `typedConstructorRefinementNat` checks that the EVM-returned runtime is
+`immutableLayout.deployed` of the Stele constructor's final immutables, and the Stele constructor
+checks that those are well typed.
+
+The deployed initcode is solc's creation code, the constructor prefix (`creation.hex`,
+`tinyImmutableCreationBytecode`) followed by the runtime template (`tinyImmutableInitcode`), and
+then the ABI-encoded arguments.  Its runs are the generated summaries of `InitcodeBlocks.lean`
+over the prefix followed by an arbitrary `tail`: call value (0 → 12, revert); ABI decoding
+(0 → 15 → 79 → 97 → 119 → 147, back to 46); the `useScale` branch (46 → 71, or 46 → 66 → 71);
+and the immutable patching and return (71 → 158).  The decoder's reverts (94, 116, 144) are
+unreachable for a well-formed deployment.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.Evm.Logic (Holds holds_self)
+open EthLib.Execution.State (TransactionState)
+open Reasoning.VyperImmutables (holds_append_right holds_copy)
+open Reasoning.Immutables
 open TinyImmutable.Immutables
-open Reasoning.Immutables (wordsOf wordsOf_of_get)
 
 namespace TinyImmutable
 
-set_option maxHeartbeats 1500000
-set_option maxRecDepth 10000
+set_option maxRecDepth 100000
 
-def tinyCtorTail (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-    ((EVM.Word.toBytesBE scale).toByteArray ++
-      (EVM.Word.toBytesBE useScale.toUInt256).toByteArray)
+variable {fork : Fork}
 
-def tinyCtorCode (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale
+/-! ## Deployment -/
 
-def tinyCtorArgLocals (owner : AccountAddress) (scaleInt : Int) (useScale : Bool) : Store :=
-  Std.HashMap.ofList
-    (List.zip (contract.ctor.params.map Param.name)
-      [.address owner, .int scaleInt, .bool useScale])
+/-- solc's creation code: the constructor prefix, then the runtime template. -/
+def tinyImmutableInitcode : ByteArray := tinyImmutableCreationBytecode ++ tinyImmutableBytecode
 
-/-- The constructor's final immutables: `owner` always set, `scale` only on the `useScale` path. -/
-def tinyCtorFinalImms (owner : AccountAddress) (scaleInt : Int) (useScale : Bool) : Store :=
-  let withOwner := (initialImmutables contract).insert "owner" (.address owner)
-  if useScale then withOwner.insert "scale" (.int scaleInt) else withOwner
+/-- The word of a `bool` argument. -/
+abbrev boolWord (b : Bool) : U256 := if b then 1 else 0
 
+/-- The ABI-encoded constructor arguments. -/
+abbrev tinyCtorArgBytes (owner : Address) (scale : U256) (useScale : Bool) : ByteArray :=
+  wordBytes owner.toU256 ++ wordBytes scale ++ wordBytes (boolWord useScale)
+
+/-- What follows the constructor prefix in a deployment: the runtime, then the arguments. -/
+abbrev tinyCtorTail (owner : Address) (scale : U256) (useScale : Bool) : ByteArray :=
+  tinyImmutableBytecode ++ tinyCtorArgBytes owner scale useScale
+
+set_option maxHeartbeats 1000000 in
+/-- Solidity deployment accepts an address, an in-range `uint256` and a `bool`, appended as three
+    words. -/
 theorem tinyCtorDeployment_shape {args : List Value} {deployedInitcode : ByteArray} :
-    config.selfDeployment tinyImmutableCreationBytecode args = some deployedInitcode →
-    ∃ owner : AccountAddress, ∃ scaleInt : Int, ∃ useScale : Bool,
-      args = [.address owner, .int scaleInt, .bool useScale] ∧
-      0 ≤ scaleInt ∧ scaleInt < Int.ofNat (EVM.twoPow 256) ∧
+    config.selfDeployment tinyImmutableInitcode args = some deployedInitcode →
+    ∃ (owner : Address) (scale : U256) (useScale : Bool),
+      args = [.address owner, .int (Int.ofNat scale.toNat), .bool useScale] ∧
       deployedInitcode =
-        tinyImmutableCreationBytecode ++ tinyCtorTail owner (EVM.word scaleInt.toNat) useScale := by
+        tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale := by
   intro h
-  cases args with
-  | nil =>
+  rcases args with _ | ⟨v, _ | ⟨v2, _ | ⟨v3, _ | ⟨v4, rest⟩⟩⟩⟩
+  · simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+      encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy] at h
+  · cases v <;>
       simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, uint256Int, boolTy,
+        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
         staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-  | cons arg rest =>
-      cases rest with
-      | nil =>
-          cases arg <;>
-            simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-              encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, uint256Int,
-              boolTy, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
-      | cons arg2 rest2 =>
-          cases rest2 with
-          | nil =>
-              cases arg <;>
-                simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-                  encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256,
-                  uint256Int, boolTy, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
-                  encodeABIWord?] at h
-          | cons arg3 rest3 =>
-              cases rest3 with
-              | cons _ _ =>
-                  cases arg <;>
-                    simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-                      encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256,
-                      uint256Int, boolTy, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
-                      encodeABIWord?] at h
-              | nil =>
-                  cases arg with
-                  | address owner =>
-                      cases arg2 with
-                      | int scaleInt =>
-                          cases arg3 with
-                          | bool useScale =>
-                              by_cases hbounds :
-                                  0 ≤ scaleInt ∧ scaleInt < Int.ofNat (EVM.twoPow 256)
-                              · simp [config, genSolidityConstructorDeployment, contract,
-                                  constructorDecl, encodeABIValues?, encodeABIValuesFrom?,
-                                  abiTupleHeadSize?, addr, uint256, uint256Int, boolTy,
-                                  staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
-                                  encodeABIWord?, hbounds] at h
-                                split at h
-                                · simp at h
-                                  refine ⟨owner, scaleInt, useScale, rfl, hbounds.1,
-                                    hbounds.2, ?_⟩
-                                  simpa [tinyCtorTail] using h.symm
-                                · rename_i hnot
-                                  exact False.elim (hnot hbounds.2)
-                              · simp [config, genSolidityConstructorDeployment, contract,
-                                  constructorDecl, encodeABIValues?, encodeABIValuesFrom?,
-                                  abiTupleHeadSize?, addr, uint256, uint256Int, boolTy,
-                                  staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
-                                  encodeABIWord?] at h
-                                split at h
-                                · rename_i hb
-                                  exact False.elim (hbounds hb)
-                                · simp at h
-                          | _ =>
-                              simp [config, genSolidityConstructorDeployment, contract,
-                                constructorDecl, encodeABIValues?, encodeABIValuesFrom?,
-                                abiTupleHeadSize?, addr, uint256, uint256Int, boolTy,
-                                staticABIEncodedSize?, isDynamicABIType, encodeABIValue?,
-                                encodeABIWord?] at h
-                      | _ =>
-                          simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-                            encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr,
-                            uint256, uint256Int, boolTy, staticABIEncodedSize?, isDynamicABIType,
-                            encodeABIValue?, encodeABIWord?] at h
-                  | _ =>
-                      simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
-                        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256,
-                        uint256Int, boolTy, staticABIEncodedSize?, isDynamicABIType,
-                        encodeABIValue?, encodeABIWord?] at h
+  · cases v <;>
+      simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+        staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
+  · cases v
+    case address a =>
+      cases v2
+      case int i =>
+        cases v3
+        case bool b =>
+          simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+            encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+            staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?,
+            uint256Int] at h
+          by_cases hb : 0 ≤ i ∧ i < ((EVM.twoPow 256 : Nat) : Int)
+          · simp only [hb, and_self, ite_true] at h
+            simp only [Option.bind_some, Option.some.injEq] at h
+            refine ⟨a, BitVec.ofNat 256 i.toNat, b, ?_, ?_⟩
+            · have hlt : i.toNat < 2 ^ 256 := by
+                have h2 := hb.2
+                simp [EVM.twoPow] at h2
+                omega
+              simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt, Int.ofNat_eq_natCast,
+                Int.toNat_of_nonneg hb.1]
+            · rw [← h]
+              cases b <;> simp [tinyImmutableInitcode, toByteArray_eq_toBytesBE,
+                List.toByteArray_append, ByteArray.append_assoc] <;> rfl
+          · simp [hb] at h
+        all_goals
+          simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+            encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+            staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
+      all_goals
+        simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+          encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+          staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
+    all_goals
+      simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+        staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
+  · cases v <;>
+      simp [config, genSolidityConstructorDeployment, contract, constructorDecl,
+        encodeABIValues?, encodeABIValuesFrom?, abiTupleHeadSize?, addr, uint256, boolTy,
+        staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
 
+/-! ## The Stele constructor -/
 
-theorem tinyCtorTail_size (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorTail owner scale useScale).size = 96 := by
-  unfold tinyCtorTail
-  rw [ByteArray.size_append, ByteArray.size_append, word_toBytesBE_toByteArray_size,
-    word_toBytesBE_toByteArray_size, word_toBytesBE_toByteArray_size]
+section Stele
 
-theorem tinyCtorCode_size (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorCode owner scale useScale).size = 730 := by
-  rw [tinyCtorCode, ByteArray.size_append, tinyImmutableCreationBytecode_size,
-    tinyCtorTail_size]
+variable {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
 
-theorem tinyCtorCode_tail_window (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorCode owner scale useScale).extract 634 (634 + 96) =
-      tinyCtorTail owner scale useScale := by
-  unfold tinyCtorCode
-  exact extract_append_right' tinyImmutableCreationBytecode (tinyCtorTail owner scale useScale)
-    634 (634 + 96) tinyImmutableCreationBytecode_size.symm
-    (by rw [tinyImmutableCreationBytecode_size, tinyCtorTail_size])
+/-- The constructor's parameter store. -/
+abbrev tinyCtorArgLocals (owner : Address) (scale : U256) (useScale : Bool) : Store :=
+  Std.HashMap.ofList (List.zip (contract.ctor.params.map Param.name)
+    [.address owner, .int (Int.ofNat scale.toNat), .bool useScale])
 
-theorem tinyCtorCreation_runtime_window :
-    tinyImmutableCreationBytecode.extract 202 (202 + 432) = tinyImmutableBytecode := by
-  native_decide +revert
+/-- The constructor's final immutables: `owner` always set, `scale` only on the `useScale`
+    path. -/
+def tinyCtorFinalImms (owner : Address) (scale : U256) (useScale : Bool) : Store :=
+  let withOwner := (initialImmutables contract).insert "owner" (.address owner)
+  if useScale then withOwner.insert "scale" (.int (Int.ofNat scale.toNat)) else withOwner
 
-theorem tinyCtorCode_runtime_window (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorCode owner scale useScale).extract 202 (202 + 432) = tinyImmutableBytecode := by
-  unfold tinyCtorCode
-  rw [extract_append_left tinyImmutableCreationBytecode (tinyCtorTail owner scale useScale)
-    202 (202 + 432) (by rw [tinyImmutableCreationBytecode_size])]
-  exact tinyCtorCreation_runtime_window
+theorem tinyCtorArgLocals_eq (owner : Address) (scale : U256) (useScale : Bool) :
+    tinyCtorArgLocals owner scale useScale =
+      (((∅ : Store).insert "_owner" (.address owner)).insert "_scale"
+        (.int (Int.ofNat scale.toNat))).insert "useScale" (.bool useScale) := rfl
 
-def tinyCtorFreePtrMem : ByteArray :=
-  writeWord ByteArray.empty 64 (⟨192⟩ : UInt256)
+theorem tinyCtorArgLocals_get_owner (owner : Address) (scale : U256) (useScale : Bool) :
+    (tinyCtorArgLocals owner scale useScale).get? "_owner" = some (.address owner) := by
+  rw [tinyCtorArgLocals_eq, store_get_ne _ _ (by decide), store_get_ne _ _ (by decide),
+    store_get_self]
 
-def tinyCtorAbiMem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  tinyCtorFreePtrMem ++ ByteArray.zeroes 96 ++
-    tinyCtorTail owner scale useScale
+theorem tinyCtorArgLocals_get_scale (owner : Address) (scale : U256) (useScale : Bool) :
+    (tinyCtorArgLocals owner scale useScale).get? "_scale" =
+      some (.int (Int.ofNat scale.toNat)) := by
+  rw [tinyCtorArgLocals_eq, store_get_ne _ _ (by decide), store_get_self]
 
-def tinyCtorAbiFreeMem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  writeWord (tinyCtorAbiMem owner scale useScale) 64 (⟨288⟩ : UInt256)
+theorem tinyCtorArgLocals_get_useScale (owner : Address) (scale : U256) (useScale : Bool) :
+    (tinyCtorArgLocals owner scale useScale).get? "useScale" = some (.bool useScale) := by
+  rw [tinyCtorArgLocals_eq, store_get_self]
 
-theorem tinyCtorFreePtrMem_size : tinyCtorFreePtrMem.size = 96 := by
-  unfold tinyCtorFreePtrMem
-  rw [writeWord_size]
-  · rfl
-  · exact lt_usize _ (by norm_num)
-
-theorem tinyCtorAbiMem_size (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorAbiMem owner scale useScale).size = 288 := by
-  unfold tinyCtorAbiMem
-  rw [ByteArray.size_append, ByteArray.size_append, tinyCtorFreePtrMem_size,
-    ByteArray_zeroes_size, tinyCtorTail_size]
-
-theorem tinyCtorAbiFreeMem_size (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorAbiFreeMem owner scale useScale).size = 288 := by
-  unfold tinyCtorAbiFreeMem
-  rw [writeWord_size]
-  · rw [tinyCtorAbiMem_size]
-    rfl
-  · rw [tinyCtorAbiMem_size]
-    exact lt_usize _ (by norm_num)
-
-theorem tinyCtorFreePtrMem_mload64 :
-    (if (⟨64⟩ : UInt256).toNat ≥ tinyCtorFreePtrMem.size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian (tinyCtorFreePtrMem.readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨192⟩ := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorFreePtrMem_size]
-    decide
-  · change tinyCtorFreePtrMem.readWithPadding 64 32 =
-      UInt256.toByteArray (⟨192⟩ : UInt256)
-    unfold tinyCtorFreePtrMem
-    exact writeWord_read_back ByteArray.empty 64 (⟨192⟩ : UInt256)
-      (by exact lt_usize _ (by norm_num))
-
-theorem tinyCtorArg_codecopy_mem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorCode owner scale useScale).write 634 tinyCtorFreePtrMem 192 96 =
-      tinyCtorAbiMem owner scale useScale := by
-  unfold tinyCtorAbiMem
-  rw [write_from_gap_eq']
-  · rw [tinyCtorFreePtrMem_size]
-    rw [show 192 - 96 = 96 by norm_num]
-    rw [tinyCtorCode_tail_window]
-  · norm_num
-  · rw [tinyCtorCode_size]
-  · rw [tinyCtorFreePtrMem_size]
-    norm_num
-  · rw [tinyCtorFreePtrMem_size]
-    exact lt_usize _ (by norm_num)
-
-theorem tinyCtorAbiMem_read192 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiMem owner scale useScale).readWithPadding 192 32 =
-      UInt256.toByteArray (EVM.word (↑owner : Nat)) := by
-  rw [readWithPadding_eq_extract' _ 192 32 (by norm_num) (by norm_num)
-    (by rw [tinyCtorAbiMem_size]; norm_num)]
-  unfold tinyCtorAbiMem tinyCtorTail
-  rw [extract_append_right_window (tinyCtorFreePtrMem ++ ByteArray.zeroes 96)
-    ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-      ((EVM.Word.toBytesBE scale).toByteArray ++
-        (EVM.Word.toBytesBE useScale.toUInt256).toByteArray)) 192 (192 + 32) (by
-      rw [ByteArray.size_append, tinyCtorFreePtrMem_size, ByteArray_zeroes_size])]
-  rw [show 192 - (tinyCtorFreePtrMem ++ ByteArray.zeroes 96).size = 0 by
-    rw [ByteArray.size_append, tinyCtorFreePtrMem_size, ByteArray_zeroes_size]]
-  rw [show 192 + 32 - (tinyCtorFreePtrMem ++ ByteArray.zeroes 96).size =
-      32 by
-    rw [ByteArray.size_append, tinyCtorFreePtrMem_size, ByteArray_zeroes_size]]
-  rw [extract_append_left (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray
-    ((EVM.Word.toBytesBE scale).toByteArray ++
-      (EVM.Word.toBytesBE useScale.toUInt256).toByteArray) 0 32
-    (by rw [word_toBytesBE_toByteArray_size])]
-  rw [show 32 = (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray.size by
-    rw [word_toBytesBE_toByteArray_size]]
-  rw [byteArray_extract_self, word_toBytesBE_toByteArray_eq_toByteArray]
-
-theorem tinyCtorAbiMem_read224 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiMem owner scale useScale).readWithPadding 224 32 =
-      UInt256.toByteArray scale := by
-  rw [readWithPadding_eq_extract' _ 224 32 (by norm_num) (by norm_num)
-    (by rw [tinyCtorAbiMem_size]; norm_num)]
-  unfold tinyCtorAbiMem tinyCtorTail
-  set preBuf := tinyCtorFreePtrMem ++ ByteArray.zeroes 96
-  have hpreBuf : preBuf.size = 192 := by
-    unfold preBuf
-    rw [ByteArray.size_append, tinyCtorFreePtrMem_size, ByteArray_zeroes_size]
-  rw [extract_append_right_window preBuf
-    ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-      ((EVM.Word.toBytesBE scale).toByteArray ++
-        (EVM.Word.toBytesBE useScale.toUInt256).toByteArray)) 224 (224 + 32)
-    (by rw [hpreBuf]; norm_num), hpreBuf]
-  norm_num
-  rw [extract_append_right_window (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray
-    ((EVM.Word.toBytesBE scale).toByteArray ++
-      (EVM.Word.toBytesBE useScale.toUInt256).toByteArray) 32 64
-    (by rw [word_toBytesBE_toByteArray_size])]
-  rw [show 32 - (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray.size = 0 by
-    rw [word_toBytesBE_toByteArray_size]]
-  rw [show 64 - (EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray.size = 32 by
-    rw [word_toBytesBE_toByteArray_size]]
-  rw [extract_append_left (EVM.Word.toBytesBE scale).toByteArray
-    (EVM.Word.toBytesBE useScale.toUInt256).toByteArray 0 32
-    (by rw [word_toBytesBE_toByteArray_size])]
-  rw [show 32 = (EVM.Word.toBytesBE scale).toByteArray.size by
-    rw [word_toBytesBE_toByteArray_size]]
-  rw [byteArray_extract_self, word_toBytesBE_toByteArray_eq_toByteArray]
-
-theorem tinyCtorAbiMem_read256 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiMem owner scale useScale).readWithPadding 256 32 =
-      UInt256.toByteArray useScale.toUInt256 := by
-  rw [readWithPadding_eq_extract' _ 256 32 (by norm_num) (by norm_num)
-    (by rw [tinyCtorAbiMem_size])]
-  unfold tinyCtorAbiMem tinyCtorTail
-  set preBuf := tinyCtorFreePtrMem ++ ByteArray.zeroes 96
-  have hpreBuf : preBuf.size = 192 := by
-    unfold preBuf
-    rw [ByteArray.size_append, tinyCtorFreePtrMem_size, ByteArray_zeroes_size]
-  rw [extract_append_right_window preBuf
-    ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-      ((EVM.Word.toBytesBE scale).toByteArray ++
-        (EVM.Word.toBytesBE useScale.toUInt256).toByteArray)) 256 (256 + 32)
-    (by rw [hpreBuf]; norm_num), hpreBuf]
-  norm_num
-  rw [← ByteArray.append_assoc]
-  rw [extract_append_right_window
-    ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-      (EVM.Word.toBytesBE scale).toByteArray)
-    (EVM.Word.toBytesBE useScale.toUInt256).toByteArray 64 96
-    (by rw [ByteArray.size_append, word_toBytesBE_toByteArray_size,
-      word_toBytesBE_toByteArray_size])]
-  rw [show 64 - ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-        (EVM.Word.toBytesBE scale).toByteArray).size = 0 by
-    rw [ByteArray.size_append, word_toBytesBE_toByteArray_size,
-      word_toBytesBE_toByteArray_size]]
-  rw [show 96 - ((EVM.Word.toBytesBE (EVM.word (↑owner : Nat))).toByteArray ++
-        (EVM.Word.toBytesBE scale).toByteArray).size = 32 by
-    rw [ByteArray.size_append, word_toBytesBE_toByteArray_size,
-      word_toBytesBE_toByteArray_size]]
-  rw [show 32 = (EVM.Word.toBytesBE useScale.toUInt256).toByteArray.size by
-    rw [word_toBytesBE_toByteArray_size]]
-  rw [byteArray_extract_self, word_toBytesBE_toByteArray_eq_toByteArray]
-
-theorem tinyCtorAbiFreeMem_read192 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiFreeMem owner scale useScale).readWithPadding 192 32 =
-      UInt256.toByteArray (EVM.word (↑owner : Nat)) := by
-  unfold tinyCtorAbiFreeMem
-  rw [writeWord_read_preserved]
-  · exact tinyCtorAbiMem_read192 owner scale useScale
-  · rw [tinyCtorAbiMem_size]
-    exact lt_usize _ (by norm_num)
-  · right
-    constructor
-    · norm_num
-    · rw [tinyCtorAbiMem_size]
-      norm_num
-
-theorem tinyCtorAbiFreeMem_read224 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiFreeMem owner scale useScale).readWithPadding 224 32 =
-      UInt256.toByteArray scale := by
-  unfold tinyCtorAbiFreeMem
-  rw [writeWord_read_preserved]
-  · exact tinyCtorAbiMem_read224 owner scale useScale
-  · rw [tinyCtorAbiMem_size]
-    exact lt_usize _ (by norm_num)
-  · right
-    constructor
-    · norm_num
-    · rw [tinyCtorAbiMem_size]
-      norm_num
-
-theorem tinyCtorAbiFreeMem_read256 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiFreeMem owner scale useScale).readWithPadding 256 32 =
-      UInt256.toByteArray useScale.toUInt256 := by
-  unfold tinyCtorAbiFreeMem
-  rw [writeWord_read_preserved]
-  · exact tinyCtorAbiMem_read256 owner scale useScale
-  · rw [tinyCtorAbiMem_size]
-    exact lt_usize _ (by norm_num)
-  · right
-    constructor
-    · norm_num
-    · rw [tinyCtorAbiMem_size]
-
-theorem tinyCtorAbiFreeMem_mload192 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (if (⟨192⟩ : UInt256).toNat ≥ (tinyCtorAbiFreeMem owner scale useScale).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorAbiFreeMem owner scale useScale).readWithPadding
-            (⟨192⟩ : UInt256).toNat 32)))
-      = EVM.word (↑owner : Nat) := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorAbiFreeMem_size]
-    decide
-  · simpa [show (⟨192⟩ : UInt256).toNat = 192 from by decide] using
-      tinyCtorAbiFreeMem_read192 owner scale useScale
-
-theorem tinyCtorAbiFreeMem_mload224 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (if (⟨224⟩ : UInt256).toNat ≥ (tinyCtorAbiFreeMem owner scale useScale).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorAbiFreeMem owner scale useScale).readWithPadding
-            (⟨224⟩ : UInt256).toNat 32)))
-      = scale := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorAbiFreeMem_size]
-    decide
-  · simpa [show (⟨224⟩ : UInt256).toNat = 224 from by decide] using
-      tinyCtorAbiFreeMem_read224 owner scale useScale
-
-theorem tinyCtorAbiFreeMem_mload256 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (if (⟨256⟩ : UInt256).toNat ≥ (tinyCtorAbiFreeMem owner scale useScale).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorAbiFreeMem owner scale useScale).readWithPadding
-            (⟨256⟩ : UInt256).toNat 32)))
-      = useScale.toUInt256 := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorAbiFreeMem_size]
-    decide
-  · simpa [show (⟨256⟩ : UInt256).toNat = 256 from by decide] using
-      tinyCtorAbiFreeMem_read256 owner scale useScale
-
-
-def tinyCtorOwnerMem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  writeWord (tinyCtorAbiFreeMem owner scale useScale) 128 (EVM.word (↑owner : Nat))
-
-def tinyCtorDecodedMem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) : ByteArray :=
-  if useScale then writeWord (tinyCtorOwnerMem owner scale useScale) 160 scale
-  else tinyCtorOwnerMem owner scale useScale
-
-def tinyCtorPatchedRuntime (owner : AccountAddress) (scale : UInt256) :
-    ByteArray :=
-  writeCascade tinyImmutableBytecode
-    [ (186, scale), (361, scale), (72, EVM.word (↑owner : Nat)),
-      (245, EVM.word (↑owner : Nat)) ]
-
-theorem tinyCtorOwnerMem_size (owner : AccountAddress) (scale : UInt256) (useScale : Bool) :
-    (tinyCtorOwnerMem owner scale useScale).size = 288 := by
-  unfold tinyCtorOwnerMem
-  rw [writeWord_size]
-  · rw [tinyCtorAbiFreeMem_size]
-    rfl
-  · rw [tinyCtorAbiFreeMem_size]
-    exact lt_usize _ (by norm_num)
-
-theorem tinyCtorDecodedMem_size (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorDecodedMem owner scale useScale).size = 288 := by
-  unfold tinyCtorDecodedMem
-  cases useScale <;> simp
-  · exact tinyCtorOwnerMem_size owner scale false
-  · rw [writeWord_size]
-    · rw [tinyCtorOwnerMem_size]
-      rfl
-    · rw [tinyCtorOwnerMem_size]
-      exact lt_usize _ (by norm_num)
-
-theorem tinyCtorPatchedRuntime_size (owner : AccountAddress) (scale : UInt256) :
-    (tinyCtorPatchedRuntime owner scale).size = 432 := by
-  unfold tinyCtorPatchedRuntime
-  exact writeCascade_size_of_base tinyImmutableBytecode
-    [ (186, scale), (361, scale), (72, EVM.word (↑owner : Nat)),
-      (245, EVM.word (↑owner : Nat)) ]
-    (base := 432) (out := 432)
-    (by native_decide) (by simp [WriteGapsOk]) (by simp [writeCascadeSize])
-
-theorem tinyCtorRuntime_codecopy_mem (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorCode owner scale useScale).write 202 (tinyCtorDecodedMem owner scale useScale) 0 432 =
-      tinyImmutableBytecode := by
-  rw [write0_eq_extract_from_of_base_le]
-  · exact tinyCtorCode_runtime_window owner scale useScale
-  · norm_num
-  · rw [tinyCtorCode_size]
-    norm_num
-  · rw [tinyCtorDecodedMem_size]
-    norm_num
-
-theorem tinyCtorPatchedRuntime_eq_deployedRuntime (owner : AccountAddress) (scale : UInt256) :
-    tinyCtorPatchedRuntime owner scale = deployedRuntime { owner := owner, scale := scale } := by
-  simp only [tinyCtorPatchedRuntime, deployedRuntime, Reasoning.Immutables.Layout.deployed,
-    Reasoning.Immutables.Layout.runtime, Reasoning.Immutables.Layout.writes, immutableLayout,
-    immutableReferences, List.flatMap_cons, List.flatMap_nil, List.map_cons, List.map_nil,
-    List.cons_append, List.nil_append, List.append_nil, wordsOf_immStore_owner,
-    wordsOf_immStore_scale, wordOfInt_ofNat_toNat]
-  rfl
-
-theorem tinyCtorPatchedRuntime_read (owner : AccountAddress) (scale : UInt256) :
-    (tinyCtorPatchedRuntime owner scale).readWithPadding 0 432 =
-      deployedRuntime { owner := owner, scale := scale } := by
-  rw [readWithPadding_eq_extract' _ 0 432 (by norm_num) (by norm_num)
-    (by rw [tinyCtorPatchedRuntime_size])]
-  rw [show 432 = (tinyCtorPatchedRuntime owner scale).size by
-    rw [tinyCtorPatchedRuntime_size]]
-  have hself := byteArray_extract_self (tinyCtorPatchedRuntime owner scale)
-  simpa [tinyCtorPatchedRuntime_eq_deployedRuntime, Nat.zero_add] using hself
-
-theorem tinyCtorArgLocals_get_owner (owner : AccountAddress) (scaleInt : Int) (useScale : Bool) :
-    (tinyCtorArgLocals owner scaleInt useScale).get? "_owner" = some (.address owner) := by
-  grind [tinyCtorArgLocals, contract, constructorDecl]
-
-theorem tinyCtorArgLocals_get_scale (owner : AccountAddress) (scaleInt : Int) (useScale : Bool) :
-    (tinyCtorArgLocals owner scaleInt useScale).get? "_scale" = some (.int scaleInt) := by
-  grind [tinyCtorArgLocals, contract, constructorDecl]
-
-theorem tinyCtorArgLocals_get_useScale (owner : AccountAddress) (scaleInt : Int)
-    (useScale : Bool) :
-    (tinyCtorArgLocals owner scaleInt useScale).get? "useScale" = some (.bool useScale) := by
-  grind [tinyCtorArgLocals, contract, constructorDecl]
-
-theorem tinyCtorAbiMem_read160 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiMem owner scale useScale).readWithPadding 160 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  rw [readWithPadding_eq_extract' _ 160 32 (by norm_num) (by norm_num)
-    (by rw [tinyCtorAbiMem_size]; norm_num)]
-  unfold tinyCtorAbiMem
-  rw [ByteArray.append_assoc]
-  rw [extract_append_right_window tinyCtorFreePtrMem
-    (ByteArray.zeroes 96 ++ tinyCtorTail owner scale useScale)
-    160 (160 + 32) (by rw [tinyCtorFreePtrMem_size]; norm_num)]
-  rw [show 160 - tinyCtorFreePtrMem.size = 64 by rw [tinyCtorFreePtrMem_size]]
-  rw [show 160 + 32 - tinyCtorFreePtrMem.size = 96 by rw [tinyCtorFreePtrMem_size]]
-  rw [extract_append_left (ByteArray.zeroes 96)
-    (tinyCtorTail owner scale useScale) 64 96 (by
-      rw [zeroes_ofNat_size 96 (by norm_num)])]
-  native_decide
-
-theorem tinyCtorAbiFreeMem_read160 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorAbiFreeMem owner scale useScale).readWithPadding 160 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold tinyCtorAbiFreeMem
-  rw [writeWord_read_preserved]
-  · exact tinyCtorAbiMem_read160 owner scale useScale
-  · rw [tinyCtorAbiMem_size]
-    exact lt_usize _ (by norm_num)
-  · right
-    constructor
-    · norm_num
-    · rw [tinyCtorAbiMem_size]
-      norm_num
-
-theorem tinyCtorOwnerMem_read128 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorOwnerMem owner scale useScale).readWithPadding 128 32 =
-      UInt256.toByteArray (EVM.word (↑owner : Nat)) := by
-  unfold tinyCtorOwnerMem
-  rw [writeWord_read_back]
-  rw [tinyCtorAbiFreeMem_size]
-  exact lt_usize _ (by norm_num)
-
-theorem tinyCtorOwnerMem_read160 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorOwnerMem owner scale useScale).readWithPadding 160 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold tinyCtorOwnerMem
-  rw [writeWord_read_preserved]
-  · exact tinyCtorAbiFreeMem_read160 owner scale useScale
-  · rw [tinyCtorAbiFreeMem_size]
-    exact lt_usize _ (by norm_num)
-  · right
-    constructor
-    · norm_num
-    · rw [tinyCtorAbiFreeMem_size]
-      norm_num
-
-theorem tinyCtorDecodedMem_read128 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (tinyCtorDecodedMem owner scale useScale).readWithPadding 128 32 =
-      UInt256.toByteArray (EVM.word (↑owner : Nat)) := by
-  unfold tinyCtorDecodedMem
-  cases useScale
-  · exact tinyCtorOwnerMem_read128 owner scale false
-  · simp
-    rw [writeWord_read_preserved]
-    · exact tinyCtorOwnerMem_read128 owner scale true
-    · rw [tinyCtorOwnerMem_size]
-      exact lt_usize _ (by norm_num)
-    · left
-      constructor
-      · norm_num
-      · rw [tinyCtorOwnerMem_size]
-        norm_num
-
-theorem tinyCtorDecodedMem_read160_true (owner : AccountAddress) (scale : UInt256) :
-    (tinyCtorDecodedMem owner scale true).readWithPadding 160 32 =
-      UInt256.toByteArray scale := by
-  unfold tinyCtorDecodedMem
-  simp
-  rw [writeWord_read_back]
-  rw [tinyCtorOwnerMem_size]
-  exact lt_usize _ (by norm_num)
-
-theorem tinyCtorDecodedMem_read160_false (owner : AccountAddress) (scale : UInt256) :
-    (tinyCtorDecodedMem owner scale false).readWithPadding 160 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold tinyCtorDecodedMem
-  exact tinyCtorOwnerMem_read160 owner scale false
-
-theorem tinyCtorDecodedMem_mload128 (owner : AccountAddress) (scale : UInt256)
-    (useScale : Bool) :
-    (if (⟨128⟩ : UInt256).toNat ≥ (tinyCtorDecodedMem owner scale useScale).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorDecodedMem owner scale useScale).readWithPadding
-            (⟨128⟩ : UInt256).toNat 32)))
-      = EVM.word (↑owner : Nat) := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorDecodedMem_size]
-    decide
-  · simpa [show (⟨128⟩ : UInt256).toNat = 128 from by decide] using
-      tinyCtorDecodedMem_read128 owner scale useScale
-
-theorem tinyCtorDecodedMem_mload160_true (owner : AccountAddress) (scale : UInt256) :
-    (if (⟨160⟩ : UInt256).toNat ≥ (tinyCtorDecodedMem owner scale true).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorDecodedMem owner scale true).readWithPadding
-            (⟨160⟩ : UInt256).toNat 32)))
-      = scale := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorDecodedMem_size]
-    decide
-  · simpa [show (⟨160⟩ : UInt256).toNat = 160 from by decide] using
-      tinyCtorDecodedMem_read160_true owner scale
-
-theorem tinyCtorDecodedMem_mload160_false (owner : AccountAddress) (scale : UInt256) :
-    (if (⟨160⟩ : UInt256).toNat ≥ (tinyCtorDecodedMem owner scale false).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((tinyCtorDecodedMem owner scale false).readWithPadding
-            (⟨160⟩ : UInt256).toNat 32)))
-      = ⟨0⟩ := by
-  apply mloadWordValue_of_readWithPadding
-  · rw [tinyCtorDecodedMem_size]
-    decide
-  · simpa [show (⟨160⟩ : UInt256).toNat = 160 from by decide] using
-      tinyCtorDecodedMem_read160_false owner scale
-
-theorem tinyCtorFinalImms_get_owner (owner : AccountAddress) (scaleInt : Int)
-    (useScale : Bool) :
-    (tinyCtorFinalImms owner scaleInt useScale).get? "owner" = some (.address owner) := by
+theorem tinyCtorFinalImms_get_owner (owner : Address) (scale : U256) (useScale : Bool) :
+    (tinyCtorFinalImms owner scale useScale).get? "owner" = some (.address owner) := by
   cases useScale <;>
     simp only [tinyCtorFinalImms, initialImmutables, contract, List.foldl] <;> grind
 
-theorem tinyCtorFinalImms_get_scale_true (owner : AccountAddress) (scaleInt : Int) :
-    (tinyCtorFinalImms owner scaleInt true).get? "scale" = some (.int scaleInt) := by
+theorem tinyCtorFinalImms_get_scale_true (owner : Address) (scale : U256) :
+    (tinyCtorFinalImms owner scale true).get? "scale" = some (.int (Int.ofNat scale.toNat)) := by
   simp only [tinyCtorFinalImms, initialImmutables, contract, List.foldl]; grind
 
-theorem tinyCtorFinalImms_get_scale_false (owner : AccountAddress) (scaleInt : Int) :
-    (tinyCtorFinalImms owner scaleInt false).get? "scale" = some (.int 0) := by
+theorem tinyCtorFinalImms_get_scale_false (owner : Address) (scale : U256) :
+    (tinyCtorFinalImms owner scale false).get? "scale" = some (.int 0) := by
   simp only [tinyCtorFinalImms, initialImmutables, contract, List.foldl, elemDefaultValue]
   grind
 
-theorem tinyCtorFinalImms_fit (owner : AccountAddress) (scaleInt : Int) (useScale : Bool)
-    (h0 : 0 ≤ scaleInt) (hlt : scaleInt < Int.ofNat (EVM.twoPow 256)) :
-    immutablesFit contract (tinyCtorFinalImms owner scaleInt useScale) := by
-  have hlt' : scaleInt < 2 ^ 256 := by simpa [EVM.twoPow] using hlt
+theorem tinyCtorFinalImms_fit (owner : Address) (scale : U256) (useScale : Bool) :
+    immutablesFit contract (tinyCtorFinalImms owner scale useScale) := by
   intro d hd
   simp only [contract, List.mem_cons, List.not_mem_nil, or_false] at hd
   rcases hd with rfl | rfl
-  · exact ⟨_, tinyCtorFinalImms_get_owner owner scaleInt useScale, rfl⟩
+  · exact ⟨_, tinyCtorFinalImms_get_owner owner scale useScale, rfl⟩
   · cases useScale
-    · exact ⟨_, tinyCtorFinalImms_get_scale_false owner scaleInt, by decide⟩
-    · exact ⟨_, tinyCtorFinalImms_get_scale_true owner scaleInt,
-        by simp [elemValueFits, uint256Int, h0]; exact lt_of_lt_of_eq hlt' (by norm_num)⟩
+    · exact ⟨_, tinyCtorFinalImms_get_scale_false owner scale, by decide⟩
+    · refine ⟨_, tinyCtorFinalImms_get_scale_true owner scale, ?_⟩
+      have := scale.isLt
+      simp [elemValueFits, uint256Int]
+      omega
 
-/-- The runtime deployed for `imms` is `deployedRuntime v` when they agree on every word. -/
-theorem deployed_eq_deployedRuntime {imms : Store} {v : TinyImmutables}
-    (ho : wordsOf imms "owner" = wordsOf (immStore v) "owner")
-    (hs : wordsOf imms "scale" = wordsOf (immStore v) "scale") :
-    immutableLayout.deployed tinyImmutableBytecode imms = deployedRuntime v := by
-  unfold deployedRuntime Reasoning.Immutables.Layout.deployed
-  refine Reasoning.Immutables.Layout.runtime_congr fun site hsite => ?_
-  have hk := immutableLayout_keys site hsite
-  simp only [contract, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil,
-    or_false] at hk
-  rcases hk with h | h <;> rw [h] <;> assumption
+/-- The words of the final immutables. -/
+theorem wordsOf_tinyCtorFinalImms_owner (owner : Address) (scale : U256) (useScale : Bool) :
+    wordsOf (tinyCtorFinalImms owner scale useScale) "owner" = owner.toU256 :=
+  wordsOf_of_get (tinyCtorFinalImms_get_owner owner scale useScale) rfl
 
-theorem tinyCtorFinalImms_deployed_true (owner : AccountAddress) (scaleInt : Int)
-    (h0 : 0 ≤ scaleInt) (hlt : scaleInt < Int.ofNat (EVM.twoPow 256)) :
-    immutableLayout.deployed tinyImmutableBytecode (tinyCtorFinalImms owner scaleInt true) =
-      deployedRuntime { owner := owner, scale := EVM.word scaleInt.toNat } := by
-  refine deployed_eq_deployedRuntime ?_ ?_
-  · rw [wordsOf_of_get (tinyCtorFinalImms_get_owner owner scaleInt true) rfl,
-      wordsOf_immStore_owner]
-    rfl
-  · rw [wordsOf_of_get (tinyCtorFinalImms_get_scale_true owner scaleInt) rfl,
-      wordsOf_immStore_scale, constructorUInt256Word_toNat scaleInt h0 hlt,
-      Int.ofNat_eq_natCast, Int.toNat_of_nonneg h0]
+theorem wordsOf_tinyCtorFinalImms_scale (owner : Address) (scale : U256) (useScale : Bool) :
+    wordsOf (tinyCtorFinalImms owner scale useScale) "scale" =
+      if useScale then scale else 0 := by
+  cases useScale
+  · exact wordsOf_of_get (tinyCtorFinalImms_get_scale_false owner scale) rfl
+  · show _ = scale
+    exact wordsOf_of_get (tinyCtorFinalImms_get_scale_true owner scale) (by
+      simp only [valueToWord, pure, wordOfInt_ofNat_eq, u256_ofNat_toNat])
 
-theorem tinyCtorFinalImms_deployed_false (owner : AccountAddress) (scaleInt : Int) :
-    immutableLayout.deployed tinyImmutableBytecode (tinyCtorFinalImms owner scaleInt false) =
-      deployedRuntime { owner := owner, scale := ⟨0⟩ } := by
-  refine deployed_eq_deployedRuntime ?_ ?_
-  · rw [wordsOf_of_get (tinyCtorFinalImms_get_owner owner scaleInt false) rfl,
-      wordsOf_immStore_owner]
-    rfl
-  · rw [wordsOf_of_get (tinyCtorFinalImms_get_scale_false owner scaleInt) rfl,
-      wordsOf_immStore_scale]
-    rfl
-
-theorem tinyCtorBodyReturns (evm : EVM.State)
-    (owner : AccountAddress) (scaleInt : Int) (useScale : Bool)
-    (h0 : 0 ≤ scaleInt) (hlt : scaleInt < Int.ofNat (EVM.twoPow 256))
-    (hwv : evm.executionEnv.weiValue = ⟨0⟩) :
+theorem tinyCtorBodyReturns (evm : Evm fork Meter) (owner : Address) (scale : U256)
+    (useScale : Bool) (hwv : evm.message.value = 0) :
     ExecTransitionBody fork config contract evm
-      (tinyCtorArgLocals owner scaleInt useScale) contract.ctor.body
+      (tinyCtorArgLocals owner scale useScale) contract.ctor.body
       (.returned
         { contract := contract
-          locals := tinyCtorArgLocals owner scaleInt useScale
-          immutables := tinyCtorFinalImms owner scaleInt useScale }
+          locals := tinyCtorArgLocals owner scale useScale
+          immutables := tinyCtorFinalImms owner scale useScale }
         evm none) (initialImmutables contract) := by
-  have hlt' : scaleInt < 2 ^ 256 := by simpa [EVM.twoPow] using hlt
-  simp only [contract, constructorDecl, nonpayable, List.append_assoc, List.nil_append]
+  simp only [contract, constructorDecl, nonpayable, List.cons_append, List.nil_append]
   refine ExecFuncBody.execBlockOK ?_
   refine ExecBlock.consNormal (ExecStmt.requireTrue (evalCallvalueEq_true hwv)) ?_
   refine ExecBlock.consNormal (ExecStmt.setImmutable (value := .address owner) (ty := .address)
     ?_ rfl rfl) ?_
-  · simp only [evalExpr?, EvalResult.ofOption, ← Std.HashMap.get?_eq_getElem?,
-        tinyCtorArgLocals_get_owner]
+  · simp only [evalExpr?, EvalResult.ofOption, tinyCtorArgLocals_get_owner]
   · cases useScale
     · refine ExecBlock.consNormal (ExecStmt.iteFalse ?_ ExecBlock.nil) ExecBlock.nil
-      simp only [evalExpr?, EvalResult.ofOption, ← Std.HashMap.get?_eq_getElem?,
-        tinyCtorArgLocals_get_useScale]
+      simp only [evalExpr?, EvalResult.ofOption, tinyCtorArgLocals_get_useScale]
     · refine ExecBlock.consNormal (ExecStmt.iteTrue ?_ ?_) ExecBlock.nil
-      · simp only [evalExpr?, EvalResult.ofOption, ← Std.HashMap.get?_eq_getElem?,
-        tinyCtorArgLocals_get_useScale]
-      · refine ExecBlock.consNormal (ExecStmt.setImmutable (value := .int scaleInt)
+      · simp only [evalExpr?, EvalResult.ofOption, tinyCtorArgLocals_get_useScale]
+      · refine ExecBlock.consNormal (ExecStmt.setImmutable (value := .int (Int.ofNat scale.toNat))
           (ty := .int uint256Int) ?_ rfl ?_) ExecBlock.nil
-        · simp only [evalExpr?, EvalResult.ofOption, ← Std.HashMap.get?_eq_getElem?,
-        tinyCtorArgLocals_get_scale]
-        · simp [elemValueFits, uint256Int, h0]; exact lt_of_lt_of_eq hlt' (by norm_num)
+        · simp only [evalExpr?, EvalResult.ofOption, tinyCtorArgLocals_get_scale]
+        · have := scale.isLt
+          simp [elemValueFits, uint256Int]
+          omega
 
-theorem tinySteleCtorExecSuccess
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {g : UInt256}
-    {A : Substate}
-    {I : ExecutionEnv}
-    (owner : AccountAddress) (scaleInt : Int) (useScale : Bool)
-    (h0 : 0 ≤ scaleInt) (hlt : scaleInt < Int.ofNat (EVM.twoPow 256))
-    (hwv : I.weiValue = ⟨0⟩) :
-    steleCtorExec fork config contract [.address owner, .int scaleInt, .bool useScale]
-      σ σ₀ g A I
+theorem tinySteleCtorExecSuccess (evm : Evm fork Meter) (owner : Address) (scale : U256)
+    (useScale : Bool) (hwv : evm.message.value = 0) :
+    steleCtorExec fork config contract
+      [.address owner, .int (Int.ofNat scale.toNat), .bool useScale]
+      evm
       (.returned
         { contract := contract
-          locals := tinyCtorArgLocals owner scaleInt useScale
-          immutables := tinyCtorFinalImms owner scaleInt useScale }
-        (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-        none) := by
-  refine steleCtorExec.intro
-    (evmState := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-    (argsStore := tinyCtorArgLocals owner scaleInt useScale)
-    ?_ rfl ?_ ?_
-  · rfl
-  · simp [tinyCtorArgLocals, contract, constructorDecl]
-  · exact tinyCtorBodyReturns _ owner scaleInt useScale h0 hlt (by simp [initState, hwv])
+          locals := tinyCtorArgLocals owner scale useScale
+          immutables := tinyCtorFinalImms owner scale useScale }
+        evm none) :=
+  steleCtorExec.intro rfl rfl (tinyCtorBodyReturns evm owner scale useScale hwv)
 
-theorem tinySteleCtorExecReverts_nonpayable
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {g : UInt256}
-    {A : Substate}
-    {I : ExecutionEnv}
-    (owner : AccountAddress) (scaleInt : Int) (useScale : Bool)
-    (hwv : I.weiValue ≠ ⟨0⟩) :
-    steleCtorExec fork config contract [.address owner, .int scaleInt, .bool useScale]
-      σ σ₀ g A I .reverted := by
-  refine steleCtorExec.intro
-    (evmState := initState σ σ₀ (Sat256.ofUInt256 g) A I)
-    (argsStore := tinyCtorArgLocals owner scaleInt useScale)
-    ?_ rfl ?_ ?_
-  · rfl
-  · simp [tinyCtorArgLocals, contract, constructorDecl]
-  · simp only [contract, constructorDecl, nonpayable, List.append_assoc, List.nil_append]
-    exact ExecFuncBody.execBlockRevert (blockReverts_nonPayable (by simp [initState, hwv]))
+theorem tinySteleCtorExecReverts_nonpayable (evm : Evm fork Meter) (owner : Address)
+    (scale : U256) (useScale : Bool) (hwv : evm.message.value ≠ 0) :
+    steleCtorExec fork config contract
+      [.address owner, .int (Int.ofNat scale.toNat), .bool useScale]
+      evm .reverted :=
+  steleCtorExec.intro rfl rfl (bodyReverts_nonPayable hwv)
 
-theorem tinyCtorCreation_decode_append (tail : ByteArray) (pc : UInt256)
-    (hpc : pc.toNat + 33 ≤ tinyImmutableCreationBytecode.size) :
-    decode (tinyImmutableCreationBytecode ++ tail) pc =
-      decode tinyImmutableCreationBytecode pc :=
-  Reasoning.Theory.decode_append_left_window tinyImmutableCreationBytecode tail pc hpc
-    (by rw [tinyImmutableCreationBytecode_size]; norm_num)
+end Stele
 
-macro "tiny_ctor_decode" : tactic =>
-  `(tactic|
-    (first
-      | rw [tinyCtorCreation_decode_append _ _ (by
-          rw [tinyImmutableCreationBytecode_size]
-          native_decide)]
-      | (unfold tinyCtorCode; rw [tinyCtorCreation_decode_append _ _ (by
-          rw [tinyImmutableCreationBytecode_size]
-          native_decide)]);
-     native_decide))
+/-! ## Memory lemmas -/
 
-macro "tiny_ctor_jd" : tactic =>
-  `(tactic|
-    (first
-      | (apply Reasoning.Theory.D_J_contains_append_left; jump_dest)
-      | (unfold tinyCtorCode; apply Reasoning.Theory.D_J_contains_append_left; jump_dest)))
+/-- Bytes held by the first part of a concatenation. -/
+theorem holds_append_left {a b bytes : ByteArray} {off : Nat} (h : Holds a off bytes) :
+    Holds (a ++ b) off bytes :=
+  Holds.of_byteAtOrZero (by rw [ByteArray.size_append]; have := h.1; omega) fun i hi => by
+    rw [EthLib.Base.byteAtOrZero_append, ite_eq_left (by have := h.1; omega)]
+    exact h.byteAtOrZero_eq hi
 
-open Lean in
-macro "tiny_ctor_run " base:term " with " "[" steps:evmStep,* "]" : term => do
-  let mut acc := base
-  for s in steps.getElems do
-    match s with
-    | `(evmStep| raw $op:ident $args*) =>
-        acc ← `($(acc).$op $args*)
-    | `(evmStep| $op:ident $args*) =>
-        match op.getId with
-        | `jump    => acc ← `($(acc).jump (by tiny_ctor_decode) $(args[0]!) (by evm_ov))
-        | `jumpiT  => acc ← `($(acc).jumpiT (by tiny_ctor_decode) $(args[0]!) $(args[1]!)
-                            (by evm_ov))
-        | `jumpiNT => acc ← `($(acc).jumpiNT (by tiny_ctor_decode) $(args[0]!) (by evm_ov))
-        | _        => acc ← `($(acc).$op $args* (by tiny_ctor_decode) (by evm_ov))
-    | _ => Macro.throwUnsupported
-  return acc
+/-- An MSTORE inside a region held from offset 0 is the same MSTORE of the region's bytes. -/
+theorem holds_writeWord_within {M T : ByteArray} {a : U256} (w : U256) (h : Holds M 0 T)
+    (ha : a.toNat + 32 ≤ T.size) : Holds (writeWord M a w) 0 (writeWord T a w) := by
+  have hM : a.toNat + 32 ≤ M.size := le_trans ha (by have := h.1; omega)
+  rw [writeWord_of_le w hM, writeWord_of_le w ha]
+  have hw := h.memoryWrite_within (s := a.toNat) (value := wordBytes w) (Nat.zero_le _)
+    (by rw [size_wordBytes]; omega)
+  simpa using hw
 
-theorem tinyCtorInitcodeToBody
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {A : Substate}
-    {I : ExecutionEnv}
-    {g : Sat256}
-    (owner : AccountAddress) (scale : UInt256) (useScale : Bool)
-    (hcode : I.code = tinyCtorCode owner scale useScale)
-    (hwv : I.weiValue = ⟨0⟩) :
-    ∃ k C, RD fork (tinyCtorCode owner scale useScale) I g
-      (initState σ σ₀ g A I) ⟨46⟩
-      [useScale.toUInt256, scale, EVM.word (↑owner : Nat)]
-      (tinyCtorAbiFreeMem owner scale useScale) (UInt256.ofNat 9)
-      ByteArray.empty σ k C := by
-  have rd0 :
-      RD fork (tinyCtorCode owner scale useScale) I g
-        (initState σ σ₀ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  have rd79 := tiny_ctor_run rd0 with [
-    push1 ⟨192⟩, push1 ⟨64⟩,
-    raw mstore 9 tinyCtorFreePtrMem (UInt256.ofNat 3) (by tiny_ctor_decode) mem_cost
-      (by
-        unfold tinyCtorFreePtrMem Reasoning.Theory.writeWord
-        rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide])
-      (by decide) (by evm_ov),
-    callvalue, dup1, iszero, push2 ⟨15⟩,
-    jumpiT (by rw [hwv]; decide) (by tiny_ctor_jd),
-    jumpdest, pop, push1 ⟨64⟩,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 3) (by tiny_ctor_decode) mem_cost
-      tinyCtorFreePtrMem_mload64 (by decide) (by evm_ov),
-    push2 ⟨634⟩, codesize, sub, dup1, push2 ⟨634⟩, dup4,
-    raw codecopy 18 (tinyCtorAbiMem owner scale useScale) (UInt256.ofNat 9)
-      (by tiny_ctor_decode)
-      (by
-        simp only [M]
-        rw [tinyCtorCode_size]
-        decide)
-      (by
-        rw [show ((UInt256.ofNat (tinyCtorCode owner scale useScale).size).sub
-            (⟨634⟩ : UInt256)).toNat = 96 by
-          rw [tinyCtorCode_size]
-          decide]
-        exact tinyCtorArg_codecopy_mem owner scale useScale)
-      (by
-        rw [tinyCtorCode_size]
-        decide)
-      (by evm_ov),
-    dup2, add, push1 ⟨64⟩, dup2, swap1,
-    raw mstore 0 (tinyCtorAbiFreeMem owner scale useScale) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        rw [show (⟨192⟩ : UInt256) +
-            (UInt256.ofNat (tinyCtorCode owner scale useScale).size).sub ⟨634⟩ =
-            (⟨288⟩ : UInt256) by
-          rw [tinyCtorCode_size]
-          decide]
-        unfold tinyCtorAbiFreeMem Reasoning.Theory.writeWord
-        rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide])
-      (by decide) (by evm_ov),
-    push2 ⟨46⟩, swap2, push2 ⟨79⟩, jump (by tiny_ctor_jd)]
-  have rd46 := tiny_ctor_run rd79 with [
-    jumpdest, push0, push0, push0, push1 ⟨96⟩, dup5, dup7, sub, slt, iszero,
-    push2 ⟨97⟩, jumpiT (by
-      rw [show (⟨192⟩ : UInt256) +
-          (UInt256.ofNat (tinyCtorCode owner scale useScale).size).sub ⟨634⟩ =
-          (⟨288⟩ : UInt256) by
-        rw [tinyCtorCode_size]
-        decide]
-      decide) (by tiny_ctor_jd),
-    jumpdest, dup4,
-    raw mload 0 (EVM.word (↑owner : Nat)) (UInt256.ofNat 9) (by tiny_ctor_decode)
-      mem_cost (tinyCtorAbiFreeMem_mload192 owner scale useScale) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and, dup2, eq,
-    push2 ⟨119⟩,
-    jumpiT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask by decide]
-      rw [show UInt256.land (EVM.word (↑owner : Nat)) solcAddrMask =
-          EVM.word (↑owner : Nat) by
-        exact tinyOwnerWord_clean { owner := owner, scale := scale }]
-      rw [show UInt256.eq (EVM.word (↑owner : Nat)) (EVM.word (↑owner : Nat)) =
-          (⟨1⟩ : UInt256) by
-        simp [UInt256.eq]
-        decide]
-      decide) (by tiny_ctor_jd),
-    jumpdest, push1 ⟨32⟩, dup6, add,
-    raw mload 0 scale (UInt256.ofNat 9) (by tiny_ctor_decode)
-      mem_cost (tinyCtorAbiFreeMem_mload224 owner scale useScale) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup7, add,
-    raw mload 0 useScale.toUInt256 (UInt256.ofNat 9) (by tiny_ctor_decode)
-      mem_cost (tinyCtorAbiFreeMem_mload256 owner scale useScale) (by decide) (by evm_ov),
-    swap2, swap5, pop, swap3, pop, dup1, iszero, iszero, dup2, eq,
-    push2 ⟨147⟩, jumpiT (by cases useScale <;> decide) (by tiny_ctor_jd),
-    jumpdest, dup1, swap2, pop, pop, swap3, pop, swap3, pop, swap3,
-    jump (by tiny_ctor_jd)]
-  exact ⟨_, _, by simpa [tinyOwnerWord_clean { owner := owner, scale := scale }] using rd46⟩
+theorem size_writeWord_of_le {T : ByteArray} {a : U256} (w : U256) (ha : a.toNat + 32 ≤ T.size) :
+    (writeWord T a w).size = T.size := by
+  rw [writeWord_of_le w ha, size_memoryWrite (by rw [size_wordBytes]; exact ha)]
 
-theorem tinyCtorInitcodeSuccessTrue
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {A : Substate}
-    {I : ExecutionEnv}
-    {g : Sat256}
-    (owner : AccountAddress) (scale : UInt256)
-    (hcode : I.code = tinyCtorCode owner scale true)
-    (hwv : I.weiValue = ⟨0⟩) :
-    RDret fork (tinyCtorCode owner scale true) g
-      (initState σ σ₀ g A I) σ
-      (deployedRuntime { owner := owner, scale := scale }) := by
-  obtain ⟨_, _, rd46⟩ := tinyCtorInitcodeToBody (fork := fork)
-    (σ := σ) (σ₀ := σ₀) (A := A) (I := I) (g := g)
-    owner scale true hcode hwv
-  have rd158 := tiny_ctor_run rd46 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    push1 ⟨128⟩,
-    raw mstore 0 (tinyCtorOwnerMem owner scale true) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-            solcAddrMask by decide]
-        rw [show UInt256.land (EVM.word (↑owner : Nat)) solcAddrMask =
-            EVM.word (↑owner : Nat) by
-          exact tinyOwnerWord_clean { owner := owner, scale := scale }]
-        unfold tinyCtorOwnerMem Reasoning.Theory.writeWord
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide])
-      (by decide) (by evm_ov),
-    dup1, iszero, push2 ⟨71⟩, jumpiNT (by decide),
-    push1 ⟨160⟩, dup3, swap1,
-    raw mstore 0 (tinyCtorDecodedMem owner scale true) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold tinyCtorDecodedMem Reasoning.Theory.writeWord
-        simp
-        rw [show (⟨160⟩ : UInt256).toNat = 160 from by decide])
-      (by decide) (by evm_ov),
-    jumpdest, pop, pop, pop, push2 ⟨158⟩, jump (by tiny_ctor_jd)]
-  exact tiny_ctor_run rd158 with [
-    jumpdest, push1 ⟨128⟩,
-    raw mload 0 (EVM.word (↑owner : Nat)) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost (tinyCtorDecodedMem_mload128 owner scale true)
-      (by decide) (by evm_ov),
-    push1 ⟨160⟩,
-    raw mload 0 scale (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost (tinyCtorDecodedMem_mload160_true owner scale)
-      (by decide) (by evm_ov),
-    push2 ⟨432⟩, push2 ⟨202⟩, push0,
-    raw codecopy 15 tinyImmutableBytecode (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost (tinyCtorRuntime_codecopy_mem owner scale true)
-      (by decide) (by evm_ov),
-    push0, dup2, dup2, push1 ⟨186⟩, add,
-    raw mstore 0 (writeWord tinyImmutableBytecode 186 scale) (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨186⟩ : UInt256) + ⟨0⟩).toNat = 186 from by decide])
-      (by decide) (by evm_ov),
-    push2 ⟨361⟩, add,
-    raw mstore 0 (writeWord (writeWord tinyImmutableBytecode 186 scale) 361 scale)
-      (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨361⟩ : UInt256) + ⟨0⟩).toNat = 361 from by decide])
-      (by decide) (by evm_ov),
-    push0, dup2, dup2, push1 ⟨72⟩, add,
-    raw mstore 0
-      (writeWord (writeWord (writeWord tinyImmutableBytecode 186 scale) 361 scale) 72
-        (EVM.word (↑owner : Nat)))
-      (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨72⟩ : UInt256) + ⟨0⟩).toNat = 72 from by decide])
-      (by decide) (by evm_ov),
-    push1 ⟨245⟩, add,
-    raw mstore 0 (tinyCtorPatchedRuntime owner scale) (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        simp [tinyCtorPatchedRuntime, Reasoning.Theory.writeCascade,
-          Reasoning.Theory.writeWord,
-          show ((⟨245⟩ : UInt256) + ⟨0⟩).toNat = 245 from by decide])
-      (by decide) (by evm_ov),
-    push2 ⟨432⟩, push0,
-    raw ret 0 (deployedRuntime { owner := owner, scale := scale })
-      (by tiny_ctor_decode) mem_cost (tinyCtorPatchedRuntime_read owner scale) (by evm_ov)]
+theorem byteAtOrZero_wordBytes_zero : ∀ i < 32, byteAtOrZero (wordBytes (0 : U256)) i = 0 := by
+  decide +kernel
 
-theorem tinyCtorInitcodeSuccessFalse
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {A : Substate}
-    {I : ExecutionEnv}
-    {g : Sat256}
-    (owner : AccountAddress) (scale : UInt256)
-    (hcode : I.code = tinyCtorCode owner scale false)
-    (hwv : I.weiValue = ⟨0⟩) :
-    RDret fork (tinyCtorCode owner scale false) g
-      (initState σ σ₀ g A I) σ
-      (deployedRuntime { owner := owner, scale := (⟨0⟩ : UInt256) }) := by
-  obtain ⟨_, _, rd46⟩ := tinyCtorInitcodeToBody (fork := fork)
-    (σ := σ) (σ₀ := σ₀) (A := A) (I := I) (g := g)
-    owner scale false hcode hwv
-  have rd158Raw := tiny_ctor_run rd46 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    push1 ⟨128⟩,
-    raw mstore 0 (tinyCtorOwnerMem owner scale false) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-            solcAddrMask by decide]
-        rw [show UInt256.land (EVM.word (↑owner : Nat)) solcAddrMask =
-            EVM.word (↑owner : Nat) by
-          exact tinyOwnerWord_clean { owner := owner, scale := scale }]
-        unfold tinyCtorOwnerMem Reasoning.Theory.writeWord
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide])
-      (by decide) (by evm_ov),
-    dup1, iszero, push2 ⟨71⟩, jumpiT (by decide) (by tiny_ctor_jd),
-    jumpdest, pop, pop, pop, push2 ⟨158⟩, jump (by tiny_ctor_jd)]
-  have rd158 := by
-    simpa [tinyCtorDecodedMem] using rd158Raw
-  exact tiny_ctor_run rd158 with [
-    jumpdest, push1 ⟨128⟩,
-    raw mload 0 (EVM.word (↑owner : Nat)) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost (tinyCtorDecodedMem_mload128 owner scale false)
-      (by decide) (by evm_ov),
-    push1 ⟨160⟩,
-    raw mload 0 (⟨0⟩ : UInt256) (UInt256.ofNat 9)
-      (by tiny_ctor_decode) mem_cost (tinyCtorDecodedMem_mload160_false owner scale)
-      (by decide) (by evm_ov),
-    push2 ⟨432⟩, push2 ⟨202⟩, push0,
-    raw codecopy 15 tinyImmutableBytecode (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost (tinyCtorRuntime_codecopy_mem owner scale false)
-      (by decide) (by evm_ov),
-    push0, dup2, dup2, push1 ⟨186⟩, add,
-    raw mstore 0 (writeWord tinyImmutableBytecode 186 (⟨0⟩ : UInt256)) (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨186⟩ : UInt256) + ⟨0⟩).toNat = 186 from by decide])
-      (by decide) (by evm_ov),
-    push2 ⟨361⟩, add,
-    raw mstore 0 (writeWord (writeWord tinyImmutableBytecode 186 (⟨0⟩ : UInt256)) 361
-        (⟨0⟩ : UInt256)) (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨361⟩ : UInt256) + ⟨0⟩).toNat = 361 from by decide])
-      (by decide) (by evm_ov),
-    push0, dup2, dup2, push1 ⟨72⟩, add,
-    raw mstore 0
-      (writeWord (writeWord (writeWord tinyImmutableBytecode 186 (⟨0⟩ : UInt256)) 361
-        (⟨0⟩ : UInt256)) 72 (EVM.word (↑owner : Nat)))
-      (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        unfold Reasoning.Theory.writeWord
-        rw [show ((⟨72⟩ : UInt256) + ⟨0⟩).toNat = 72 from by decide])
-      (by decide) (by evm_ov),
-    push1 ⟨245⟩, add,
-    raw mstore 0 (tinyCtorPatchedRuntime owner (⟨0⟩ : UInt256)) (UInt256.ofNat 14)
-      (by tiny_ctor_decode) mem_cost
-      (by
-        simp [tinyCtorPatchedRuntime, Reasoning.Theory.writeCascade,
-          Reasoning.Theory.writeWord,
-          show ((⟨245⟩ : UInt256) + ⟨0⟩).toNat = 245 from by decide])
-      (by decide) (by evm_ov),
-    push2 ⟨432⟩, push0,
-    raw ret 0 (deployedRuntime { owner := owner, scale := (⟨0⟩ : UInt256) })
-      (by tiny_ctor_decode) mem_cost (tinyCtorPatchedRuntime_read owner (⟨0⟩ : UInt256))
-      (by evm_ov)]
+/-! ## The initcode runs -/
 
-theorem tinyCtorInitcodeNonpayableRevert
-    {σ : AccountMap}
-    {σ₀ : AccountMap}
-    {A : Substate}
-    {I : ExecutionEnv}
-    {g : Sat256}
-    (tail : ByteArray)
-    (hcode : I.code = tinyImmutableCreationBytecode ++ tail)
-    (hwv : I.weiValue ≠ ⟨0⟩) :
-    RDrev fork (tinyImmutableCreationBytecode ++ tail) g
-      (initState σ σ₀ g A I) := by
-  have rd0 :
-      RD fork (tinyImmutableCreationBytecode ++ tail) I g
-        (initState σ σ₀ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  have rd12 := tiny_ctor_run rd0 with [
-    push1 ⟨192⟩, push1 ⟨64⟩,
-    raw mstore 9 tinyCtorFreePtrMem (UInt256.ofNat 3)
-      (by tiny_ctor_decode)
-      mem_cost
-      (by
-        unfold tinyCtorFreePtrMem Reasoning.Theory.writeWord
-        rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide])
-      (by decide) (by evm_ov),
-    callvalue, dup1, iszero, push2 ⟨15⟩, jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd12.revertStub (by tiny_ctor_decode) (by tiny_ctor_decode) (by tiny_ctor_decode)
-    (by simp)
+section Runs
 
+open Examples.TinyImmutable.InitcodeBlocks
+
+variable (hF : Fork.dencun ≤ fork) {msg : Message fork} {state : TransactionState}
+  {substate : Substate} {g : Nat} {owner : Address} {scale : U256} {useScale : Bool}
+include hF
+
+omit hF in
+theorem tinyCtorCode_size :
+    (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale).size = 730 := by
+  simp only [ByteArray.size_append, tinyImmutableCreationBytecode_size, tinyImmutableBytecode_size,
+    size_wordBytes]
+
+omit hF in
+/-- The deployment holds its argument area at offset 634. -/
+theorem tinyCtorCode_holdsArg {X : ByteArray} {off : Nat}
+    (h : Holds (tinyCtorArgBytes owner scale useScale) off X) :
+    Holds (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale) (634 + off) X := by
+  have hc := holds_append_right (a := tinyImmutableCreationBytecode)
+    (holds_append_right (a := tinyImmutableBytecode) h)
+  rwa [tinyImmutableBytecode_size, tinyImmutableCreationBytecode_size, ← Nat.add_assoc] at hc
+
+omit hF in
+/-- The deployment holds the runtime template at offset 202. -/
+theorem tinyCtorCode_holdsRuntime :
+    Holds (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale) (202 + 0)
+      tinyImmutableBytecode := by
+  have hc := holds_append_right (a := tinyImmutableCreationBytecode) (off := 0)
+    ((holds_self (tinyImmutableBytecode ++ tinyCtorArgBytes owner scale useScale)).left)
+  rwa [tinyImmutableCreationBytecode_size] at hc
+
+/-- The memory after the free-pointer store. -/
+abbrev tinyCtorMem1 : ByteArray := writeWord .empty 64 192
+
+/-- The memory after copying the constructor arguments to 192. -/
+abbrev tinyCtorMemCopy (code : ByteArray) : ByteArray :=
+  memoryWrite (grow tinyCtorMem1 [((192 : U256), (96 : U256))]) (192 : U256).toNat
+    ⟨(bufferRead code 634 (96 : U256).toNat).toArray⟩
+
+/-- The memory after the free pointer moves past the arguments. -/
+abbrev tinyCtorMem2 (code : ByteArray) : ByteArray :=
+  writeWord (tinyCtorMemCopy code) 64 ((192 : U256) + 96)
+
+omit hF in
+theorem tinyCtorMem1_mod : tinyCtorMem1.size % 32 = 0 := size_writeWord_mod rfl 64 192
+
+omit hF in
+theorem tinyCtorMemCopy_size (code : ByteArray) : (tinyCtorMemCopy code).size = 288 := by
+  have hg : (grow tinyCtorMem1 [((192 : U256), (96 : U256))]).size = 288 := by
+    rw [size_grow tinyCtorMem1_mod (by decide)]; decide +kernel
+  have hv : (⟨(bufferRead code 634 (96 : U256).toNat).toArray⟩ : ByteArray).size = 96 := by
+    simp [ByteArray.size, bufferRead_length]
+  rw [size_memoryWrite (by rw [hv, hg]; decide), hg]
+
+omit hF in
+theorem tinyCtorMem2_mod (code : ByteArray) : (tinyCtorMem2 code).size % 32 = 0 :=
+  size_writeWord_mod (by rw [tinyCtorMemCopy_size]) _ _
+
+omit hF in
+/-- A copied argument word, still held after the free-pointer store. -/
+theorem tinyCtorMem2_holdsArg {code : ByteArray} {w : U256} {off : Nat}
+    (hsrc : Holds code (634 + off) (wordBytes w)) (hoff : off + 32 ≤ 96) :
+    Holds (tinyCtorMem2 code) (192 + off) (wordBytes w) := by
+  have h := holds_copy (a := (192 : U256)) (len := (96 : U256)) tinyCtorMem1_mod (by decide) hsrc
+    (by rw [size_wordBytes]; exact hoff)
+  exact h.writeWord (by rw [tinyCtorMemCopy_size]) _
+    (.inr (by
+      rw [show (64 : U256).toNat = 64 from rfl, show (192 : U256).toNat = 192 from rfl]
+      omega))
+
+omit hF in
+/-- The word at 160 is never written: it is the zero of grown memory. -/
+theorem tinyCtorMem2_holds160 (code : ByteArray) :
+    Holds (tinyCtorMem2 code) 160 (wordBytes 0) := by
+  have hg : (grow tinyCtorMem1 [((192 : U256), (96 : U256))]).size = 288 := by
+    rw [size_grow tinyCtorMem1_mod (by decide)]; decide +kernel
+  have h0 : Holds (grow tinyCtorMem1 [((192 : U256), (96 : U256))]) 160 (wordBytes 0) := by
+    refine Holds.of_byteAtOrZero (by rw [hg, size_wordBytes]; decide) fun i hi => ?_
+    rw [size_wordBytes] at hi
+    rw [byteAtOrZero_wordBytes_zero i hi]
+    unfold grow
+    rw [byteAtOrZero_memoryExtend]
+    exact byteAtOrZero_of_size_le (by
+      have : tinyCtorMem1.size = 96 := by decide +kernel
+      omega)
+  have hv : (⟨(bufferRead code 634 (96 : U256).toNat).toArray⟩ : ByteArray).size = 96 := by
+    simp [ByteArray.size, bufferRead_length]
+  have h1 : Holds (tinyCtorMemCopy code) 160 (wordBytes 0) :=
+    h0.memoryWrite_of_disjoint (by rw [hv, hg]; decide)
+      (.inl (by rw [size_wordBytes]; decide))
+  exact h1.writeWord (by rw [tinyCtorMemCopy_size]) _ (.inr (by decide))
+
+omit hF in
+theorem tinyCtorMask_eq (owner : Address) :
+    bitwiseAnd owner.toU256 ((bitwiseShl (160 : U256) (1 : U256)) - (1 : U256)) = owner.toU256 :=
+  by
+  rw [show (bitwiseShl (160 : U256) (1 : U256)) - (1 : U256) = solcAddrMask by decide]
+  exact tinyOwnerWord_clean ⟨owner, 0⟩
+
+/-- The runtime returned by the initcode: the template with the four sites patched. -/
+abbrev tinyCtorPatched (template : ByteArray) (o s : U256) : ByteArray :=
+  writeWord (writeWord (writeWord (writeWord template ((186 : U256) + (0 : U256)) s)
+    ((361 : U256) + (0 : U256)) s) ((72 : U256) + (0 : U256)) o) ((245 : U256) + (0 : U256)) o
+
+omit hF in
+theorem tinyCtorPatched_eq_runtime (words : String → U256) :
+    tinyCtorPatched tinyImmutableBytecode (words "owner") (words "scale") =
+      immutableLayout.runtime tinyImmutableBytecode words := by
+  rw [Layout.runtime_eq_writeCascade Examples.TinyImmutable.Bytecode.immutableLayout_inBounds
+    (by rw [tinyImmutableBytecode_size]; decide)]
+  rfl
+
+omit hF in
+theorem tinyCtorPatched_size (o s : U256) :
+    (tinyCtorPatched tinyImmutableBytecode o s).size = 432 := by
+  have h1 := size_writeWord_of_le (T := tinyImmutableBytecode) (a := (186 : U256) + (0 : U256)) s
+    (by rw [tinyImmutableBytecode_size]; decide)
+  have h2 := size_writeWord_of_le (a := (361 : U256) + (0 : U256)) s
+    (by rw [h1, tinyImmutableBytecode_size]; decide)
+  have h3 := size_writeWord_of_le (a := (72 : U256) + (0 : U256)) o
+    (by rw [h2, h1, tinyImmutableBytecode_size]; decide)
+  have h4 := size_writeWord_of_le (a := (245 : U256) + (0 : U256)) o
+    (by rw [h3, h2, h1, tinyImmutableBytecode_size]; decide)
+  rw [tinyCtorPatched, h4, h3, h2, h1, tinyImmutableBytecode_size]
+
+/-- With call value, the constructor reverts at its non-payable check. -/
+theorem tinyInitcodeNonpayableRevert
+    (hcode : msg.code = tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale)
+    (hg : g ≤ msg.gas) (hwv : msg.value ≠ 0) :
+    RDrev fork msg (startFrame msg state substate g) :=
+  tinyImmutableInit_block_12 hF (by rd_ov)
+    (tinyImmutableInit_block_0_fallthrough hF (by rd_ov) (isZero_eq_zero_of_ne hwv)
+      (RD.initState hcode hg))
+
+/-- Without call value, the constructor decodes its arguments, stores `owner` and the chosen
+    `scale` at 128 and 160, and returns the template patched with them. -/
+theorem tinyInitcodeSuccess
+    (hcode : msg.code = tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale)
+    (hg : g ≤ msg.gas) (hwv : msg.value = 0) :
+    RDret fork msg (startFrame msg state substate g) state
+      (tinyCtorPatched tinyImmutableBytecode owner.toU256 (if useScale then scale else 0)) := by
+  have hD : BitVec.ofNat 256
+      (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale).size - 634 =
+      (96 : U256) := by
+    rw [tinyCtorCode_size]; decide
+  have h15 := tinyImmutableInit_block_0_taken hF (by rd_ov) (by rw [hwv, isZero_zero]; decide)
+    (RD.initState (state := state) (substate := substate) hcode hg)
+  have h79 := tinyImmutableInit_block_15 hF (m19 := 192) (by rd_ov) (holds_writeWord rfl 64 192)
+    h15
+  simp only [tinyImmutableInit_block_15_stack, tinyImmutableInit_block_15_memory, hD] at h79
+  -- the argument words, copied to 192, 224 and 256
+  have hargs := holds_self (tinyCtorArgBytes owner scale useScale)
+  have hO : Holds (tinyCtorArgBytes owner scale useScale) 0 (wordBytes owner.toU256) :=
+    hargs.left.left
+  have hS : Holds (tinyCtorArgBytes owner scale useScale) 32 (wordBytes scale) := by
+    have h := hargs.left.right
+    rwa [size_wordBytes] at h
+  have hB : Holds (tinyCtorArgBytes owner scale useScale) 64 (wordBytes (boolWord useScale)) := by
+    have h := hargs.right
+    rwa [ByteArray.size_append, size_wordBytes, size_wordBytes] at h
+  have hmO := tinyCtorMem2_holdsArg (tinyCtorCode_holdsArg hO) (by decide)
+  have hmS := tinyCtorMem2_holdsArg (tinyCtorCode_holdsArg hS) (by decide)
+  have hmB := tinyCtorMem2_holdsArg (tinyCtorCode_holdsArg hB) (by decide)
+  have h97 := tinyImmutableInit_block_79_taken hF (by rd_ov) (by decide) h79
+  have h119 := tinyImmutableInit_block_97_taken hF (by rd_ov) hmO
+    (by rw [tinyCtorMask_eq, uInt256_eq_self]; decide) h97
+  have h147 := tinyImmutableInit_block_119_taken hF (by rd_ov) hmS hmB
+    (by cases useScale <;> decide) h119
+  have h46 := tinyImmutableInit_block_147 hF (x6 := (46 : U256)) (by rd_ov)
+    (Examples.TinyImmutable.CreationBytecode.jumpdest_code _ (t := 46) rfl rfl) h147
+  rw [show (46 : U256).toNat = 46 from rfl] at h46
+  have hmod2 :=
+    tinyCtorMem2_mod (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale)
+  -- the runtime template, copied to 0 and patched
+  have hpatch : ∀ (M : ByteArray) (o s : U256), M.size % 32 = 0 →
+      Holds (tinyCtorPatched (memoryWrite (grow M [((0 : U256), (432 : U256))]) 0
+        ⟨(bufferRead (tinyImmutableCreationBytecode ++ tinyCtorTail owner scale useScale) 202
+          432).toArray⟩) o s) 0 (tinyCtorPatched tinyImmutableBytecode o s) := by
+    intro M o s hmod
+    have h0 := holds_copy (a := (0 : U256)) (len := (432 : U256)) hmod (by decide)
+      (tinyCtorCode_holdsRuntime (owner := owner) (scale := scale) (useScale := useScale))
+      (by rw [tinyImmutableBytecode_size]; decide)
+    have z0 := tinyImmutableBytecode_size
+    have z1 := size_writeWord_of_le (T := tinyImmutableBytecode) (a := (186 : U256) + (0 : U256))
+      s (by rw [z0]; decide)
+    have z2 := size_writeWord_of_le (a := (361 : U256) + (0 : U256)) s (by rw [z1, z0]; decide)
+    have z3 := size_writeWord_of_le (a := (72 : U256) + (0 : U256)) o
+      (by rw [z2, z1, z0]; decide)
+    have h1 := holds_writeWord_within s h0 (a := (186 : U256) + (0 : U256)) (by rw [z0]; decide)
+    have h2 := holds_writeWord_within s h1 (a := (361 : U256) + (0 : U256))
+      (by rw [z1, z0]; decide)
+    have h3 := holds_writeWord_within o h2 (a := (72 : U256) + (0 : U256))
+      (by rw [z2, z1, z0]; decide)
+    have h4 := holds_writeWord_within o h3 (a := (245 : U256) + (0 : U256))
+      (by rw [z3, z2, z1, z0]; decide)
+    exact h4
+  cases useScale
+  · -- `useScale = false`: `scale` stays zero
+    have h71 := tinyImmutableInit_block_46_taken hF (by rd_ov) (by decide) h46
+    have h158 := tinyImmutableInit_block_71 hF (by rd_ov) h71
+    simp only [tinyImmutableInit_block_46_taken_memory, tinyCtorMask_eq,
+      tinyImmutableInit_block_71_stack] at h158
+    exact tinyImmutableInit_block_158 hF (by rd_ov)
+      (holds_writeWord hmod2 128 owner.toU256)
+      ((tinyCtorMem2_holds160 _).writeWord hmod2 _ (.inr (by decide)))
+      (hpatch _ _ _ (size_writeWord_mod hmod2 _ _)) (tinyCtorPatched_size _ _) h158
+  · -- `useScale = true`: `scale` is stored at 160
+    have h66 := tinyImmutableInit_block_46_fallthrough hF (by rd_ov) (by decide) h46
+    have h71 := tinyImmutableInit_block_66 hF (by rd_ov) h66
+    have h158 := tinyImmutableInit_block_71 hF (by rd_ov) h71
+    simp only [tinyImmutableInit_block_46_fallthrough_memory, tinyImmutableInit_block_66_memory,
+      tinyCtorMask_eq, tinyImmutableInit_block_71_stack] at h158
+    have hmod3 := size_writeWord_mod hmod2 128 owner.toU256
+    exact tinyImmutableInit_block_158 hF (by rd_ov)
+      ((holds_writeWord hmod2 128 owner.toU256).writeWord hmod3 _
+        (.inl (by rw [size_wordBytes]; decide)))
+      (holds_writeWord hmod3 160 scale)
+      (hpatch _ _ _ (size_writeWord_mod hmod3 _ _)) (tinyCtorPatched_size _ _) h158
+
+end Runs
+
+/-! ## Constructor refinement -/
+
+/-- The patched runtime is the deployed runtime of the constructor's final immutables. -/
+theorem tinyCtorPatched_eq_deployed (owner : Address) (scale : U256) (useScale : Bool) :
+    tinyCtorPatched tinyImmutableBytecode owner.toU256 (if useScale then scale else 0) =
+      immutableLayout.deployed tinyImmutableBytecode (tinyCtorFinalImms owner scale useScale) := by
+  rw [← wordsOf_tinyCtorFinalImms_owner owner scale useScale,
+    ← wordsOf_tinyCtorFinalImms_scale owner scale useScale]
+  exact tinyCtorPatched_eq_runtime _
+
+/-- **The initcode refines the constructor**, at every supported fork, at the meter `Nat`: the
+    returned runtime is the template patched with the constructor's final immutables. -/
 theorem tinyImmutableConstructorCorrect :
-    typedConstructorRefinement config tinyImmutableCreationBytecode contract
+    typedConstructorRefinementNat config tinyImmutableInitcode contract
       (immutableLayout.deployed tinyImmutableBytecode) := by
-  intro fork _hfork σ σ₀ g A I args deployedInitcode hdeploy hcode _hcalldata _hperm
-  rcases tinyCtorDeployment_shape hdeploy with
-    ⟨owner, scaleInt, useScale, hargs, h0, hlt, hdeployed⟩
-  subst args
-  rw [hdeployed] at hcode
-  by_cases hwv : I.weiValue = ⟨0⟩
-  · cases useScale
-    · have hcodeCtor :
-          I.code = tinyCtorCode owner (EVM.word scaleInt.toNat) false := by
-        simpa [tinyCtorCode] using hcode
-      have hrd := tinyCtorInitcodeSuccessFalse (fork := fork)
-        (σ := σ) (σ₀ := σ₀) (A := A) (I := I)
-        (g := Sat256.ofUInt256 g) owner (EVM.word scaleInt.toNat) hcodeCtor hwv
-      rcases hrd.xiResult hcodeCtor with hOOG | ⟨g', A', hsuccess⟩
-      · exact .outOfGas (by simpa [Sat256.ofUInt256] using hOOG)
-      · refine .execution (by simpa [Sat256.ofUInt256] using hsuccess)
-          (tinySteleCtorExecSuccess (fork := fork) (σ := σ) (σ₀ := σ₀) (g := g) (A := A) (I := I)
-            owner scaleInt false h0 hlt hwv)
-          (ctorResultEquiv.success rfl rfl rfl ?_)
-          (tinyCtorFinalImms_fit owner scaleInt false h0 hlt)
-        exact (tinyCtorFinalImms_deployed_false owner scaleInt).symm
-    · have hcodeCtor :
-          I.code = tinyCtorCode owner (EVM.word scaleInt.toNat) true := by
-        simpa [tinyCtorCode] using hcode
-      have hrd := tinyCtorInitcodeSuccessTrue (fork := fork)
-        (σ := σ) (σ₀ := σ₀) (A := A) (I := I)
-        (g := Sat256.ofUInt256 g) owner (EVM.word scaleInt.toNat) hcodeCtor hwv
-      rcases hrd.xiResult hcodeCtor with hOOG | ⟨g', A', hsuccess⟩
-      · exact .outOfGas (by simpa [Sat256.ofUInt256] using hOOG)
-      · refine .execution (by simpa [Sat256.ofUInt256] using hsuccess)
-          (tinySteleCtorExecSuccess (fork := fork) (σ := σ) (σ₀ := σ₀) (g := g) (A := A) (I := I)
-            owner scaleInt true h0 hlt hwv)
-          (ctorResultEquiv.success rfl rfl rfl ?_)
-          (tinyCtorFinalImms_fit owner scaleInt true h0 hlt)
-        exact (tinyCtorFinalImms_deployed_true owner scaleInt h0 hlt).symm
-  · have hrd := tinyCtorInitcodeNonpayableRevert (fork := fork)
-      (σ := σ) (σ₀ := σ₀) (A := A) (I := I)
-      (g := Sat256.ofUInt256 g)
-      (tail := tinyCtorTail owner (EVM.word scaleInt.toNat) useScale) hcode hwv
-    rcases hrd.xiResult hcode with hOOG | ⟨g', o, hrev⟩
-    · exact .outOfGas (by simpa [Sat256.ofUInt256] using hOOG)
-    · exact .execution (by simpa [Sat256.ofUInt256] using hrev)
-        (tinySteleCtorExecReverts_nonpayable (fork := fork) (σ := σ) (σ₀ := σ₀) (g := g) (A := A) (I := I)
-          owner scaleInt useScale hwv)
-        (ctorResultEquiv.revert rfl rfl) trivial
+  intro fork hF msg state substate g held args d hdeploy hcode _ _
+  obtain ⟨owner, scale, useScale, rfl, rfl⟩ := tinyCtorDeployment_shape hdeploy
+  have hg : g ≤ msg.gas := held
+  by_cases hwv : msg.value = 0
+  · rcases RDend.xi (held := held) (tinyInitcodeSuccess hF (state := state)
+        (substate := substate) hcode hg hwv) with hu | ⟨r, hr, herr, hout, hst⟩
+    · exact .unconstrained hu
+    · exact .execution (tinySteleCtorExecSuccess _ owner scale useScale hwv)
+        (.success hr herr rfl (stateEquiv_of_dropReads hst)
+          (hout.trans (tinyCtorPatched_eq_deployed owner scale useScale)))
+        (tinyCtorFinalImms_fit owner scale useScale)
+  · rcases RDend.xi (held := held) (tinyInitcodeNonpayableRevert hF (state := state)
+        (substate := substate) hcode hg hwv) with hu | ⟨r, hr, herr⟩
+    · exact .unconstrained hu
+    · exact .execution (tinySteleCtorExecReverts_nonpayable _ owner scale useScale hwv)
+        (.revert hr herr rfl) trivial
 
 end TinyImmutable

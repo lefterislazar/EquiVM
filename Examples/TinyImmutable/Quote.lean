@@ -1,323 +1,241 @@
 import Examples.TinyImmutable.BlocksProof
 import Reasoning.SteleBody
+import Reasoning.ABI
 
-variable {fork : Ethereum.Fork}
+/-! # TinyImmutable — `quote(uint256)`
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+`quote(amount)` requires `msg.sender == owner` (else `revert("owner")`) and returns
+`amount * scale` from an `unchecked` block: EVM `MUL`, the spec's product reduced modulo `2^256`. -/
+
+open Stele ABI EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.Evm.Logic (Holds)
+open EthLib.Execution.State (TransactionState)
+open Reasoning.Immutables
 open TinyImmutable.Immutables
-open Reasoning.Immutables (wordsOf)
 
 namespace TinyImmutable
 
-/-! ## `quote(uint256)` -/
+set_option maxRecDepth 100000
 
-def quoteAmountStore (I : ExecutionEnv) : Store :=
-  (∅ : Store).insert "amount" (.int (Int.ofNat (calldataWord I.calldata 4).toNat))
+variable {fork : Fork}
 
-def quoteAmountValue (I : ExecutionEnv) : Int :=
-  Int.ofNat (calldataWord I.calldata 4).toNat
+/-! ## Stele side -/
 
-theorem tinyQuoteDecode_ok {v : TinyImmutables} {I : ExecutionEnv}
-    (hsz36 : 36 ≤ I.calldata.size) (hbig : I.calldata.size < 2 ^ 255 + 4) :
+/-- The decoded argument store of `quote(uint256 amount)`. -/
+abbrev quoteAmountStore (cd : ByteArray) : Store :=
+  (∅ : Store).insert "amount" (.int (Int.ofNat (calldataWord cd 4).toNat))
+
+theorem tinyQuoteDecode_ok {cd : ByteArray} (hsz36 : 36 ≤ cd.size)
+    (hbig : cd.size < 2 ^ 255 + 4) :
     decodeCalldata (quoteTransition.params.map Param.name)
-      (transitionSignature quoteTransition).paramTypes I.calldata =
-        some (quoteAmountStore I) := by
-  show decodeCalldata ["amount"] [uint256] I.calldata = some (quoteAmountStore I)
-  simpa [quoteAmountStore, uint256, calldataWord]
-    using decodeCalldata_uint256_ok (cd := I.calldata) (x := "amount") hsz36 hbig
+      (transitionSignature quoteTransition).paramTypes cd = some (quoteAmountStore cd) :=
+  decodeCalldata_uint256_ok (x := "amount") hsz36 hbig
 
-theorem tinyQuoteDecode_none_short {v : TinyImmutables} {I : ExecutionEnv}
-    (hshort : I.calldata.size < 36) :
+theorem tinyQuoteDecode_none_short {cd : ByteArray} (hshort : cd.size < 36) :
     decodeCalldata (quoteTransition.params.map Param.name)
-      (transitionSignature quoteTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["amount"] [uint256] I.calldata = none
-  simpa [uint256] using
-    decodeCalldata_uint256_none_short (cd := I.calldata) (x := "amount") hshort
+      (transitionSignature quoteTransition).paramTypes cd = none :=
+  decodeCalldata_uint256_none_short (x := "amount") hshort
 
-theorem tinyQuoteDecode_none_huge {v : TinyImmutables} {I : ExecutionEnv}
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size) :
+theorem tinyQuoteDecode_none_huge {cd : ByteArray} (hbig : 2 ^ 255 + 4 ≤ cd.size) :
     decodeCalldata (quoteTransition.params.map Param.name)
-      (transitionSignature quoteTransition).paramTypes I.calldata = none := by
-  show decodeCalldata ["amount"] [uint256] I.calldata = none
-  simpa [uint256] using
-    decodeCalldata_uint256_none_huge (cd := I.calldata) (x := "amount") hbig
+      (transitionSignature quoteTransition).paramTypes cd = none :=
+  decodeCalldata_uint256_none_huge (x := "amount") hbig
 
-theorem tinyQuoteBodyReturns (v : TinyImmutables) (evm : EVM.State) (locals : Store)
-    (amount : Int)
-    (hcv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hcaller : evm.executionEnv.source = v.owner)
+theorem tinyQuoteBodyReturns {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    (v : TinyImmutables) (evm : Evm fork Meter) (locals : Store) (amount : Int)
+    (hcv : evm.message.value = 0) (hcaller : evm.message.caller = v.owner)
     (hamount : locals.get? "amount" = some (.int amount)) :
     ExecTransitionBody fork config contract evm locals quoteTransition.body
       (.returned { contract := contract, locals := locals, immutables := immStore v } evm
         (some [.int ((amount * Int.ofNat v.scale.toNat) % Int.ofNat EVM.wordModulus)]))
-      (immStore v) := by
-  exact ExecFuncBody.execBlockRet <|
+      (immStore v) :=
+  ExecFuncBody.execBlockRet <|
     ((ABlock.start.requireStep (evalCallvalueEq_true hcv)).requireStep (by
-      simp only [sender, evalExpr?, envValue, EvalResult.bind, bind, pure, immStore_get_owner,
+      simp only [sender, evalExpr?, envValue, EvalResult.bind, bind, immStore_get_owner,
         EvalResult.ofOption, hcaller]
       simp [evalBinaryOp?])).returns (by
         simp only [wrap256, evalExpr?, EvalResult.bind, bind, pure, immStore_get_scale]
         rw [hamount]
         simp only [EvalResult.ofOption, evalBinaryOp?]
-        rw [if_neg]
+        rw [ite_eq_right]
         · norm_num [EVM.wordModulus, EVM.twoPow])
 
-theorem tinyQuoteBodyRevertsUnauthorized (v : TinyImmutables) (evm : EVM.State) (locals : Store)
-    (hcv : evm.executionEnv.weiValue = ⟨0⟩)
-    (hcaller : evm.executionEnv.source ≠ v.owner) :
+theorem tinyQuoteBodyRevertsUnauthorized {Meter : Type} [GasMeter Meter] [LawfulGasMeter Meter]
+    (v : TinyImmutables) (evm : Evm fork Meter) (locals : Store)
+    (hcv : evm.message.value = 0) (hcaller : evm.message.caller ≠ v.owner) :
     ExecTransitionBody fork config contract evm locals quoteTransition.body .reverted
-      (immStore v) := by
-  exact ExecFuncBody.execBlockRevert <|
+      (immStore v) :=
+  ExecFuncBody.execBlockRevert <|
     (ABlock.start.requireStep (evalCallvalueEq_true hcv)).requireRevert (by
-      simp only [sender, evalExpr?, envValue, EvalResult.bind, bind, pure, immStore_get_owner,
+      simp only [sender, evalExpr?, envValue, EvalResult.bind, bind, immStore_get_owner,
         EvalResult.ofOption]
       simp [evalBinaryOp?, hcaller])
 
-theorem tinyOwnerWord_eq_source_of_caller {I : ExecutionEnv} {v : TinyImmutables}
-    (hcaller : I.source = v.owner) :
-    UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask = solcSourceWord I := by
-  unfold solcSourceWord
-  rw [hcaller]
-  exact tinyOwnerWord_clean v
-
-theorem tinyOwnerWord_ne_source_of_caller_ne {I : ExecutionEnv} {v : TinyImmutables}
-    (hcaller : I.source ≠ v.owner) :
-    UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask ≠ solcSourceWord I := by
-  intro h
-  apply hcaller
-  have hs := solcMaskedAddress_eq_source_of_word_eq
-    (w := EVM.Word.ofNat (↑v.owner : Nat)) (I := I) h
-  have howner : AccountAddress.ofNat
-      (UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask).toNat = v.owner := by
-    rw [tinyOwnerWord_clean v, tinyOwnerWord_toNat v]
-    exact accountAddress_ofNat_val v.owner
-  exact hs.symm.trans howner
-
-theorem tinyQuoteReturnEncoding (v : TinyImmutables) (amount : UInt256) :
+/-- The EVM product `scale * amount` encodes the spec's reduced product. -/
+theorem tinyQuoteReturnEncoding (v : TinyImmutables) (amount : U256) :
     encodeReturnValue? uint256
         (.int ((Int.ofNat amount.toNat * Int.ofNat v.scale.toNat) %
           Int.ofNat EVM.wordModulus)) =
-      some (UInt256.toByteArray (UInt256.mul amount v.scale)) := by
-  have hnat : (UInt256.mul amount v.scale).toNat =
-      amount.toNat * v.scale.toNat % UInt256.size := u256_mul_toNat amount v.scale
-  have hmod : Int.ofNat ((UInt256.mul amount v.scale).toNat) =
+      some (wordBytes (v.scale * amount)) := by
+  have hmod : Int.ofNat (v.scale * amount).toNat =
       (Int.ofNat amount.toNat * Int.ofNat v.scale.toNat) % Int.ofNat EVM.wordModulus := by
-    rw [hnat]
-    norm_num [EVM.wordModulus, EVM.twoPow, UInt256.size]
+    rw [BitVec.toNat_mul]
+    simp only [Int.ofNat_eq_natCast, EVM.wordModulus, EVM.twoPow]
+    push_cast
+    rw [mul_comm]
   rw [← hmod]
-  simpa [uint256] using uint256ReturnEncoding (UInt256.mul amount v.scale)
+  exact uint256ReturnEncoding (v.scale * amount)
 
-theorem tinyQuoteX_toDecoder {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨148⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨396⟩
-      [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨162⟩, ⟨167⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd148⟩ := hreach
-  have h := tinyImmutableBlocks.tinyImmutable_block_148 (immWords := wordsOf (immStore v))
-    (by simp) rd148
-  exact ⟨k + 7, C + 23, by
-    simpa [tinyImmutableBlocks.tinyImmutable_block_148_stack,
-      deployedRuntime] using h⟩
+/-- The caller check `owner & mask == caller` holds exactly when the caller is `owner`. -/
+theorem tinyCallerCheck_eq {msg : Message fork} {v : TinyImmutables}
+    (hcaller : msg.caller = v.owner) :
+    equal (bitwiseAnd v.owner.toU256 (0xffffffffffffffffffffffffffffffffffffffff : U256))
+      msg.caller.toU256 ≠ 0 := by
+  rw [show (0xffffffffffffffffffffffffffffffffffffffff : U256) = solcAddrMask from rfl,
+    tinyOwnerWord_clean, hcaller, uInt256_eq_self]
+  decide
 
-theorem tinyQuoteX_decoded {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨148⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨220⟩
-      [calldataWord I.calldata 4, ⟨167⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
-  obtain ⟨_, _, rd396⟩ := tinyQuoteX_toDecoder (v := v) hreach
-  have hvalid162 : (D_J (immutableLayout.runtime tinyImmutableBytecode (wordsOf (immStore v))) 0).contains
-      (UInt256.ofNat 162) = true := by
-    exact tinyContains162 v
-  have rd412 := tinyImmutableBlocks.tinyImmutable_block_396_taken
-    (immWords := wordsOf (immStore v)) (by simp) (by
-      change UInt256.isZero (UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size)
-        ⟨4⟩) ⟨32⟩) ≠ ⟨0⟩
-      rw [hslt]
-      decide) rd396
-  have rd162 := tinyImmutableBlocks.tinyImmutable_block_412
-    (immWords := wordsOf (immStore v))
-    (by simp [tinyImmutableBlocks.tinyImmutable_block_396_taken_stack])
-    hvalid162 rd412
-  have rd220 := tinyImmutableBlocks.tinyImmutable_block_162
-    (immWords := wordsOf (immStore v))
-    (by simp [tinyImmutableBlocks.tinyImmutable_block_412_stack]) rd162
-  exact ⟨_, _, by
-    simpa [tinyImmutableBlocks.tinyImmutable_block_396_taken_stack,
-      tinyImmutableBlocks.tinyImmutable_block_412_stack, calldataWord,
-      deployedRuntime] using rd220⟩
+theorem tinyCallerCheck_ne {msg : Message fork} {v : TinyImmutables}
+    (hcaller : msg.caller ≠ v.owner) :
+    equal (bitwiseAnd v.owner.toU256 (0xffffffffffffffffffffffffffffffffffffffff : U256))
+      msg.caller.toU256 = 0 := by
+  rw [show (0xffffffffffffffffffffffffffffffffffffffff : U256) = solcAddrMask from rfl,
+    tinyOwnerWord_clean]
+  refine uInt256_eq_zero_of_ne fun h => hcaller ?_
+  have h' := congrArg toAddressMasked (uInt256_eq_one_eq h)
+  rw [toAddressMasked_toU256, toAddressMasked_toU256] at h'
+  exact h'.symm
 
-theorem tinyQuoteX_decodeRevert {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨1⟩)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨148⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork (deployedRuntime v) g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd396⟩ := tinyQuoteX_toDecoder (v := v) hreach
-  have rd409 := tinyImmutableBlocks.tinyImmutable_block_396_fallthrough
-    (immWords := wordsOf (immStore v)) (by simp)
-    (by
-      change UInt256.isZero (UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size)
-        ⟨4⟩) ⟨32⟩) = ⟨0⟩
-      rw [hslt]
-      decide) rd396
-  have hrev := tinyImmutableBlocks.tinyImmutable_block_409 (immWords := wordsOf (immStore v))
-    (by simp [tinyImmutableBlocks.tinyImmutable_block_396_fallthrough_stack]) rd409
-  simpa using hrev
+/-! ## The bytecode runs -/
 
-theorem tinyQuoteX_shortarg {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hshort : I.calldata.size < 36)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨148⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork (deployedRuntime v) g (initState σ σ₀ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
-  exact tinyQuoteX_decodeRevert (v := v) hslt hreach
+section Runs
 
-theorem tinyQuoteX_hugearg {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hsize : I.calldata.size < UInt256.size)
-    (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨148⟩ [solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork (deployedRuntime v) g (initState σ σ₀ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_32 hbig hsize
-  exact tinyQuoteX_decodeRevert (v := v) hslt hreach
+open Examples.TinyImmutable.RuntimeBlocks
 
-set_option maxHeartbeats 1000000 in
-theorem tinyQuoteX_success {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hcaller : I.source = v.owner)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨220⟩
-      [calldataWord I.calldata 4, ⟨167⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork (deployedRuntime v) g (initState σ σ₀ g A I) σ
-      (UInt256.toByteArray (UInt256.mul (calldataWord I.calldata 4) v.scale)) := by
-  obtain ⟨k, C, rd220⟩ := hreach
-  have heq : UInt256.eq
-      (UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask)
-      (solcSourceWord I) = ⟨1⟩ := by
-    rw [tinyOwnerWord_eq_source_of_caller hcaller]
-    exact u256_eq_refl (solcSourceWord I)
-  have rd358 := tinyImmutableBlocks.tinyImmutable_block_220_taken
-    (immWords := wordsOf (immStore v)) (by simp) (by
-      rw [wordsOf_immStore_owner]
-      change UInt256.eq (UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask)
-        (solcSourceWord I) ≠ ⟨0⟩
-      rw [heq]
-      decide) rd220
-  have hvalid167 : (D_J (immutableLayout.runtime tinyImmutableBytecode (wordsOf (immStore v))) 0).contains
-      (UInt256.ofNat 167) = true := by
-    exact tinyContains167 v
-  have rd167' := tinyImmutableBlocks.tinyImmutable_block_358 (immWords := wordsOf (immStore v))
-    (by simp) hvalid167 rd358
-  have rd167 : RD fork (deployedRuntime v) I g (initState σ σ₀ g A I) ⟨167⟩
-      [EVM.wordOfInt (Int.ofNat v.scale.toNat) * calldataWord I.calldata 4,
-        solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ (k + 9 + 6) (C + 30 + 22) := by
-    simpa [tinyImmutableBlocks.tinyImmutable_block_358_stack,
-      tinyImmutableBlocks.tinyImmutable_block_220_taken_stack, wordsOf_immStore_owner, wordsOf_immStore_scale,
-      deployedRuntime] using rd167'
-  have hret := RD.tinyBlocksReturnWord167 (v := v) (R := [solcSelectorWord I]) rd167
-    (by simp)
-  rw [wordOfInt_ofNat_toNat] at hret
-  change RDret fork (deployedRuntime v) g (initState σ σ₀ g A I) σ
-    (UInt256.toByteArray (UInt256.mul v.scale (calldataWord I.calldata 4))) at hret
-  rw [u256_mul_comm v.scale (calldataWord I.calldata 4)] at hret
-  exact hret
+variable (hF : Fork.dencun ≤ fork) {w : String → U256} {msg : Message fork}
+  {state : TransactionState} {substate : Substate} {g : Nat}
+include hF
 
-set_option maxHeartbeats 1000000 in
-theorem tinyQuoteX_unauthorized {σ σ₀ A I} {g : Sat256} (v : TinyImmutables)
-    (hcaller : I.source ≠ v.owner)
-    (hreach : ∃ k C, RD fork (deployedRuntime v) I g
-      (initState σ σ₀ g A I) ⟨220⟩
-      [calldataWord I.calldata 4, ⟨167⟩, solcSelectorWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork (deployedRuntime v) g (initState σ σ₀ g A I) := by
-  obtain ⟨_, _, rd220⟩ := hreach
-  have heq : UInt256.eq
-      (UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask)
-      (solcSourceWord I) = ⟨0⟩ := by
-    exact u256_eq_of_ne (tinyOwnerWord_ne_source_of_caller_ne hcaller)
-  have rd283 := tinyImmutableBlocks.tinyImmutable_block_220_fallthrough
-    (immWords := wordsOf (immStore v)) (by simp) (by
-      rw [wordsOf_immStore_owner]
-      change UInt256.eq (UInt256.land (EVM.Word.ofNat (↑v.owner : Nat)) solcAddrMask)
-        (solcSourceWord I) = ⟨0⟩
-      exact heq) rd220
-  have hrev := tinyImmutableBlocks.tinyImmutable_block_283 (immWords := wordsOf (immStore v))
-    (by simp [tinyImmutableBlocks.tinyImmutable_block_220_fallthrough_stack]) rd283
-  simpa using hrev
+/-- The wrapper calls the decoder (pc 396) with the continuation 162 and return address 167. -/
+theorem tinyQuoteX_toDecoder
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 148
+      [solcSelectorWord msg] solcFreePtrMem .empty state C) :
+    ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 396
+      [4, BitVec.ofNat 256 msg.data.size, 162, 167, solcSelectorWord msg] solcFreePtrMem
+      .empty state C :=
+  let ⟨_, h⟩ := hreach
+  ⟨_, tinyImmutable_block_148 hF (by rd_ov) h⟩
 
-theorem tinyQuoteBodyCore
-    {σ σ₀ A I} {g : UInt256} (v : TinyImmutables)
-    (hcode : I.code = deployedRuntime v) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩)
-    (howner : (ownerSelBytes == I.calldata.extract 0 4) = false)
-    (hsel : (quoteSelBytes == I.calldata.extract 0 4) = true) :
-    runtimeRefinementFor fork config contract σ σ₀ g A I (immStore v) := by
-  have hsz4 := tinyQuoteSelector_size hsel
-  have hd := tinyDispatch_quote v howner hsel
-  have hreach := tinyBlocksReachQuoteBody (fork := fork) (σ := σ)
-    (σ₀ := σ₀) (A := A) (I := I) (g := Sat256.ofUInt256 g) v hcode hwv hsz4 hsize
-    howner hsel
-  by_cases hshort : I.calldata.size < 36
-  · exact (tinyQuoteX_shortarg (g := Sat256.ofUInt256 g) v hsz4 hsize hshort hreach)
-      |>.reEquivDecodingFailed hcode hd (tinyQuoteDecode_none_short (v := v) hshort)
-  · have hsz36 : 36 ≤ I.calldata.size := by omega
-    by_cases hbig : 2 ^ 255 + 4 ≤ I.calldata.size
-    · exact (tinyQuoteX_hugearg (g := Sat256.ofUInt256 g) v hsize hbig hreach)
-        |>.reEquivDecodingFailed hcode hd (tinyQuoteDecode_none_huge (v := v) hbig)
-    · have hszhi : I.calldata.size < 2 ^ 255 + 4 := by omega
-      have hdec := tinyQuoteDecode_ok (v := v) (I := I) hsz36 hszhi
-      obtain ⟨_, _, rd220⟩ := tinyQuoteX_decoded (g := Sat256.ofUInt256 g) v hsz36
-        hsize hszhi hreach
-      by_cases hcaller : I.source = v.owner
-      · have hbody :
-            ExecTransitionBody fork config contract
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-              (quoteAmountStore I) quoteTransition.body
-              (.returned
-                { contract := contract, locals := quoteAmountStore I, immutables := immStore v }
-                (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-                (some [.int ((quoteAmountValue I * Int.ofNat v.scale.toNat) %
-                  Int.ofNat EVM.wordModulus)])) (immStore v) := by
-          exact tinyQuoteBodyReturns v
-            (initState σ σ₀ (Sat256.ofUInt256 g) A I) (quoteAmountStore I)
-            (quoteAmountValue I)
-            (by simp only [initState]; exact hwv)
-            (by simp only [initState]; exact hcaller)
-            (by simp [quoteAmountStore, quoteAmountValue])
-        exact (tinyQuoteX_success (g := Sat256.ofUInt256 g) v hcaller ⟨_, _, rd220⟩)
-          |>.reEquivExecution hcode hd hdec hbody
-            (returnEquiv_of_encode
-              (by simpa [quoteAmountValue] using
-                tinyQuoteReturnEncoding v (calldataWord I.calldata 4)))
-      · have hbody :
-            ExecTransitionBody fork config contract
-              (initState σ σ₀ (Sat256.ofUInt256 g) A I)
-              (quoteAmountStore I) quoteTransition.body .reverted (immStore v) := by
-          exact tinyQuoteBodyRevertsUnauthorized v
-            (initState σ σ₀ (Sat256.ofUInt256 g) A I) (quoteAmountStore I)
-            (by simp only [initState]; exact hwv)
-            (by simp only [initState]; exact hcaller)
-        exact (tinyQuoteX_unauthorized (g := Sat256.ofUInt256 g) v hcaller ⟨_, _, rd220⟩)
-          |>.reEquivExecutionRevert hcode hd hdec hbody
+/-- The decoder's signed length check fails (short or huge argument area) and reverts. -/
+theorem tinyQuoteX_decodeRevert
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 148
+      [solcSelectorWord msg] solcFreePtrMem .empty state C)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 1) :
+    RDrev fork msg (startFrame msg state substate g) := by
+  obtain ⟨_, h⟩ := tinyQuoteX_toDecoder hF hreach
+  rw [sub_eq_sub] at hslt
+  exact tinyImmutable_block_409 hF (by rd_ov)
+    (tinyImmutable_block_396_fallthrough hF (by rd_ov) (by rw [hslt]; decide) h)
+
+/-- The decoder passes: `amount` is on the stack at the owner check (pc 220). -/
+theorem tinyQuoteX_decoded
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 148
+      [solcSelectorWord msg] solcFreePtrMem .empty state C)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 0) :
+    ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 220
+      [calldataWord msg.data 4, 167, solcSelectorWord msg] solcFreePtrMem .empty state C := by
+  obtain ⟨_, h⟩ := tinyQuoteX_toDecoder hF hreach
+  rw [sub_eq_sub] at hslt
+  have h412 := tinyImmutable_block_396_taken hF (by rd_ov) (by rw [hslt, isZero_zero]; decide) h
+  have hj : isValidJumpDest (validJumpDestinations (tinyRuntime w)) (162 : U256).toNat = true := by
+    rw [show (162 : U256).toNat = 162 from rfl]
+    exact Examples.TinyImmutable.Bytecode.jumpdest_code w (t := 162) rfl rfl
+  have h162 := tinyImmutable_block_412 hF hj h412
+  rw [show (162 : U256).toNat = 162 from rfl] at h162
+  exact ⟨_, tinyImmutable_block_162 hF (by rd_ov) h162⟩
+
+/-- The caller is `owner`: `scale * amount` is returned. -/
+theorem tinyQuoteX_success
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 148
+      [solcSelectorWord msg] solcFreePtrMem .empty state C)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 0)
+    (hcond : equal (bitwiseAnd (w "owner") (0xffffffffffffffffffffffffffffffffffffffff : U256))
+      msg.caller.toU256 ≠ 0) :
+    RDret fork msg (startFrame msg state substate g) state
+      (wordBytes (w "scale" * calldataWord msg.data 4)) := by
+  obtain ⟨_, h220⟩ := tinyQuoteX_decoded hF hreach hslt
+  have h358 := tinyImmutable_block_220_taken hF (by rd_ov) hcond h220
+  have hj : isValidJumpDest (validJumpDestinations (tinyRuntime w)) (167 : U256).toNat = true := by
+    rw [show (167 : U256).toNat = 167 from rfl]
+    exact Examples.TinyImmutable.Bytecode.jumpdest_code w (t := 167) rfl rfl
+  have h167 := tinyImmutable_block_358 hF (by rd_ov) hj h358
+  rw [show (167 : U256).toNat = 167 from rfl] at h167
+  have h139 := tinyImmutable_block_167 hF (by rd_ov) solcFreePtrMem_holds64 h167
+  exact RD.tinyBlocksReturnWord139 hF (x := w "scale" * calldataWord msg.data 4) (by rd_ov) h139
+
+omit hF in
+/-- The `revert("owner")` memory keeps the free pointer. -/
+theorem tinyQuoteRevertMem_holds64 :
+    Holds (writeWord (writeWord (writeWord (writeWord solcFreePtrMem 128
+      (bitwiseShl (229 : U256) (4594637 : U256))) ((128 : U256) + (4 : U256)) (32 : U256))
+      ((128 : U256) + (36 : U256)) (5 : U256)) ((128 : U256) + (68 : U256))
+      (0x6f776e6572000000000000000000000000000000000000000000000000000000 : U256))
+      64 (wordBytes 128) := by
+  simp only [show (128 : U256) + (4 : U256) = 132 from rfl,
+    show (128 : U256) + (36 : U256) = 164 from rfl, show (128 : U256) + (68 : U256) = 196 from rfl]
+  exact solcErrorStringMem3_holds64 solcFreePtrMem_mod 5 _ solcFreePtrMem_holds64
+
+/-- The caller is not `owner`: `revert("owner")`. -/
+theorem tinyQuoteX_unauthorized
+    (hreach : ∃ C, RD fork (tinyRuntime w) msg g (startFrame msg state substate g) 148
+      [solcSelectorWord msg] solcFreePtrMem .empty state C)
+    (hslt : signedLessThan (sub (BitVec.ofNat 256 msg.data.size) 4) 32 = 0)
+    (hcond : equal (bitwiseAnd (w "owner") (0xffffffffffffffffffffffffffffffffffffffff : U256))
+      msg.caller.toU256 = 0) :
+    RDrev fork msg (startFrame msg state substate g) := by
+  obtain ⟨_, h220⟩ := tinyQuoteX_decoded hF hreach hslt
+  exact tinyImmutable_block_283 hF (by rd_ov) solcFreePtrMem_holds64 tinyQuoteRevertMem_holds64
+    (tinyImmutable_block_220_fallthrough hF (by rd_ov) hcond h220)
+
+end Runs
+
+/-! ## Refinement -/
+
+/-- `quote(uint256)` refines its transition. -/
+theorem tinyQuoteBodyCore (hF : Fork.dencun ≤ fork) (v : TinyImmutables) {msg : Message fork}
+    {state : TransactionState} {substate : Substate} {g : Nat}
+    {held : GasMeter.gasHeld g ≤ msg.gas}
+    (hcode : msg.code = deployedRuntime v) (hsize : msg.data.size < 2 ^ 256)
+    (hwv : msg.value = 0)
+    (howner : (ownerSelBytes == msg.data.extract 0 4) = false)
+    (hsel : (quoteSelBytes == msg.data.extract 0 4) = true) :
+    runtimeRefinementFor fork config contract msg state substate g held (immStore v) := by
+  have hsz := calldata_size_ge_of_selIs msg.data quoteSelBytes rfl hsel
+  have hreach := tinyBlocksReachQuoteBody hF (state := state) (substate := substate)
+    (hcode.trans (deployedRuntime_eq v)) held hwv hsz hsize howner hsel
+  have hd := tinyDispatch_quote howner hsel
+  have hwv' : (startFrame msg state substate g).message.value = 0 := hwv
+  by_cases hsz36 : msg.data.size < 36
+  · exact (tinyQuoteX_decodeRevert hF hreach
+      (solcDecodeLenCheckShort_4_32 hsz hsz36 hsize)).reEquivDecodingFailed hd
+      (tinyQuoteDecode_none_short hsz36)
+  rw [Nat.not_lt] at hsz36
+  by_cases hbig : 2 ^ 255 + 4 ≤ msg.data.size
+  · exact (tinyQuoteX_decodeRevert hF hreach
+      (solcDecodeLenCheckHuge_4_32 hbig hsize)).reEquivDecodingFailed hd
+      (tinyQuoteDecode_none_huge hbig)
+  rw [Nat.not_le] at hbig
+  have hslt := solcDecodeLenCheckOk_4_32 hsz36 hbig hsize
+  have hdec := tinyQuoteDecode_ok hsz36 hbig
+  by_cases hcaller : msg.caller = v.owner
+  · have hret := tinyQuoteX_success hF hreach hslt
+      (by rw [wordsOf_immStore_owner]; exact tinyCallerCheck_eq hcaller)
+    rw [wordsOf_immStore_scale] at hret
+    exact hret.reEquivExecution hd hdec
+      (tinyQuoteBodyReturns v _ _ _ hwv' hcaller (store_get_self _ _ _))
+      (returnEquiv_of_encode (tinyQuoteReturnEncoding v _))
+  · exact (tinyQuoteX_unauthorized hF hreach hslt
+      (by rw [wordsOf_immStore_owner]; exact tinyCallerCheck_ne hcaller)).reEquivExecutionRevert
+      hd hdec (tinyQuoteBodyRevertsUnauthorized v _ _ hwv' hcaller)
 
 end TinyImmutable

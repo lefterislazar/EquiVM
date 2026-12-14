@@ -1,37 +1,37 @@
-import Reasoning.Reach
-import Reasoning.Initcode
-import Examples.VyperImmutable.Bytecode
-import Examples.VyperImmutable.Immutables
+import Examples.VyperImmutable.RuntimeBlocks_001
 import Examples.VyperImmutable.ImmutableCode
 
-variable {fork : Ethereum.Fork}
+/-!
+# Probe: an immutable read through the generated summaries
 
-open Stele ABI Ethereum Ethereum.EVM
-open Reasoning.Theory Reasoning.Reach
+`matches_limit(x)` copies the `LIMIT` slot of the appended immutable section to memory 0, compares
+it with `x` and returns the result (the generated summary `immutable_block_106`).  Over the
+runtime with the word suffix `immutableLayout.suffixWords w`, the copy is the MSTORE of
+`w "LIMIT"` (`immutableCopyWord_LIMIT`), so the summary returns `x == w "LIMIT"`.
+-/
 
-namespace immutableBlocks
+open EthLib.Base EthLib.Execution.Evm EthLib.Execution.Evm.Logic
+open EthLib.Execution.State (TransactionState)
+open Reasoning.Theory Reasoning.Reach Reasoning.VyperImmutables
 
-set_option maxRecDepth 10000
+namespace Examples.VyperImmutable
 
-/-- Automatically generated RD summary for bytecode block at pc 106. -/
-theorem immutable_block_106 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
-    (hstack : R.length + 3 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 106) R mem aw rdata σ k C)
-    : RDret fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 σ (((UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes (UInt256.ofNat 4).toNat 32)) (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ suffix).write (UInt256.ofNat 175).toNat mem (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat))).toByteArray.write 0 ((Examples.VyperImmutable.immutableBytecode ++ suffix).write (UInt256.ofNat 175).toNat mem (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat) (UInt256.ofNat 64).toNat 32).readWithPadding (UInt256.ofNat 64).toNat (UInt256.ofNat 32).toNat) := by
-  let r0 := h
-  have r1 := r0.push1 (UInt256.ofNat 32) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨106⟩ : UInt256), .Push .PUSH1, some ((UInt256.ofNat 32), 1))) (by evm_ov)
-  have r2 := r1.push2 (UInt256.ofNat 175) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨108⟩ : UInt256), .Push .PUSH2, some ((UInt256.ofNat 175), 2))) (by evm_ov)
-  have r3 := r2.push0 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨111⟩ : UInt256), .PUSH0, none)) (by evm_ov)
-  have r4 := RD.genCodecopy r3 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨112⟩ : UInt256), .CODECOPY, none)) (by evm_ov)
-  have r5 := r4.push0 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨113⟩ : UInt256), .PUSH0, none)) (by evm_ov)
-  have r6 := RD.genMload r5 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨114⟩ : UInt256), .MLOAD, none)) (by evm_ov)
-  have r7 := r6.push1 (UInt256.ofNat 4) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨115⟩ : UInt256), .Push .PUSH1, some ((UInt256.ofNat 4), 1))) (by evm_ov)
-  have r8 := r7.calldataload (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨117⟩ : UInt256), .CALLDATALOAD, none)) (by evm_ov)
-  have r9 := r8.eq (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨118⟩ : UInt256), .EQ, none)) (by evm_ov)
-  have r10 := r9.push1 (UInt256.ofNat 64) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨119⟩ : UInt256), .Push .PUSH1, some ((UInt256.ofNat 64), 1))) (by evm_ov)
-  have r11 := RD.genMstore r10 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨121⟩ : UInt256), .MSTORE, none)) (by evm_ov)
-  have r12 := r11.push1 (UInt256.ofNat 32) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨122⟩ : UInt256), .Push .PUSH1, some ((UInt256.ofNat 32), 1))) (by evm_ov)
-  have r13 := r12.push1 (UInt256.ofNat 64) (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨124⟩ : UInt256), .Push .PUSH1, some ((UInt256.ofNat 64), 1))) (by evm_ov)
-  exact RD.genRet r13 (by append_decode(Examples.VyperImmutable.immutableBytecode, suffix, (⟨126⟩ : UInt256), .RETURN, none)) (by evm_ov)
+variable {fork : Fork}
 
-end immutableBlocks
+theorem immutableMatchesLimitReturn (hF : Fork.dencun ≤ fork) {w : String → U256}
+    {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray}
+    {st : TransactionState} {C : Nat} {R : List U256} (hstack : R.length + 3 ≤ 1024)
+    (hmod : mem.size % 32 = 0)
+    (h : RD fork (immutableBytecode ++ immutableLayout.suffixWords w) msg g e0 106 R mem rdata st
+      C) :
+    RDret fork msg e0 st (wordBytes (equal (loadWord msg.data 4 32) (w "LIMIT"))) := by
+  have hcopy : memoryWrite (grow mem [((0 : U256), (32 : U256))]) 0
+      ⟨(bufferRead (immutableBytecode ++ immutableLayout.suffixWords w) 175 32).toArray⟩ =
+      writeWord mem 0 (w "LIMIT") :=
+    immutableCopyWord_LIMIT w mem 0
+  refine immutableBlocks.immutable_block_106 hF hstack (m114 := w "LIMIT") ?_ ?_
+    (size_wordBytes _) h
+  · rw [hcopy]; exact holds_writeWord hmod 0 _
+  · rw [hcopy]; exact holds_writeWord (size_writeWord_mod hmod 0 _) 64 _
+
+end Examples.VyperImmutable

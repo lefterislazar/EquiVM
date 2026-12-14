@@ -1,4 +1,3 @@
-import Examples.TinyImmutable.Bytecode
 import Examples.TinyImmutable.Spec
 import Reasoning.Dispatch
 
@@ -8,8 +7,7 @@ import Reasoning.Dispatch
 The selectors depend only on transition names and parameter types, not on immutable values.
 -/
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
-open TinyImmutable.Immutables
+open Stele ABI Reasoning.Theory
 
 namespace TinyImmutable
 
@@ -36,7 +34,6 @@ theorem quoteSelectorOf :
       quoteTransition, uint256, uint256Int, ABI.abiToSigStr,
       ABI.elemToSigStr, ABI.intTypeToSigStr,
       show Nat.repr 256 = "256" by decide +kernel]
-    decide +kernel
   unfold selectorOf
   rw [hsig]
   decide +kernel

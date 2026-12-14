@@ -597,3 +597,21 @@ Rebuilt in `Reasoning/Reach.lean`, all at the `Nat` meter, every opcode located 
   - *(to discuss)* The Vyper bytecode emits a `Transfer` event at construction that the Stele
     constructor lacks; logs are not compared. Vyper's dispatcher compares selectors without a
     size check, which is sound only because every selector's last byte is non-zero.
+- **Ballot** is rebuilt on generated summaries (`ballotCorrect`, `ballotSyntaxCorrect`), using
+  only the standard axioms. The constructor is not covered: main had no constructor theorem
+  either, only a partial prelude using `native_decide`.
+  - A `delegate` chain that never ends is covered only by EVM out-of-gas, where refinement is
+    unconstrained.
+  - `bytes32ReturnEncoding'` is a kernel-checked replacement for
+    `Reasoning.bytes32ReturnEncoding`, which still uses `native_decide`.
+- **TinyImmutable and VyperImmutable** are rebuilt, with TinyImmutable's runtime, constructor
+  and contract proved. Nothing is hand-stepped, and the generator's immutable PUSH32 mode works.
+  - TinyImmutable's `creation.hex` is now the constructor prefix only. VyperImmutable keeps the
+    full creation code, which a script test reads. *(to discuss: one convention?)*
+  - Generator fix: counter equations now use a generated `rd_counters` macro, which reduces
+    `(n : U256).toNat` literals (CODECOPY with a literal source) when `omega` alone fails.
+- **Remaining, not yet ported:** BlindAuction (WIP, committed as is), OpenZeppelinBench,
+  UniswapV2Pair, Proofs/CallDepth, Tests (DiffTest, Pipeline). `scaffold.py` and
+  `proof_skeleton.py` still emit the old API.
+- **The static-mode SSTORE gap** came up in every Solidity example: about 15 hand-stepped
+  prefixes. The generator should emit an `_static` variant ending in `sstoreStatic`.

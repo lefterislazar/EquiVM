@@ -14,14 +14,14 @@ The offsets below are from solc `0.8.35` standard JSON
 800 runs, EVM version Shanghai, and `metadata.bytecodeHash: none`.
 -/
 
-open Stele ABI
+open Stele ABI EthLib.Base
 
 namespace TinyImmutable.Immutables
 
 /-- A valuation of the tiny example's immutables, as the runtime proofs consume them. -/
 structure TinyImmutables where
-  owner : EVM.Address
-  scale : EVM.Word
+  owner : Address
+  scale : U256
 
 /-- solc `immutableReferences`: each immutable's Stele name and patch offsets, in the order the
     constructor writes them. -/

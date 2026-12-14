@@ -1,592 +1,549 @@
 import Reasoning.Reach
-import Reasoning.Initcode
-import Examples.VyperImmutable.Immutables
-import Examples.VyperImmutable.ImmutableCode
+import Reasoning.Memory
+import Reasoning.JumpDest
 import Examples.VyperImmutable.Bytecode
 
-variable {fork : Ethereum.Fork}
-
-open Stele ABI Ethereum Ethereum.EVM
-open Reasoning.Theory Reasoning.Reach
-
 namespace immutableBlocks
+
+open EthLib.Base EthLib.Execution.Evm Reasoning.Theory Reasoning.Reach
+open EthLib.Execution.Evm.Logic (Holds)
+open EthLib.Execution.State (TransactionState)
+
+variable {fork : Fork}
 
 set_option maxRecDepth 10000
 
 /-- Final stack for bytecode block summary `immutable_block_0`. -/
-def immutable_block_0_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
-  ((UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) :: R)
+abbrev immutable_block_0_stack {msg : Message fork} {R : List U256} : List U256 :=
+  ((bitwiseShr (224 : U256) (loadWord msg.data 0 32)) :: R)
 
 /-- Final memory for bytecode block summary `immutable_block_0`. -/
-def immutable_block_0_memory {suffix : ByteArray} {ee : ExecutionEnv} {mem : ByteArray} : ByteArray :=
-  ((Examples.VyperImmutable.immutableBytecode ++ suffix).write ((UInt256.ofNat 135) + (UInt256.shiftLeft (UInt256.land (UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) (UInt256.ofNat 3)) (UInt256.ofNat 1))).toNat mem (UInt256.ofNat 30).toNat (UInt256.ofNat 2).toNat)
+abbrev immutable_block_0_memory {suffix : ByteArray} {msg : Message fork} {mem : ByteArray} : ByteArray :=
+  (memoryWrite (grow mem [((30 : U256), (2 : U256))]) 30 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) ((135 : U256) + (bitwiseShl (1 : U256) (bitwiseAnd (bitwiseShr (224 : U256) (loadWord msg.data 0 32)) (3 : U256)))).toNat 2).toArray⟩)
 
 /-- Automatically generated RD summary for bytecode block at pc 0. -/
-theorem immutable_block_0 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_0 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256} {m22 : U256}
     (hstack : R.length + 4 ≤ 1024)
-    (hvalid : (D_J (Examples.VyperImmutable.immutableBytecode ++ suffix) 0).contains (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ suffix).write ((UInt256.ofNat 135) + (UInt256.shiftLeft (UInt256.land (UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) (UInt256.ofNat 3)) (UInt256.ofNat 1))).toNat mem (UInt256.ofNat 30).toNat (UInt256.ofNat 2).toNat)) = true)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 0) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ suffix).write ((UInt256.ofNat 135) + (UInt256.shiftLeft (UInt256.land (UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) (UInt256.ofNat 3)) (UInt256.ofNat 1))).toNat mem (UInt256.ofNat 30).toNat (UInt256.ofNat 2).toNat)) (immutable_block_0_stack (ee := ee) (R := R)) (immutable_block_0_memory (suffix := suffix) (ee := ee) (mem := mem)) (M (M aw (UInt256.ofNat 30) (UInt256.ofNat 2)) (⟨0⟩ : UInt256) (⟨32⟩ : UInt256)) rdata σ (k + 17) (C + ((51) + (memExpansionCost aw (UInt256.ofNat 30) (UInt256.ofNat 2)) + (3 + 3 * (((UInt256.ofNat 2).toNat + 31) / 32)) + (memExpansionCost (M aw (UInt256.ofNat 30) (UInt256.ofNat 2)) (⟨0⟩ : UInt256) (⟨32⟩ : UInt256)))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 0) rfl
-  have r1 := r0.push0 d0.head (by evm_ov)
+    (hm22 : Holds (memoryWrite (grow mem [((30 : U256), (2 : U256))]) 30 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) ((135 : U256) + (bitwiseShl (1 : U256) (bitwiseAnd (bitwiseShr (224 : U256) (loadWord msg.data 0 32)) (3 : U256)))).toNat 2).toArray⟩) 0 (wordBytes m22))
+    (hvalid : isValidJumpDest (validJumpDestinations (Examples.VyperImmutable.immutableBytecode ++ suffix)) m22.toNat = true)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 0 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 m22.toNat (immutable_block_0_stack (msg := msg) (R := R)) (immutable_block_0_memory (suffix := suffix) (msg := msg) (mem := mem)) rdata st (C + (54 + 3 * wordCount (2 : U256).toNat + growCost mem [((30 : U256), (2 : U256))])) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 0) rfl
+  have r1 := r0.push0 d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  have r2 := r1.calldataload d1.head (by evm_ov)
+  have r2 := r1.calldataload d1.head
   have d2 := d1.next 1 rfl
-  have r3 := r2.push1 (UInt256.ofNat 224) d2.head (by evm_ov)
+  have r3 := r2.push1 (224 : U256) d2.head d2.data (by rd_ov)
   have d3 := d2.next 2 rfl
-  have r4 := r3.shr d3.head (by evm_ov)
+  have r4 := r3.shr d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push1 (UInt256.ofNat 2) d4.head (by evm_ov)
+  have r5 := r4.push1 (2 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 2 rfl
-  have r6 := r5.push1 (UInt256.ofNat 3) d5.head (by evm_ov)
+  have r6 := r5.push1 (3 : U256) d5.head d5.data (by rd_ov)
   have d6 := d5.next 2 rfl
-  have r7 := r6.dup3 d6.head (by evm_ov)
+  have r7 := r6.dup3 d6.head (by rd_ov)
   have d7 := d6.next 1 rfl
-  have r8 := r7.and d7.head (by evm_ov)
+  have r8 := r7.and d7.head
   have d8 := d7.next 1 rfl
-  have r9 := r8.push1 (UInt256.ofNat 1) d8.head (by evm_ov)
+  have r9 := r8.push1 (1 : U256) d8.head d8.data (by rd_ov)
   have d9 := d8.next 2 rfl
-  have r10 := r9.shl d9.head (by evm_ov)
+  have r10 := r9.shl d9.head
   have d10 := d9.next 1 rfl
-  have r11 := r10.push2 (UInt256.ofNat 135) d10.head (by evm_ov)
+  have r11 := r10.push2 (135 : U256) d10.head d10.data (by rd_ov)
   have d11 := d10.next 3 rfl
-  have r12 := r11.add d11.head (by evm_ov)
+  have r12 := r11.add d11.head
   have d12 := d11.next 1 rfl
-  have r13 := r12.push1 (UInt256.ofNat 30) d12.head (by evm_ov)
+  have r13 := r12.push1 (30 : U256) d12.head d12.data (by rd_ov)
   have d13 := d12.next 2 rfl
-  have r14 := RD.genCodecopy r13 d13.head (by evm_ov)
+  have r14 := RD.genCodecopy r13 d13.head
   have d14 := d13.next 1 rfl
-  have r15 := r14.push0 d14.head (by evm_ov)
+  have r15 := r14.push0 d14.head (by rd_ov)
   have d15 := d14.next 1 rfl
-  have r16 := RD.genMload r15 d15.head (by evm_ov)
+  have r16 := r15.mloadHolds d15.head hm22
   have d16 := d15.next 1 rfl
-  have r17 := r16.jump d16.head hvalid (by evm_ov)
-  exact RD.normalizeCounters r17 (by omega) (by omega)
+  have r17 := r16.jump d16.head hvalid
+  exact RD.normalizeCounters r17 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_0_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_0_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256} {m22 : U256}
     (hstack : R.length + 4 ≤ 1024)
-    (hvalid : (D_J (Examples.VyperImmutable.immutableBytecode ++ suffix) 0).contains (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ suffix).write ((UInt256.ofNat 135) + (UInt256.shiftLeft (UInt256.land (UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) (UInt256.ofNat 3)) (UInt256.ofNat 1))).toNat mem (UInt256.ofNat 30).toNat (UInt256.ofNat 2).toNat)) = true)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 0) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ suffix).write ((UInt256.ofNat 135) + (UInt256.shiftLeft (UInt256.land (UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) (UInt256.ofNat 3)) (UInt256.ofNat 1))).toNat mem (UInt256.ofNat 30).toNat (UInt256.ofNat 2).toNat)) (immutable_block_0_stack (ee := ee) (R := R)) (immutable_block_0_memory (suffix := suffix) (ee := ee) (mem := mem)) aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_0 hstack hvalid h)
-  exact ⟨_, k', C', h'⟩
+    (hm22 : Holds (memoryWrite (grow mem [((30 : U256), (2 : U256))]) 30 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) ((135 : U256) + (bitwiseShl (1 : U256) (bitwiseAnd (bitwiseShr (224 : U256) (loadWord msg.data 0 32)) (3 : U256)))).toNat 2).toArray⟩) 0 (wordBytes m22))
+    (hvalid : isValidJumpDest (validJumpDestinations (Examples.VyperImmutable.immutableBytecode ++ suffix)) m22.toNat = true)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 0 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 m22.toNat (immutable_block_0_stack (msg := msg) (R := R)) (immutable_block_0_memory (suffix := suffix) (msg := msg) (mem := mem)) rdata st C' := by
+  exact RD.pack (immutable_block_0 hF hstack hm22 hvalid h)
 
 /-- Automatically generated RD summary for bytecode block at pc 24. -/
-theorem immutable_block_24_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_24_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1474176676)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 24) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 24) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (1474176676 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 24 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 24) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 1474176676) d1.head (by evm_ov)
+  have r2 := r1.push4 (1474176676 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl)
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_24_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_24_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1474176676)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 24) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_24_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (1474176676 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 24 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_24_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 24. -/
-theorem immutable_block_24_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_24_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1474176676)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 24) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 24) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (1474176676 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 24 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 24) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 1474176676) d1.head (by evm_ov)
+  have r2 := r1.push4 (1474176676 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiNT d5.head hcond (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiNT d5.head hcond
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_24_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_24_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1474176676)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 24) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_24_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (1474176676 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 24 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_24_fallthrough hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 36. -/
-theorem immutable_block_36_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_36_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw rdata σ (k + 3) (C + ((15))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 24) rfl).drop 6 36 rfl
-  have r1 := r0.callvalue d0.head (by evm_ov)
+    (hcond : msg.value ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st (C + (15)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 24) rfl).drop 6 36 rfl
+  have r1 := r0.callvalue d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  have r2 := r1.push2 (UInt256.ofNat 131) d1.head (by evm_ov)
+  have r2 := r1.push2 (131 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.jumpiT d2.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r3 (by omega) (by omega)
+  have r3 := r2.jumpiT d2.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl)
+  exact RD.normalizeCounters r3 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_36_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_36_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_36_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : msg.value ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st C' := by
+  exact RD.pack (immutable_block_36_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 36. -/
-theorem immutable_block_36_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_36_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 41) R mem aw rdata σ (k + 3) (C + ((15))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 24) rfl).drop 6 36 rfl
-  have r1 := r0.callvalue d0.head (by evm_ov)
+    (hcond : msg.value = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 41 R mem rdata st (C + (15)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 24) rfl).drop 6 36 rfl
+  have r1 := r0.callvalue d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  have r2 := r1.push2 (UInt256.ofNat 131) d1.head (by evm_ov)
+  have r2 := r1.push2 (131 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.jumpiNT d2.head hcond (by evm_ov)
-  exact RD.normalizeCounters r3 (by omega) (by omega)
+  have r3 := r2.jumpiNT d2.head hcond
+  exact RD.normalizeCounters r3 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_36_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_36_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 36) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 41) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_36_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : msg.value = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 36 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 41 R mem rdata st C' := by
+  exact RD.pack (immutable_block_36_fallthrough hF hstack hcond h)
 
-/-- Return the complete Vyper immutable suffix. -/
-theorem immutable_block_41 {immWords : String → UInt256}
-    {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
-    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Automatically generated RD summary for bytecode block at pc 41. -/
+theorem immutable_block_41 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256} {out : ByteArray}
     (hstack : R.length + 3 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) ee g s0 (UInt256.ofNat 41) R mem aw rdata σ k C) :
-    RDret fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) g s0 σ (Examples.VyperImmutable.immutableLayout.suffixWords immWords) := by
-  have hcode : Examples.VyperImmutable.immutableBytecode.size = 143 := by decide +kernel
-  have hsize : (Examples.VyperImmutable.immutableLayout.suffixWords immWords).size = Examples.VyperImmutable.immutableLayout.size :=
-    Reasoning.VyperImmutables.Layout.suffixWords_size Examples.VyperImmutable.immutableLayout immWords
-  have hread : (((Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords).write (UInt256.ofNat 143).toNat mem (UInt256.ofNat 64).toNat (UInt256.ofNat 96).toNat).readWithPadding (UInt256.ofNat 64).toNat (UInt256.ofNat 96).toNat) = (Examples.VyperImmutable.immutableLayout.suffixWords immWords) := by
-    simpa [Examples.VyperImmutable.immutableLayout, hcode] using
-      Reasoning.VyperImmutables.Layout.codecopy_read_suffix (layout := Examples.VyperImmutable.immutableLayout) (template := Examples.VyperImmutable.immutableBytecode)
-      (mem := mem) (suffix := Examples.VyperImmutable.immutableLayout.suffixWords immWords) hsize (by decide) (UInt256.ofNat 64).toNat
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code (Examples.VyperImmutable.immutableLayout.suffixWords immWords) (t := 24) rfl).drop 9 41 rfl
-  have r1 := r0.push1 (UInt256.ofNat 96) d0.head (by evm_ov)
+    (hret : Holds (memoryWrite (grow mem [((64 : U256), (96 : U256))]) 64 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) 143 96).toArray⟩) 64 out)
+    (hretsize : out.size = 96)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 41 R mem rdata st C)
+    : RDret fork msg e0 st out := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 24) rfl).drop 9 41 rfl
+  have r1 := r0.push1 (96 : U256) d0.head d0.data (by rd_ov)
   have d1 := d0.next 2 rfl
-  have r2 := r1.push2 (UInt256.ofNat 143) d1.head (by evm_ov)
+  have r2 := r1.push2 (143 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.push1 (UInt256.ofNat 64) d2.head (by evm_ov)
+  have r3 := r2.push1 (64 : U256) d2.head d2.data (by rd_ov)
   have d3 := d2.next 2 rfl
-  have r4 := RD.genCodecopy r3 d3.head (by evm_ov)
+  have r4 := RD.genCodecopy r3 d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push1 (UInt256.ofNat 96) d4.head (by evm_ov)
+  have r5 := r4.push1 (96 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 2 rfl
-  have r6 := r5.push1 (UInt256.ofNat 64) d5.head (by evm_ov)
+  have r6 := r5.push1 (64 : U256) d5.head d5.data (by rd_ov)
   have d6 := d5.next 2 rfl
-  have r7 := RD.genRet r6 d6.head (by evm_ov)
-  have hraw := r7
-  rw [hread] at hraw
-  exact hraw
+  exact r6.retHolds d6.head hret hretsize
 
 /-- Automatically generated RD summary for bytecode block at pc 54. -/
-theorem immutable_block_54_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_54_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 2376452955)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 54) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 54) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (2376452955 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 54 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 54) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 2376452955) d1.head (by evm_ov)
+  have r2 := r1.push4 (2376452955 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl)
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_54_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_54_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 2376452955)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 54) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_54_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (2376452955 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 54 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_54_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 54. -/
-theorem immutable_block_54_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_54_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 2376452955)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 54) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 54) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (2376452955 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 54 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 54) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 2376452955) d1.head (by evm_ov)
+  have r2 := r1.push4 (2376452955 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiNT d5.head hcond (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiNT d5.head hcond
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_54_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_54_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 2376452955)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 54) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_54_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (2376452955 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 54 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_54_fallthrough hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 66. -/
-theorem immutable_block_66_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_66_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw rdata σ (k + 3) (C + ((15))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 54) rfl).drop 6 66 rfl
-  have r1 := r0.callvalue d0.head (by evm_ov)
+    (hcond : msg.value ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st (C + (15)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 54) rfl).drop 6 66 rfl
+  have r1 := r0.callvalue d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  have r2 := r1.push2 (UInt256.ofNat 131) d1.head (by evm_ov)
+  have r2 := r1.push2 (131 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.jumpiT d2.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r3 (by omega) (by omega)
+  have r3 := r2.jumpiT d2.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl)
+  exact RD.normalizeCounters r3 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_66_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_66_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_66_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : msg.value ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st C' := by
+  exact RD.pack (immutable_block_66_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 66. -/
-theorem immutable_block_66_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_66_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 71) R mem aw rdata σ (k + 3) (C + ((15))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 54) rfl).drop 6 66 rfl
-  have r1 := r0.callvalue d0.head (by evm_ov)
+    (hcond : msg.value = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 71 R mem rdata st (C + (15)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 54) rfl).drop 6 66 rfl
+  have r1 := r0.callvalue d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  have r2 := r1.push2 (UInt256.ofNat 131) d1.head (by evm_ov)
+  have r2 := r1.push2 (131 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.jumpiNT d2.head hcond (by evm_ov)
-  exact RD.normalizeCounters r3 (by omega) (by omega)
+  have r3 := r2.jumpiNT d2.head hcond
+  exact RD.normalizeCounters r3 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_66_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_66_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : ee.weiValue = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 66) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 71) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_66_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : msg.value = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 66 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 71 R mem rdata st C' := by
+  exact RD.pack (immutable_block_66_fallthrough hF hstack hcond h)
 
-/-- Return the Vyper scalar immutable `OWNER`. -/
-theorem immutable_block_71 {immWords : String → UInt256}
-    {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
-    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Automatically generated RD summary for bytecode block at pc 71. -/
+theorem immutable_block_71 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256} {out : ByteArray}
     (hstack : R.length + 3 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) ee g s0 (UInt256.ofNat 71) R mem aw rdata σ k C) :
-    RDret fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) g s0 σ (immWords "OWNER").toByteArray := by
-  have hcode : Examples.VyperImmutable.immutableBytecode.size = 143 := by decide +kernel
-  have hcopy : ((Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords).write (UInt256.ofNat 143).toNat mem (UInt256.ofNat 64).toNat (UInt256.ofNat 32).toNat) = ((immWords "OWNER").toByteArray.write 0 mem (UInt256.ofNat 64).toNat 32) := by
-    simpa [hcode] using Examples.VyperImmutable.immutableCopyWord_OWNER immWords mem (UInt256.ofNat 64).toNat
-  have hread : (((immWords "OWNER").toByteArray.write 0 mem (UInt256.ofNat 64).toNat 32).readWithPadding (UInt256.ofNat 64).toNat (UInt256.ofNat 32).toNat) =
-      (immWords "OWNER").toByteArray := by
-    simpa using Reasoning.VyperImmutables.copy_word_read (immWords "OWNER") mem (UInt256.ofNat 64).toNat
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code (Examples.VyperImmutable.immutableLayout.suffixWords immWords) (t := 54) rfl).drop 9 71 rfl
-  have r1 := r0.push1 (UInt256.ofNat 32) d0.head (by evm_ov)
+    (hret : Holds (memoryWrite (grow mem [((64 : U256), (32 : U256))]) 64 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) 143 32).toArray⟩) 64 out)
+    (hretsize : out.size = 32)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 71 R mem rdata st C)
+    : RDret fork msg e0 st out := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 54) rfl).drop 9 71 rfl
+  have r1 := r0.push1 (32 : U256) d0.head d0.data (by rd_ov)
   have d1 := d0.next 2 rfl
-  have r2 := r1.push2 (UInt256.ofNat 143) d1.head (by evm_ov)
+  have r2 := r1.push2 (143 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.push1 (UInt256.ofNat 64) d2.head (by evm_ov)
+  have r3 := r2.push1 (64 : U256) d2.head d2.data (by rd_ov)
   have d3 := d2.next 2 rfl
-  have r4 := RD.genCodecopy r3 d3.head (by evm_ov)
+  have r4 := RD.genCodecopy r3 d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push1 (UInt256.ofNat 32) d4.head (by evm_ov)
+  have r5 := r4.push1 (32 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 2 rfl
-  have r6 := r5.push1 (UInt256.ofNat 64) d5.head (by evm_ov)
+  have r6 := r5.push1 (64 : U256) d5.head d5.data (by rd_ov)
   have d6 := d5.next 2 rfl
-  have r7 := RD.genRet r6 d6.head (by evm_ov)
-  have hraw := r7
-  rw [hcopy] at hraw
-  rw [hread] at hraw
-  exact hraw
+  exact r6.retHolds d6.head hret hretsize
 
 /-- Automatically generated RD summary for bytecode block at pc 84. -/
-theorem immutable_block_84_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_84_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1597203657)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 84) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 84) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (1597203657 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 84 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 84) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 1597203657) d1.head (by evm_ov)
+  have r2 := r1.push4 (1597203657 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiT d5.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 127) rfl rfl)
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_84_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_84_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1597203657)) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 84) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_84_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (1597203657 : U256)) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 84 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_84_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 84. -/
-theorem immutable_block_84_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_84_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1597203657)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 84) (x0 :: R) mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) (x0 :: R) mem aw rdata σ (k + 6) (C + ((23))) := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 84) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (hcond : (bitwiseXor x0 (1597203657 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 84 (x0 :: R) mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 (x0 :: R) mem rdata st (C + (23)) := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 84) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push4 (UInt256.ofNat 1597203657) d1.head (by evm_ov)
+  have r2 := r1.push4 (1597203657 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 5 rfl
-  have r3 := r2.dup2 d2.head (by evm_ov)
+  have r3 := r2.dup2 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := r3.xor d3.head (by evm_ov)
+  have r4 := r3.xor d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push2 (UInt256.ofNat 127) d4.head (by evm_ov)
+  have r5 := r4.push2 (127 : U256) d4.head d4.data (by rd_ov)
   have d5 := d4.next 3 rfl
-  have r6 := r5.jumpiNT d5.head hcond (by evm_ov)
-  exact RD.normalizeCounters r6 (by omega) (by omega)
+  have r6 := r5.jumpiNT d5.head hcond
+  exact RD.normalizeCounters r6 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_84_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_84_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 3 ≤ 1024)
-    (hcond : (UInt256.xor x0 (UInt256.ofNat 1597203657)) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 84) (x0 :: R) mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) (x0 :: R) mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_84_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseXor x0 (1597203657 : U256)) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 84 (x0 :: R) mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 (x0 :: R) mem rdata st C' := by
+  exact RD.pack (immutable_block_84_fallthrough hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 96. -/
-theorem immutable_block_96_taken {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_96_taken (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : (UInt256.lor ee.weiValue (UInt256.lt (UInt256.ofNat ee.calldata.size) (UInt256.ofNat 36))) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw rdata σ (k + 7) (C + ((26))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 84) rfl).drop 6 96 rfl
-  have r1 := r0.push1 (UInt256.ofNat 36) d0.head (by evm_ov)
+    (hcond : (bitwiseOr msg.value (lessThan (BitVec.ofNat 256 msg.data.size) (36 : U256))) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st (C + (26)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 84) rfl).drop 6 96 rfl
+  have r1 := r0.push1 (36 : U256) d0.head d0.data (by rd_ov)
   have d1 := d0.next 2 rfl
-  have r2 := r1.calldatasize d1.head (by evm_ov)
+  have r2 := r1.calldatasize d1.head (by rd_ov)
   have d2 := d1.next 1 rfl
-  have r3 := r2.lt d2.head (by evm_ov)
+  have r3 := r2.lt d2.head
   have d3 := d2.next 1 rfl
-  have r4 := r3.callvalue d3.head (by evm_ov)
+  have r4 := r3.callvalue d3.head (by rd_ov)
   have d4 := d3.next 1 rfl
-  have r5 := r4.or d4.head (by evm_ov)
+  have r5 := r4.or d4.head
   have d5 := d4.next 1 rfl
-  have r6 := r5.push2 (UInt256.ofNat 131) d5.head (by evm_ov)
+  have r6 := r5.push2 (131 : U256) d5.head d5.data (by rd_ov)
   have d6 := d5.next 3 rfl
-  have r7 := r6.jumpiT d6.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl) (by evm_ov)
-  exact RD.normalizeCounters r7 (by omega) (by omega)
+  have r7 := r6.jumpiT d6.head hcond (Examples.VyperImmutable.Bytecode.jumpdest_code suffix (t := 131) rfl rfl)
+  exact RD.normalizeCounters r7 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_96_taken_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_96_taken_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : (UInt256.lor ee.weiValue (UInt256.lt (UInt256.ofNat ee.calldata.size) (UInt256.ofNat 36))) ≠ (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_96_taken hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseOr msg.value (lessThan (BitVec.ofNat 256 msg.data.size) (36 : U256))) ≠ 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st C' := by
+  exact RD.pack (immutable_block_96_taken hF hstack hcond h)
 
 /-- Automatically generated RD summary for bytecode block at pc 96. -/
-theorem immutable_block_96_fallthrough {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_96_fallthrough (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : (UInt256.lor ee.weiValue (UInt256.lt (UInt256.ofNat ee.calldata.size) (UInt256.ofNat 36))) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) R mem aw rdata σ k C)
-    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 106) R mem aw rdata σ (k + 7) (C + ((26))) := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 84) rfl).drop 6 96 rfl
-  have r1 := r0.push1 (UInt256.ofNat 36) d0.head (by evm_ov)
+    (hcond : (bitwiseOr msg.value (lessThan (BitVec.ofNat 256 msg.data.size) (36 : U256))) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 R mem rdata st C)
+    : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 106 R mem rdata st (C + (26)) := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 84) rfl).drop 6 96 rfl
+  have r1 := r0.push1 (36 : U256) d0.head d0.data (by rd_ov)
   have d1 := d0.next 2 rfl
-  have r2 := r1.calldatasize d1.head (by evm_ov)
+  have r2 := r1.calldatasize d1.head (by rd_ov)
   have d2 := d1.next 1 rfl
-  have r3 := r2.lt d2.head (by evm_ov)
+  have r3 := r2.lt d2.head
   have d3 := d2.next 1 rfl
-  have r4 := r3.callvalue d3.head (by evm_ov)
+  have r4 := r3.callvalue d3.head (by rd_ov)
   have d4 := d3.next 1 rfl
-  have r5 := r4.or d4.head (by evm_ov)
+  have r5 := r4.or d4.head
   have d5 := d4.next 1 rfl
-  have r6 := r5.push2 (UInt256.ofNat 131) d5.head (by evm_ov)
+  have r6 := r5.push2 (131 : U256) d5.head d5.data (by rd_ov)
   have d6 := d5.next 3 rfl
-  have r7 := r6.jumpiNT d6.head hcond (by evm_ov)
-  exact RD.normalizeCounters r7 (by omega) (by omega)
+  have r7 := r6.jumpiNT d6.head hcond
+  exact RD.normalizeCounters r7 (by omega)
 
-/-- Packed RD summary for bytecode block with abstract final counters and active words. -/
-theorem immutable_block_96_fallthrough_packed {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Packed RD summary for bytecode block with an abstract final counter. -/
+theorem immutable_block_96_fallthrough_packed (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (hcond : (UInt256.lor ee.weiValue (UInt256.lt (UInt256.ofNat ee.calldata.size) (UInt256.ofNat 36))) = (UInt256.ofNat 0))
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 96) R mem aw rdata σ k C)
-    : ∃ (aw' : UInt256) (k' C' : ℕ), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 106) R mem aw' rdata σ k' C' := by
-  obtain ⟨k', C', h'⟩ := RD.pack (immutable_block_96_fallthrough hstack hcond h)
-  exact ⟨_, k', C', h'⟩
+    (hcond : (bitwiseOr msg.value (lessThan (BitVec.ofNat 256 msg.data.size) (36 : U256))) = 0)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 96 R mem rdata st C)
+    : ∃ (C' : Nat), RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 106 R mem rdata st C' := by
+  exact RD.pack (immutable_block_96_fallthrough hF hstack hcond h)
 
-/-- Vyper scalar immutable summary for block at pc 106. -/
-theorem immutable_block_106 {immWords : String → UInt256} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+/-- Automatically generated RD summary for bytecode block at pc 106. -/
+theorem immutable_block_106 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256} {m114 : U256} {out : ByteArray}
     (hstack : R.length + 3 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) ee g s0 (UInt256.ofNat 106) R mem aw rdata σ k C)
-    : RDret fork (Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords) g s0 σ ((UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes (UInt256.ofNat 4).toNat 32)) (immWords "LIMIT"))).toByteArray := by
-  have hcode : Examples.VyperImmutable.immutableBytecode.size = 143 := by decide +kernel
-  have hcopy0 : ((Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords).write (UInt256.ofNat 175).toNat mem (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat) = ((immWords "LIMIT").toByteArray.write 0 mem (⟨0⟩ : UInt256).toNat 32) := by
-    simpa [hcode] using Examples.VyperImmutable.immutableCopyWord_LIMIT immWords (mem) (⟨0⟩ : UInt256).toNat
-  have hload0 : (memLoad (⟨0⟩ : UInt256) ((Examples.VyperImmutable.immutableBytecode ++ Examples.VyperImmutable.immutableLayout.suffixWords immWords).write (UInt256.ofNat 175).toNat mem (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)) = immWords "LIMIT" := by
-    simpa [hcode] using Examples.VyperImmutable.immutableLoad_LIMIT immWords (mem) (⟨0⟩ : UInt256)
-  try simp only [hcopy0] at hload0
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code (Examples.VyperImmutable.immutableLayout.suffixWords immWords) (t := 84) rfl).drop 13 106 rfl
-  have r1 := r0.push1 (UInt256.ofNat 32) d0.head (by evm_ov)
+    (hm114 : Holds (memoryWrite (grow mem [((0 : U256), (32 : U256))]) 0 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) 175 32).toArray⟩) 0 (wordBytes m114))
+    (hret : Holds (writeWord (memoryWrite (grow mem [((0 : U256), (32 : U256))]) 0 ⟨(bufferRead (Examples.VyperImmutable.immutableBytecode ++ suffix) 175 32).toArray⟩) (64 : U256) (equal (loadWord msg.data 4 32) m114)) 64 out)
+    (hretsize : out.size = 32)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 106 R mem rdata st C)
+    : RDret fork msg e0 st out := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 84) rfl).drop 13 106 rfl
+  have r1 := r0.push1 (32 : U256) d0.head d0.data (by rd_ov)
   have d1 := d0.next 2 rfl
-  have r2 := r1.push2 (UInt256.ofNat 175) d1.head (by evm_ov)
+  have r2 := r1.push2 (175 : U256) d1.head d1.data (by rd_ov)
   have d2 := d1.next 3 rfl
-  have r3 := r2.push0 d2.head (by evm_ov)
+  have r3 := r2.push0 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  have r4 := RD.genCodecopy r3 d3.head (by evm_ov)
+  have r4 := RD.genCodecopy r3 d3.head
   have d4 := d3.next 1 rfl
-  have r5 := r4.push0 d4.head (by evm_ov)
+  have r5 := r4.push0 d4.head (by rd_ov)
   have d5 := d4.next 1 rfl
-  have r6 := RD.genMload r5 d5.head (by evm_ov)
+  have r6 := r5.mloadHolds d5.head hm114
   have d6 := d5.next 1 rfl
-  have r7 := r6.push1 (UInt256.ofNat 4) d6.head (by evm_ov)
+  have r7 := r6.push1 (4 : U256) d6.head d6.data (by rd_ov)
   have d7 := d6.next 2 rfl
-  have r8 := r7.calldataload d7.head (by evm_ov)
+  have r8 := r7.calldataload d7.head
   have d8 := d7.next 1 rfl
-  have r9 := r8.eq d8.head (by evm_ov)
+  have r9 := r8.eq d8.head
   have d9 := d8.next 1 rfl
-  have r10 := r9.push1 (UInt256.ofNat 64) d9.head (by evm_ov)
+  have r10 := r9.push1 (64 : U256) d9.head d9.data (by rd_ov)
   have d10 := d9.next 2 rfl
-  have r11 := RD.genMstore r10 d10.head (by evm_ov)
+  have r11 := r10.mstoreW d10.head
   have d11 := d10.next 1 rfl
-  have r12 := r11.push1 (UInt256.ofNat 32) d11.head (by evm_ov)
+  have r12 := r11.push1 (32 : U256) d11.head d11.data (by rd_ov)
   have d12 := d11.next 2 rfl
-  have r13 := r12.push1 (UInt256.ofNat 64) d12.head (by evm_ov)
+  have r13 := r12.push1 (64 : U256) d12.head d12.data (by rd_ov)
   have d13 := d12.next 2 rfl
-  have r14 := RD.genRet r13 d13.head (by evm_ov)
-  have hraw := r14
-  try simp only [hcopy0] at hraw
-  try simp only [hload0] at hraw
-  have hread : (((UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes (UInt256.ofNat 4).toNat 32)) (immWords "LIMIT")).toByteArray.write 0 ((immWords "LIMIT").toByteArray.write 0 mem (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 64).toNat 32).readWithPadding (UInt256.ofNat 64).toNat (UInt256.ofNat 32).toNat) = ((UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes (UInt256.ofNat 4).toNat 32)) (immWords "LIMIT"))).toByteArray := by
-    simpa using Reasoning.VyperImmutables.copy_word_read ((UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes (UInt256.ofNat 4).toNat 32)) (immWords "LIMIT"))) (((immWords "LIMIT").toByteArray.write 0 mem (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 64).toNat
-  rw [hread] at hraw
-  exact hraw
+  exact r13.retHolds d13.head hret hretsize
 
 /-- Automatically generated RD summary for bytecode block at pc 127. -/
-theorem immutable_block_127 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_127 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 127) R mem aw rdata σ k C)
-    : RDrev fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 := by
-  let r0 := h
-  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix (t := 127) rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 127 R mem rdata st C)
+    : RDrev fork msg e0 := by
+  have r0 := h
+  have d0 := Examples.VyperImmutable.Bytecode.decodes_code suffix hF (t := 127) rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push0 d1.head (by evm_ov)
+  have r2 := r1.push0 d1.head (by rd_ov)
   have d2 := d1.next 1 rfl
-  have r3 := r2.push0 d2.head (by evm_ov)
+  have r3 := r2.push0 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  exact RD.genRev r3 d3.head (by evm_ov)
+  exact RD.genRev r3 d3.head
 
 /-- Automatically generated RD summary for bytecode block at pc 131. -/
-theorem immutable_block_131 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+theorem immutable_block_131 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
     (hstack : R.length + 2 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 131) R mem aw rdata σ k C)
-    : RDrev fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix).drop 0 131 rfl
-  have r1 := r0.jumpdest d0.head (by evm_ov)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 131 R mem rdata st C)
+    : RDrev fork msg e0 := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix hF).drop 0 131 rfl
+  have r1 := r0.jumpdest d0.head
   have d1 := d0.next 1 rfl
-  have r2 := r1.push0 d1.head (by evm_ov)
+  have r2 := r1.push0 d1.head (by rd_ov)
   have d2 := d1.next 1 rfl
-  have r3 := r2.dup1 d2.head (by evm_ov)
+  have r3 := r2.dup1 d2.head (by rd_ov)
   have d3 := d2.next 1 rfl
-  exact RD.genRev r3 d3.head (by evm_ov)
+  exact RD.genRev r3 d3.head
 
 /-- Automatically generated RD summary for bytecode block at pc 135. -/
-theorem immutable_block_135 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
-    (hstack : R.length + 0 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 135) R mem aw rdata σ k C)
-    : RDret fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 σ ByteArray.empty := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix).drop 4 135 rfl
-  exact r0.stop d0.head (by evm_ov)
+theorem immutable_block_135 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {R : List U256}
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 135 R mem rdata st C)
+    : RDret fork msg e0 st .empty := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix hF).drop 4 135 rfl
+  exact r0.stop d0.head
 
 /-- Automatically generated RD summary for bytecode block at pc 136. -/
-theorem immutable_block_136 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 x1 : UInt256} {R : List UInt256}
-    (hstack : R.length + 2 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 136) (x0 :: x1 :: R) mem aw rdata σ k C)
-    : RDret fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 σ ByteArray.empty := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix).drop 5 136 rfl
-  have r1 := r0.xor d0.head (by evm_ov)
+theorem immutable_block_136 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 x1 : U256} {R : List U256}
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 136 (x0 :: x1 :: R) mem rdata st C)
+    : RDret fork msg e0 st .empty := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix hF).drop 5 136 rfl
+  have r1 := r0.xor d0.head
   have d1 := d0.next 1 rfl
-  exact r1.stop d1.head (by evm_ov)
+  exact r1.stop d1.head
 
 /-- Automatically generated RD summary for bytecode block at pc 138. -/
-theorem immutable_block_138 {suffix : ByteArray} {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256} {R : List UInt256}
+theorem immutable_block_138 (hF : Fork.dencun ≤ fork) {suffix : ByteArray} {msg : Message fork} {g : Nat} {e0 : Evm fork Nat} {mem rdata : ByteArray} {st : TransactionState} {C : Nat} {x0 : U256} {R : List U256}
     (hstack : R.length + 1 ≤ 1024)
-    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) ee g s0 (UInt256.ofNat 138) (x0 :: R) mem aw rdata σ k C)
-    : RDret fork (Examples.VyperImmutable.immutableBytecode ++ suffix) g s0 σ ByteArray.empty := by
-  let r0 := h
-  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix).drop 7 138 rfl
-  obtain ⟨_, _, r1⟩ := RD.sload r0 d0.head (by evm_ov)
+    (h : RD fork (Examples.VyperImmutable.immutableBytecode ++ suffix) msg g e0 138 (x0 :: R) mem rdata st C)
+    : RDret fork msg e0 st .empty := by
+  have r0 := h
+  have d0 := (Examples.VyperImmutable.Bytecode.decodes_last suffix hF).drop 7 138 rfl
+  obtain ⟨C1, hC1, r1⟩ := r0.sload d0.head (by rd_ov)
   have d1 := d0.next 1 rfl
-  exact r1.stop d1.head (by evm_ov)
+  exact r1.stop d1.head
 
 /- Unsupported instruction boundary at pc 140: push32 (0x7f). No RD transition is asserted. -/
 
