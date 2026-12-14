@@ -36,10 +36,6 @@ name = "Benchmarks"
 globs = ["Benchmarks.*"]
 weakLeanArgs = ["--tstack=32768"]
 
-[[lean_lib]]
-name = "Tests"
-globs = ["Tests.+"]
-
 # Differential tests of Stele specifications against their compiled bytecode (`Tests/DiffTest/README.md`).
 [[lean_exe]]
 name = "stele-difftest"
