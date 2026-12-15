@@ -1,11 +1,14 @@
 import Examples.UniswapV2Pair.Routines
 import Examples.UniswapV2Pair.PairDynamicMemory
 import Reasoning.HeapMemory
+import Examples.UniswapV2Pair.RuntimeBlocks_027
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 abbrev uniswapSyncTopic : UInt256 :=
@@ -38,19 +41,19 @@ theorem RD.uniswapUpdateEmitSyncAndJumpCore {g : Sat256} {s0 : State}
       (reserve112Shift :: reserve112Mask :: packed :: elapsed :: timestamp :: reserve1 ::
         reserve0 :: balance1 :: balance0 :: ret :: R)
       mem aw rdata acc k C)
-    (hmcLoad : Cₘ (M aw ⟨64⟩ ⟨32⟩) - Cₘ aw = mcostLoad)
+    (_hmcLoad : Cₘ (M aw ⟨64⟩ ⟨32⟩) - Cₘ aw = mcostLoad)
     (hmload64 :
       (if (⟨64⟩ : UInt256).toNat ≥ mem.size then ⟨0⟩
        else UInt256.ofNat
          (fromByteArrayBigEndian (mem.readWithPadding (⟨64⟩ : UInt256).toNat 32))) = ptr)
     (hawLoad : UInt256.ofNat (MachineState.M aw.toNat 64 32) = awLoad)
-    (hmcStore0 : Cₘ (M awLoad ptr ⟨32⟩) - Cₘ awLoad = mcostStore0)
+    (_hmcStore0 : Cₘ (M awLoad ptr ⟨32⟩) - Cₘ awLoad = mcostStore0)
     (hawStore0 : UInt256.ofNat (MachineState.M awLoad.toNat ptr.toNat 32) = awStore0)
-    (hmcStore1 : Cₘ (M awStore0 (ptr + ⟨32⟩) ⟨32⟩) - Cₘ awStore0 = mcostStore1)
+    (_hmcStore1 : Cₘ (M awStore0 (ptr + ⟨32⟩) ⟨32⟩) - Cₘ awStore0 = mcostStore1)
     (hawStore1 :
       UInt256.ofNat (MachineState.M awStore0.toNat (((ptr : UInt256) + ⟨32⟩).toNat) 32) =
         awLog)
-    (hmcLoadLog : Cₘ (M awLog ⟨64⟩ ⟨32⟩) - Cₘ awLog = mcostLoadLog)
+    (_hmcLoadLog : Cₘ (M awLog ⟨64⟩ ⟨32⟩) - Cₘ awLog = mcostLoadLog)
     (hmload64Log :
       (if (⟨64⟩ : UInt256).toNat ≥ (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)).size then ⟨0⟩
        else UInt256.ofNat
@@ -58,7 +61,7 @@ theorem RD.uniswapUpdateEmitSyncAndJumpCore {g : Sat256} {s0 : State}
           ((pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)).readWithPadding (⟨64⟩ : UInt256).toNat 32))) =
         ptr)
     (hawLoadLog : UInt256.ofNat (MachineState.M awLog.toNat 64 32) = awLog)
-    (hmcLog : Cₘ (M awLog ptr (⟨64⟩ + UInt256.sub ptr ptr)) - Cₘ awLog = mcostLog)
+    (_hmcLog : Cₘ (M awLog ptr (⟨64⟩ + UInt256.sub ptr ptr)) - Cₘ awLog = mcostLog)
     (hawLog : UInt256.ofNat
       (MachineState.M awLog.toNat ptr.toNat
         (((⟨64⟩ : UInt256) + UInt256.sub ptr ptr).toNat)) =
@@ -68,29 +71,28 @@ theorem RD.uniswapUpdateEmitSyncAndJumpCore {g : Sat256} {s0 : State}
     (hov : R.length + 16 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret R
       (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)) awLog rdata acc k' C' := by
-  have rd7342 := evm_run h with [
-    push1 ⟨64⟩, dup1,
-    raw mload mcostLoad ptr awLoad (by decide) hmcLoad hmload64 hawLoad (by evm_ov)]
-  have rd7347₀ := evm_run rd7342 with [dup5, dup5, and, dup2]
-  have rd7348 := rd7347₀.mstore mcostStore0 (pairDynamicMem0 mem ptr (uniswapSyncReserve0Word packed)) awStore0
-    (by decide) hmcStore0 (by rfl) hawStore0 (by evm_ov)
-  have rd7359₀ := evm_run rd7348 with [
-    swap2, swap1, swap4, div, swap1, swap2, and, push1 ⟨32⟩, dup3, add]
-  have rd7360 := rd7359₀.mstore mcostStore1 (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)) awLog
-    (by decide) hmcStore1
-    (by rfl)
-    hawStore1 (by evm_ov)
-  have rd7362 := evm_run rd7360 with [
-    dup2,
-    raw mload mcostLoadLog ptr awLog (by decide) hmcLoadLog hmload64Log hawLoadLog
-      (by evm_ov)]
-  have rd7395 := rd7362.pushConst uniswapSyncTopic (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd7404 := evm_run rd7395 with [
-    swap3, swap2, dup2, swap1, sub, swap1, swap2, add, swap1]
-  have rd7405 := rd7404.log1 mcostLog awLog (by decide) hperm hmcLog hawLog
-    (by simp only [List.length_cons]; omega)
-  have rd7411 := evm_run rd7405 with [pop, pop, pop, pop, pop, pop]
-  exact ⟨_, _, rd7411.jump (by decide) hret (by evm_ov)⟩
+  have hload : memLoad (UInt256.ofNat 64) mem = ptr := hmload64
+  have r1 := uniswapV2Pair_seg_7339_7350 (by rd_stack) h
+  simp only [rd_block] at r1
+  rw [hload] at r1
+  have r2 := uniswapV2Pair_block_7350 (by rd_stack) hperm hret r1
+  simp only [rd_block] at r2
+  have r3 : RD fork _ _ _ _ _ R
+      (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed))
+      (M (M (M (M (M aw (UInt256.ofNat 64) ⟨32⟩) ptr ⟨32⟩) (ptr + UInt256.ofNat 32) ⟨32⟩)
+        (UInt256.ofNat 64) ⟨32⟩)
+        (memLoad (UInt256.ofNat 64)
+          (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)))
+        (UInt256.ofNat 64 + UInt256.sub ptr (memLoad (UInt256.ofNat 64)
+          (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed)
+            (uniswapSyncReserve1Word packed))))) _ _ _ _ := r2
+  rw [show memLoad (UInt256.ofNat 64) (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed)
+      (uniswapSyncReserve1Word packed)) = ptr from hmload64Log,
+    show M aw (UInt256.ofNat 64) ⟨32⟩ = awLoad from hawLoad,
+    show M awLoad ptr ⟨32⟩ = awStore0 from hawStore0,
+    show M awStore0 (ptr + UInt256.ofNat 32) ⟨32⟩ = awLog from hawStore1,
+    show M awLog (UInt256.ofNat 64) ⟨32⟩ = awLog from hawLoadLog,
+    show M awLog ptr (UInt256.ofNat 64 + UInt256.sub ptr ptr) = awLog from hawLog] at r3
+  exact ⟨_, _, r3⟩
 
 end UniswapV2Pair

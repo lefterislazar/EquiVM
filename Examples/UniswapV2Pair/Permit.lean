@@ -126,7 +126,9 @@ theorem uniswapPermitBodyCoreOk_afterNonce
       henvCall hAccountsCall
   exact rdRet.reEquivExecutionGen hcode hdispatch
     (uniswapDecode_permit_ok hsz228) hbody hAccountsPost
-    (returnEquiv.fallthrough rfl rfl (by native_decide))
+    (returnEquiv.fallthrough rfl rfl (by
+      simp [permitTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+        abiTupleHeadSize?]; rfl))
 
 theorem uniswapPermitBodyCoreOk_afterNonce_short
     {σ A I} {g : UInt256} {sel : UInt256}
@@ -248,7 +250,9 @@ theorem uniswapPermitBodyCoreOk_afterNonce_short
       henvCall hAccountsCall
   exact rdRet.reEquivExecutionGen hcode hdispatch
     (uniswapDecode_permit_ok hsz228) hbody hAccountsPost
-    (returnEquiv.fallthrough rfl rfl (by native_decide))
+    (returnEquiv.fallthrough rfl rfl (by
+      simp [permitTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+        abiTupleHeadSize?]; rfl))
 
 theorem uniswapPermitBodyRevertsAfterNonce {evm : EVM.State} {I : ExecutionEnv}
     (hwv : evm.executionEnv.weiValue = ⟨0⟩)

@@ -1,5 +1,7 @@
 import Reasoning.ExternalCall
 import Examples.UniswapV2Pair.PermitSource
+import Examples.UniswapV2Pair.RuntimeBlocks_022
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
@@ -8,6 +10,7 @@ set_option maxRecDepth 2000000
 set_option maxHeartbeats 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 theorem uniswapPermitHashPrefixAt {base cur : EVM.State} {I : ExecutionEnv}
     {structHash digest : Value}
@@ -432,23 +435,8 @@ theorem uniswapPermitX_expired {σ A I} {g : Sat256} {sel : UInt256}
   have hlt :
       UInt256.lt (permitDeadlineWord I) (UInt256.ofNat I.block.time) = ⟨1⟩ := by
     exact ult_one hexpired
-  have rd5477₀ := evm_run rd5473 with [jumpdest, timestamp, dup5, lt]
-  have rd5477 := rd5477₀
-  rw [hlt] at rd5477
-  have rd5482 := evm_run rd5477 with [iszero, push2 ⟨5547⟩, jumpiNT (by decide)]
-  exact RD.solcErrorStringRevertTail
-    (pc := ⟨5482⟩) (len := ⟨18⟩)
-    (rawWord := (⟨1860528883258986746185044576161230704906577⟩ : UInt256))
-    (shift := ⟨114⟩)
-    (word := UInt256.shiftLeft
-      (⟨1860528883258986746185044576161230704906577⟩ : UInt256) ⟨114⟩)
-    (op := .PUSH18) (width := 18)
-    rd5482
-    (by
-      unfold solcErrorStringRevertTailWf
-      repeat' first | apply And.intro | native_decide)
-    (by decide) (by rfl) solcFreePtrMem_size solcFreePtrMem_read64
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  exact uniswapV2Pair_block_5482 (by rd_stack)
+    (uniswapV2Pair_block_5473_fallthrough (by rd_stack) (by rw [hlt]; decide) rd5473)
 
 theorem uniswapPermitX_deadlineOk {σ A I} {g : Sat256} {sel : UInt256}
     (hnotExpired : ¬ (permitDeadlineWord I).toNat <
@@ -468,11 +456,7 @@ theorem uniswapPermitX_deadlineOk {σ A I} {g : Sat256} {sel : UInt256}
     omega
   have hlt : UInt256.lt (permitDeadlineWord I) (UInt256.ofNat I.block.time) = ⟨0⟩ := by
     exact ult_zero hle
-  have rd5477₀ := evm_run rd5473 with [jumpdest, timestamp, dup5, lt]
-  have rd5477 := rd5477₀
-  rw [hlt] at rd5477
-  have rd5547 := evm_run rd5477 with [iszero, push2 ⟨5547⟩, jumpiT (by decide) (by jump_dest)]
-  exact ⟨_, _, rd5547⟩
+  exact ⟨_, _, uniswapV2Pair_block_5473_taken (by rd_stack) (by rw [hlt]; decide) rd5473⟩
 
 theorem uniswapPermitX_nonceStoredSplit {σ A I} {g : Sat256} {sel : UInt256}
     (hdeadlineOk : ∃ k C, RD fork uniswapV2PairBytecode I g
@@ -493,39 +477,33 @@ theorem uniswapPermitX_nonceStoredSplit {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd5547⟩ := hdeadlineOk
   have hmask :
       UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask := by
-    native_decide
+    decide
   have hownerMask :
       UInt256.land (permitOwnerMaskedWord I) solcAddrMask = permitOwnerMaskedWord I := by
     apply solcAddrMask_clean
     simpa [permitOwnerMaskedWord, u256_land_comm] using
       solcAddrMask_result_canonical (permitOwnerWord I)
-  have rd5550 := evm_run rd5547 with [jumpdest, push1 ⟨3⟩]
-  obtain ⟨_, _, rd5551⟩ := rd5550.sload (by decide) (by evm_ov)
-  have rd5561₀ := evm_run rd5551 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup1, dup10, and]
-  have rd5561 := rd5561₀
-  rw [hmask, hownerMask] at rd5561
-  have rd5579 := evm_run rd5561 with [
-    push1 ⟨0⟩, dup2, dup2,
-    raw mstore 0 (wordAt0Mem (permitOwnerMaskedWord I) solcFreePtrMem)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨4⟩, push1 ⟨32⟩, swap1, dup2,
-    raw mstore 0 (permitNonceHashMem I)
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup4,
-    raw keccak256 0 (mapSlot (permitOwnerMaskedWord I) ⟨4⟩)
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (permitNonceKeccakSlot I) (by decide) (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd5581⟩ := rd5579.sload (by decide) (by evm_ov)
-  have rd5588 := evm_run rd5581 with [push1 ⟨1⟩, dup1, dup3, add, swap1, swap3]
+  have hmaskLit :
+      UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160)) (UInt256.ofNat 1) =
+        solcAddrMask := by
+    decide
+  have hmemEq :
+      ((UInt256.ofNat 4).toByteArray.write 0
+        ((permitOwnerMaskedWord I).toByteArray.write 0 solcFreePtrMem (UInt256.ofNat 0).toNat 32)
+        (UInt256.ofNat 32).toNat 32) = permitNonceHashMem I := rfl
+  have hslot :
+      keccakWord (UInt256.ofNat 0) (UInt256.ofNat 64) (permitNonceHashMem I) =
+        mapSlot (permitOwnerMaskedWord I) ⟨4⟩ :=
+    permitNonceKeccakSlot I
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd5588.sstoreStatic (by simpa using hperm) (by decide) (by evm_ov)⟩
+  · obtain ⟨_, _, rd5588⟩ := uniswapV2Pair_seg_5547_5588 (by rd_stack) rd5547
+    exact Or.inr ⟨by simpa using hperm,
+      rd5588.sstoreStatic (by simpa using hperm) (by uniswap_decode) (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd5589⟩ := rd5588.sstore hperm (by decide) (by evm_ov)
+  obtain ⟨_, _, rd5589⟩ := uniswapV2Pair_seg_5547_5589 (by rd_stack) hperm rd5547
+  simp only [rd_block] at rd5589
+  rw [hmaskLit, hownerMask, hmemEq, hslot] at rd5589
   exact ⟨_, _, by
     simpa [permitDomainSeparatorWord, permitNonceWord, permitNonceNextWord,
       permitAfterNonceAccountMap, codeOwnerStorageWord] using! rd5589⟩
@@ -763,10 +741,10 @@ theorem uniswapPermitX_ecrecoverStatusAndReturnDecoded
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨5830⟩) rd5814 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) hoSize
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz ho32
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -774,8 +752,8 @@ theorem uniswapPermitX_ecrecoverStatusAndReturnDecoded
       decide
     obtain ⟨_, _, rd5832⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨5830⟩) rd5814 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons, List.length_nil]; omega)
     have hstructMemSize : (permitStructHashMem σ I).size = 352 := by
       simpa [permitStructHashMem] using
@@ -873,18 +851,18 @@ theorem uniswapPermitX_ecrecoverStatusAndReturnDecodedAll
       rw [hz]
       decide
     exact RD.solcCallSuccessGuardOk (okPc := ⟨5830⟩) rd5814 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   refine ⟨σ', z, o, A_in, callGas, hΘ, ?_, ?_, ?_, hoSize⟩
   · intro hz
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨5830⟩) rd5814 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) hoSize
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz hshort
     obtain ⟨_, _, rd5832⟩ := hguardOk hz
@@ -965,18 +943,18 @@ theorem uniswapPermitX_ecrecoverStatusAndReturnDecodedAllAt
       rw [hz]
       decide
     exact RD.solcCallSuccessGuardOk (okPc := ⟨5830⟩) rd5814 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   refine ⟨?_, ?_, ?_⟩
   · intro hz
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨5830⟩) rd5814 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) hoSize
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz hshort
     obtain ⟨_, _, rd5832⟩ := hguardOk hz

@@ -5,6 +5,7 @@ import Examples.UniswapV2Pair.MutatorDispatch
 import Examples.UniswapV2Pair.PermitDecode
 import Examples.UniswapV2Pair.PermitRuntime
 import Reasoning.ExternalCall
+import Examples.UniswapV2Pair.RuntimeBlocks_008
 
 variable {fork : Ethereum.Fork}
 
@@ -14,6 +15,7 @@ set_option maxRecDepth 2000000
 set_option maxHeartbeats 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## `permit(address,address,uint256,uint256,uint8,bytes32,bytes32)` source slice -/
 
@@ -461,7 +463,7 @@ theorem permitVWord_toNat (I : ExecutionEnv) :
     (permitVWord I).toNat = (permitVRawWord I).toNat % EVM.twoPow 8 := by
   unfold permitVWord
   rw [uland_toNat]
-  have hmask : (⟨255⟩ : UInt256).toNat = 2 ^ 8 - 1 := by native_decide
+  have hmask : (⟨255⟩ : UInt256).toNat = 2 ^ 8 - 1 := by decide
   rw [hmask]
   change Nat.land (permitVRawWord I).toNat (2 ^ 8 - 1) =
     (permitVRawWord I).toNat % EVM.twoPow 8
@@ -474,7 +476,7 @@ theorem permitVWord_mask_left (I : ExecutionEnv) :
   apply u256_inj
   rw [u256_land_toNat, permitVWord_toNat]
   have hmask : (⟨255⟩ : UInt256).toNat = 2 ^ 8 - 1 := by
-    native_decide
+    decide
   rw [hmask]
   change Nat.land ((permitVRawWord I).toNat % EVM.twoPow 8) (2 ^ 8 - 1) %
       UInt256.size =
@@ -723,10 +725,10 @@ theorem uniswapPermitX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (code := uniswapV2PairBytecode) (entry := ⟨1340⟩) (ret := ⟨570⟩)
     (decoded := ⟨1362⟩) (need := ⟨224⟩)
     hreach
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) hlt
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) hlt
 
 /-- The optimized external wrapper for `permit` decodes the seven static ABI words and jumps to
 the shared permit routine at pc 5473. Legacy address words are masked before the jump. -/
@@ -746,17 +748,12 @@ theorem uniswapPermitX_decoded_masked {σ A I} {g : Sat256} {sel : UInt256}
     (code := uniswapV2PairBytecode) (entry := ⟨1340⟩) (ret := ⟨570⟩)
     (decoded := ⟨1362⟩) (need := ⟨224⟩)
     hreach
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
     (by jump_dest) hlt
-  have rd5473 := evm_run rd1362 with [
-    jumpdest, pop, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2,
-    calldataload, dup2, and, swap2, push1 ⟨32⟩, dup2, add, calldataload, swap1,
-    swap2, and, swap1, push1 ⟨64⟩, dup2, add, calldataload, swap1, push1 ⟨96⟩,
-    dup2, add, calldataload, swap1, push1 ⟨255⟩, push1 ⟨128⟩, dup3, add,
-    calldataload, and, swap1, push1 ⟨160⟩, dup2, add, calldataload, swap1,
-    push1 ⟨192⟩, add, calldataload, push2 ⟨5473⟩, jump (by jump_dest)]
+  have rd5473 := uniswapV2Pair_block_1362 (by rd_stack) rd1362
+  simp only [rd_block] at rd5473
   exact ⟨_, _, by
     simpa [permitOwnerWord, permitOwnerMaskedWord, permitSpenderWord, permitSpenderMaskedWord,
       permitValueWord, permitDeadlineWord, permitVRawWord, permitVWord, permitRWord,

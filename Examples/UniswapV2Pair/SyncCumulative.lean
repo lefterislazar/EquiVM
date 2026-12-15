@@ -1,6 +1,8 @@
 import Reasoning.ExternalCall
 import Reasoning.Storage
 import Examples.UniswapV2Pair.Sync
+import Examples.UniswapV2Pair.RuntimeBlocks_026
+import Examples.UniswapV2Pair.RuntimeBlocks_030
 
 variable {fork : Ethereum.Fork}
 
@@ -9,6 +11,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## Exact cumulative-update source state for `sync()` -/
 
@@ -126,12 +129,7 @@ theorem RD.uniswapUQ112Encode {g : Sat256} {s0 : State}
     (hov : R.length + 6 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret
       (uniswapUpdateEncodedUQ112 value :: R) mem aw rdata acc k' C' := by
-  have rd8477 := evm_run h with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, and,
-    push1 ⟨1⟩, push1 ⟨112⟩, shl, mul, swap1]
-  exact ⟨_, _, by
-    simpa [uniswapUpdateEncodedUQ112, reserve112Mask, reserve112Shift] using
-      rd8477.jump (by decide) hret (by evm_ov)⟩
+  exact ⟨_, _, uniswapV2Pair_block_8460 (by rd_stack) hret h⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapUQ112Div {g : Sat256} {s0 : State}
@@ -147,20 +145,8 @@ theorem RD.uniswapUQ112Div {g : Sat256} {s0 : State}
       (UInt256.div (UInt256.land numerator reserve224Mask)
         (UInt256.land denominator reserve112Mask) :: R)
       mem aw rdata acc k' C' := by
-  have hdenomLit :
-      UInt256.land denominator
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩) ≠
-        ⟨0⟩ := by
-    simpa [reserve112Mask, reserve112Shift] using hdenom
-  have rd8505₀ := evm_run h with [
-    jumpdest, push1 ⟨0⟩, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub,
-    dup3, and, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, dup5, and,
-    dup2, push2 ⟨8507⟩]
-  have rd8507 := evm_run rd8505₀ with [jumpiT hdenomLit (by jump_dest)]
-  have rd8514 := evm_run rd8507 with [jumpdest, div, swap4, swap3, pop, pop, pop]
-  exact ⟨_, _, by
-    simpa [reserve224Mask, reserve224Shift, reserve112Mask, reserve112Shift] using
-      rd8514.jump (by decide) hret (by evm_ov)⟩
+  have r := uniswapV2Pair_block_8478_taken (by rd_stack) hdenom h
+  exact ⟨_, _, uniswapV2Pair_block_8507 (by rd_stack) hret r⟩
 
 set_option maxHeartbeats 2000000 in
 theorem RD.uniswapUpdateCumulativesAndJump {g : Sat256} {s0 : State}
@@ -194,124 +180,36 @@ theorem RD.uniswapUpdateCumulativesAndJump {g : Sat256} {s0 : State}
               reserve224Shift)))
         reserve32Mask ≠ ⟨0⟩ := by
     simpa [uniswapUpdateElapsedFromStorage] using helapsedNe
-  have helapsedIsZero :
-      UInt256.isZero
-        (UInt256.land
-          (UInt256.sub (UInt256.land reserve32Mask (UInt256.ofNat ee.block.time))
-            (UInt256.land reserve32Mask
-              (UInt256.div
-                (acc.get? ee.codeOwner |>.option ⟨0⟩
-                  (fun ac => ac.storage.getD ⟨8⟩ ⟨0⟩))
-                reserve224Shift)))
-          reserve32Mask) = ⟨0⟩ :=
-    isZero_eq_zero_of_ne helapsedLit
-  have hreserve0NeLit :
-      UInt256.land reserve0
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩) ≠
-        ⟨0⟩ := by
-    simpa [reserve112Mask, reserve112Shift] using hreserve0Ne
-  have hreserve0IsZero :
-      UInt256.isZero
-        (UInt256.land reserve0
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩)) =
-        ⟨0⟩ :=
-    isZero_eq_zero_of_ne hreserve0NeLit
-  have hreserve1NeLit :
-      UInt256.land reserve1
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩) ≠
-        ⟨0⟩ := by
-    simpa [reserve112Mask, reserve112Shift] using hreserve1Ne
-  have hreserve1IsZero :
-      UInt256.isZero
-        (UInt256.land reserve1
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩)) =
-        ⟨0⟩ :=
-    isZero_eq_zero_of_ne hreserve1NeLit
-  have rd7063 := evm_run h with [jumpdest, push1 ⟨8⟩]
-  obtain ⟨_, _, rd7064⟩ := rd7063.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7069 := evm_run rd7064 with [push4 ⟨4294967295⟩]
-  have rd7070 := RD.timestamp rd7069 (by native_decide) (by evm_ov)
-  have rd7091₀ := evm_run rd7070 with [
-    dup2, and, swap2, push1 ⟨1⟩, push1 ⟨224⟩, shl, swap1, div, dup2, and,
-    dup3, sub, swap1, dup2, and, iszero, dup1, iszero, swap1, push2 ⟨7108⟩]
-  have rd7091 := rd7091₀
-  rw [helapsedIsZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd7091
-  have rd7095 := evm_run rd7091 with [jumpiNT (by decide)]
-  have rd7108₀ := evm_run rd7095 with [
-    pop, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup5, and, iszero,
-    iszero]
-  have rd7108 := rd7108₀
-  rw [hreserve0IsZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd7108
-  have rd7111 := evm_run rd7108 with [jumpdest, dup1, iszero, push2 ⟨7128⟩]
-  have rd7115 := evm_run rd7111 with [jumpiNT (by decide)]
-  have rd7128₀ := evm_run rd7115 with [
-    pop, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup4, and, iszero,
-    iszero]
-  have rd7128 := rd7128₀
-  rw [hreserve1IsZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd7128
-  have rd7130 := evm_run rd7128 with [jumpdest, iszero, push2 ⟨7241⟩]
-  have rd7134 := evm_run rd7130 with [jumpiNT (by decide)]
-  let elapsed := uniswapUpdateElapsedFromStorage acc ee
-  let timestamp := UInt256.land reserve32Mask (UInt256.ofNat ee.block.time)
-  let elapsedMasked := UInt256.land elapsed reserve32Mask
-  let price0 := uniswapUpdateUQ112Price reserve1 reserve0
-  let cumulative0 := uniswapUpdatePrice0CumulativeWord acc ee elapsed reserve1 reserve0
-  let σP0 := sstoreAccountMap ee.codeOwner acc ⟨9⟩ cumulative0
-  let price1 := uniswapUpdateUQ112Price reserve0 reserve1
-  let cumulative1 := uniswapUpdatePrice1CumulativeWord σP0 ee elapsed reserve0 reserve1
-  have rd8460₀ := evm_run rd7134 with [
-    dup1, push4 ⟨4294967295⟩, and, push2 ⟨7174⟩, dup6, push2 ⟨7153⟩,
-    dup7, push2 ⟨8460⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd7153₀⟩ :=
-    RD.uniswapUQ112Encode rd8460₀ (by jump_dest)
-      (by simp only [List.length_cons]; omega)
-  have rd8478₀ := evm_run rd7153₀ with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, and,
-    swap1, push4 ⟨4294967295⟩, push2 ⟨8478⟩, and, jump (by jump_dest)]
-  obtain ⟨_, _, rd7174⟩ :=
-    RD.uniswapUQ112Div rd8478₀ hreserve0Ne (by jump_dest)
-      (by simp only [List.length_cons]; omega)
-  have rd7178 := evm_run rd7174 with [jumpdest, push1 ⟨9⟩, dup1]
-  obtain ⟨_, _, rd7179⟩ := rd7178.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7197 := evm_run rd7179 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, swap3, swap1, swap3,
-    and, swap3, swap1, swap3, mul, add, swap1]
-  obtain ⟨_, _, rd7198⟩ := rd7197.sstore hperm (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8460₁ := evm_run rd7198 with [
-    push4 ⟨4294967295⟩, dup2, and, push2 ⟨7217⟩, dup5, push2 ⟨7153⟩,
-    dup8, push2 ⟨8460⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd7153₁⟩ :=
-    RD.uniswapUQ112Encode rd8460₁ (by jump_dest)
-      (by simp only [List.length_cons]; omega)
-  have rd8478₁ := evm_run rd7153₁ with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, and,
-    swap1, push4 ⟨4294967295⟩, push2 ⟨8478⟩, and, jump (by jump_dest)]
-  obtain ⟨_, _, rd7217⟩ :=
-    RD.uniswapUQ112Div rd8478₁ hreserve1Ne (by jump_dest)
-      (by simp only [List.length_cons]; omega)
-  have rd7221 := evm_run rd7217 with [jumpdest, push1 ⟨10⟩, dup1]
-  obtain ⟨_, _, rd7222⟩ := rd7221.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7240 := evm_run rd7222 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, swap3, swap1, swap3,
-    and, swap3, swap1, swap3, mul, add, swap1]
-  obtain ⟨k7241, C7241, rd7241⟩ := rd7240.sstore hperm (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have hpc7241 :
-      ((⟨7217⟩ : UInt256) + ⟨1⟩ + UInt256.ofNat 2 + ⟨1⟩ + ⟨1⟩ +
-        UInt256.ofNat 2 + UInt256.ofNat 2 + UInt256.ofNat 2 + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ +
-        ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩) =
-        (⟨7241⟩ : UInt256) := by
-    native_decide
-  exact ⟨k7241, C7241, by
-    simpa [hpc7241, elapsed, timestamp, elapsedMasked, price0, price1, cumulative0, cumulative1,
-      σP0, uniswapUpdateElapsedFromStorage, uniswapUpdatePrice0CumulativeWord,
-      uniswapUpdatePrice1CumulativeWord, uniswapUpdateUQ112Price, uniswapUpdateEncodedUQ112,
-      reserve224Mask, reserve224Shift, reserve112Mask, reserve112Shift, reserve32Mask,
-      solcSlotWordAt, solcSlotWord] using rd7241⟩
+  have hreserve0IsZero : UInt256.isZero (UInt256.land reserve0 reserve112Mask) = ⟨0⟩ :=
+    isZero_eq_zero_of_ne hreserve0Ne
+  have hreserve1IsZero : UInt256.isZero (UInt256.land reserve1 reserve112Mask) = ⟨0⟩ :=
+    isZero_eq_zero_of_ne hreserve1Ne
+  have h8478 : UInt256.land (UInt256.ofNat 8478) (UInt256.ofNat 4294967295) = ⟨8478⟩ := by
+    decide
+  obtain ⟨_, _, rd7095⟩ := uniswapV2Pair_block_7060_fallthrough (by rd_stack)
+    (isZero_eq_zero_of_ne helapsedLit) h
+  have rd7108 := uniswapV2Pair_block_7095 (by rd_stack) rd7095
+  have rd7115 := uniswapV2Pair_block_7108_fallthrough (by rd_stack)
+    (by erw [hreserve0IsZero]; decide) rd7108
+  have rd7128 := uniswapV2Pair_block_7115 (by rd_stack) rd7115
+  have rd7134 := uniswapV2Pair_block_7128_fallthrough (by rd_stack)
+    (by erw [hreserve1IsZero]; decide) rd7128
+  have rd8460₀ := uniswapV2Pair_block_7134 (by rd_stack) rd7134
+  simp only [rd_block] at rd8460₀
+  obtain ⟨_, _, rd7153₀⟩ := RD.uniswapUQ112Encode rd8460₀ (by jump_dest) (by rd_stack)
+  have rd8478₀ := uniswapV2Pair_block_7153 (by rd_stack) (by rw [h8478]; jump_dest) rd7153₀
+  simp only [rd_block] at rd8478₀
+  rw [h8478] at rd8478₀
+  obtain ⟨_, _, rd7174⟩ := RD.uniswapUQ112Div rd8478₀ hreserve0Ne (by jump_dest) (by rd_stack)
+  obtain ⟨_, _, rd8460₁⟩ := uniswapV2Pair_block_7174 (by rd_stack) hperm rd7174
+  simp only [rd_block] at rd8460₁
+  obtain ⟨_, _, rd7153₁⟩ := RD.uniswapUQ112Encode rd8460₁ (by jump_dest) (by rd_stack)
+  have rd8478₁ := uniswapV2Pair_block_7153 (by rd_stack) (by rw [h8478]; jump_dest) rd7153₁
+  simp only [rd_block] at rd8478₁
+  rw [h8478] at rd8478₁
+  obtain ⟨_, _, rd7217⟩ := RD.uniswapUQ112Div rd8478₁ hreserve1Ne (by jump_dest) (by rd_stack)
+  obtain ⟨_, _, rd7241⟩ := uniswapV2Pair_block_7217 (by rd_stack) hperm rd7217
+  exact ⟨_, _, rd7241⟩
 
 theorem uint112Mask_idempotent (w : UInt256) :
     UInt256.land (UInt256.land w reserve112Mask) reserve112Mask =
@@ -357,7 +255,7 @@ theorem uniswapUpdateUQ112Price_toNat
   have hmask112d : (UInt256.land denominator reserve112Mask).toNat = denominator.toNat := by
     rw [uniswapUint112Masked_toNat]
     exact Nat.mod_eq_of_lt hdenominator
-  have hshift : reserve112Shift.toNat = 2 ^ 112 := by native_decide
+  have hshift : reserve112Shift.toNat = 2 ^ 112 := by decide
   have hprodLt224 : 2 ^ 112 * numerator.toNat < 2 ^ 224 := by
     calc
       2 ^ 112 * numerator.toNat < 2 ^ 112 * 2 ^ 112 :=
@@ -375,7 +273,7 @@ theorem uniswapUpdateUQ112Price_toNat
         2 ^ 112 * numerator.toNat := by
     rw [u256_land_comm]
     rw [u256_land_toNat]
-    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by native_decide
+    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by decide
     rw [hmask, nat_land_mask_eq_mod, hencodedToNat]
     rw [Nat.mod_eq_of_lt hprodLt224]
     exact Nat.mod_eq_of_lt hprodLtSize
@@ -386,7 +284,7 @@ theorem uniswapUpdateUQ112Price_toNat
             reserve224Mask).toNat =
         2 ^ 112 * numerator.toNat := by
     rw [u256_land_toNat]
-    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by native_decide
+    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by decide
     rw [hmask, nat_land_mask_eq_mod, hland224]
     rw [Nat.mod_eq_of_lt hprodLt224]
     exact Nat.mod_eq_of_lt hprodLtSize
@@ -421,7 +319,7 @@ theorem uniswapUpdatePrice0CumulativeWord_toNat
         reserve1.toNat * 2 ^ 112 / reserve0.toNat := by
     rw [u256_land_comm]
     rw [u256_land_toNat]
-    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by native_decide
+    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by decide
     rw [hmask, nat_land_mask_eq_mod, hpriceToNat]
     rw [Nat.mod_eq_of_lt hpriceNatLt]
     exact Nat.mod_eq_of_lt (lt_trans hpriceNatLt (by norm_num [UInt256.size]))
@@ -467,7 +365,7 @@ theorem uniswapUpdatePrice1CumulativeWord_toNat
         reserve0.toNat * 2 ^ 112 / reserve1.toNat := by
     rw [u256_land_comm]
     rw [u256_land_toNat]
-    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by native_decide
+    have hmask : reserve224Mask.toNat = 2 ^ 224 - 1 := by decide
     rw [hmask, nat_land_mask_eq_mod, hpriceToNat]
     rw [Nat.mod_eq_of_lt hpriceNatLt]
     exact Nat.mod_eq_of_lt (lt_trans hpriceNatLt (by norm_num [UInt256.size]))
@@ -1308,30 +1206,24 @@ theorem RD.uniswapUpdateCumulativesToReturn {g : Sat256} {s0 : State}
           uniswapUpdateCumulativePackedWord, uniswapUpdateCumulativePackedMap,
           uniswapUpdateElapsedFromStorage, uniswapUpdateElapsedWord,
           uniswapUpdateTimestampWord, solcSlotWordAt, solcSlotWord] using rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       (by
         exact balanceOfThisRebuiltStaticcallMem_mload64_of_size_ge
           (UInt256.ofNat ee.codeOwner.val) o o1 ho32 hoSize ho132 ho1Size)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (by
         exact uniswapSyncLogMem_mload64
           (uniswapUpdateCumulativePackedWord σ ee balance0 balance1)
           (balanceOfThisRebuiltStaticcallMem (UInt256.ofNat ee.codeOwner.val) o o1)
           hmemSize128 hmemRead64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm (by jump_dest)
+      (by decide)
+      (by decide)
+      (by decide) hperm (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
   simpa [uniswapUpdateCumulativeReturnMap] using!
     RD.uniswapSyncAfterUpdateToReturn rd6363 hperm
@@ -1845,7 +1737,9 @@ theorem uniswapSyncBodyCumulativeSuccess
           hPostAccounts1 henv1I hslotWordSource)
   exact rdRet.reEquivExecutionGen hcode hdispatch
     (uniswapDecode_sync hsz4) hbody hAccountsRet
-    (returnEquiv.fallthrough rfl rfl (by native_decide))
+    (returnEquiv.fallthrough rfl rfl (by
+      simp [syncTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+        abiTupleHeadSize?]; rfl))
 
 
 end UniswapV2Pair

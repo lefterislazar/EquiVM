@@ -292,14 +292,14 @@ theorem evalExpr_permit_afterNonce_s (evm : EVM.State) (I : ExecutionEnv) :
 
 theorem permitTypehashBytes_eq_toBytesBE :
     permitTypehashBytes = EVM.Word.toBytesBE permitTypehashWord := by
-  native_decide
+  decide +kernel
 
 
 theorem permitEncodePacked_typehash :
     encodePackedValue? bytes32 (.fixedBytes bytes32Width permitTypehashBytes) =
       some (EVM.Word.toBytesBE permitTypehashWord) := by
   have hlen : permitTypehashBytes.length = fixedBytesSize bytes32Width := by
-    native_decide
+    decide +kernel
   have hbytes : permitTypehashBytes = EVM.Word.toBytesBE permitTypehashWord :=
     permitTypehashBytes_eq_toBytesBE
   have hwordLen : (EVM.Word.toBytesBE permitTypehashWord).length =
@@ -1255,7 +1255,7 @@ theorem evalExpr_permit_nonce_next (evm : EVM.State) (I : ExecutionEnv) :
       { contract := contract, locals := permitAfterNonceLoadStore evm I } evm
       (wrapU256 (.binary .add (.var "nonce") (.intLit 1))) =
         .ok (permitNonceNextLoadedValue evm I) := by
-  have hone : (⟨1⟩ : UInt256).toNat = 1 := by native_decide
+  have hone : (⟨1⟩ : UInt256).toNat = 1 := by decide
   unfold wrapU256 permitNonceNextLoadedValue permitNonceNextLoadedWord permitNonceLoadedWord
   simp only [evalExpr?, EvalResult.ofOption, EvalResult.bind, bind, pure]
   rw [permitAfterNonceLoadStore_nonce]

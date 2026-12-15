@@ -17,6 +17,15 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 namespace UniswapV2Pair
 
+/-- Closed side conditions of the permit memory lemmas (literal arithmetic, `USize` gaps,
+concrete byte extracts). -/
+macro "permit_nd" : tactic =>
+  `(tactic| first
+    | decide
+    | exact lt_usize _ (by decide)
+    | (repeat' first | apply And.intro | decide | exact lt_usize _ (by decide))
+    | decide +kernel)
+
 theorem permitRuntimeEcrecoverStaticcallWriteLen_of_size_ge (o : ByteArray)
     (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
     (min (⟨32⟩ : UInt256) (UInt256.ofNat o.size)).toNat = 32 := by
@@ -107,13 +116,6 @@ theorem permitRuntimeStructHashDataWrites_size
       (permitRuntimeStructHashDataWrites owner spender value nonce deadline) = 352 := by
   rfl
 
-theorem permitRuntimeStructHashDataWrites_disjoint64
-    (owner spender value nonce deadline : UInt256) :
-    WindowDisjointFromWrites 96 64 32
-      (permitRuntimeStructHashDataWrites owner spender value nonce deadline) := by
-  simp [WindowDisjointFromWrites, permitRuntimeStructHashDataWrites]
-  exact lt_usize _ (by norm_num)
-
 theorem permitRuntimeStructHashDataMem_size {baseMem : ByteArray}
     (owner spender value nonce deadline : UInt256)
     (hbaseSize : baseMem.size = 96) :
@@ -124,39 +126,6 @@ theorem permitRuntimeStructHashDataMem_size {baseMem : ByteArray}
     hbaseSize
     (permitRuntimeStructHashDataWrites_gaps owner spender value nonce deadline)
     (permitRuntimeStructHashDataWrites_size owner spender value nonce deadline)
-
-theorem permitRuntimeStructHashDataMem_read64 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96)
-    (hbaseRead64 :
-      baseMem.readWithPadding 64 32 = UInt256.toByteArray (⟨128⟩ : UInt256)) :
-    (permitRuntimeStructHashDataMem baseMem owner spender value nonce deadline).readWithPadding
-        64 32 =
-      UInt256.toByteArray (⟨128⟩ : UInt256) := by
-  unfold permitRuntimeStructHashDataMem
-  rw [writeCascade_read_preserved]
-  · exact hbaseRead64
-  · rw [hbaseSize]
-    exact permitRuntimeStructHashDataWrites_disjoint64 owner spender value nonce deadline
-
-theorem permitRuntimeStructHashDataMem_mload64 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96)
-    (hbaseRead64 :
-      baseMem.readWithPadding 64 32 = UInt256.toByteArray (⟨128⟩ : UInt256)) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (permitRuntimeStructHashDataMem baseMem owner spender value nonce deadline).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeStructHashDataMem baseMem owner spender value nonce deadline).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeStructHashDataMem_size owner spender value nonce deadline hbaseSize]
-      decide)
-    (permitRuntimeStructHashDataMem_read64 owner spender value nonce deadline hbaseSize
-      hbaseRead64)
 
 theorem permitRuntimeStructHashLenMem_size {baseMem : ByteArray}
     (owner spender value nonce deadline : UInt256)
@@ -186,54 +155,6 @@ theorem permitRuntimeStructHashMem_size {baseMem : ByteArray}
       omega)
     (by norm_num)
 
-theorem permitRuntimeStructHashLenMem_read128 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96) :
-    (permitRuntimeStructHashLenMem baseMem owner spender value nonce deadline).readWithPadding
-        128 32 =
-      UInt256.toByteArray (⟨192⟩ : UInt256) := by
-  unfold permitRuntimeStructHashLenMem writeCascade Reasoning.Theory.writeWord
-  exact toByteArray_write32_read_back
-    (permitRuntimeStructHashDataMem baseMem owner spender value nonce deadline)
-    (⟨192⟩ : UInt256) 128
-    (by
-      rw [permitRuntimeStructHashDataMem_size owner spender value nonce deadline hbaseSize]
-      omega)
-
-theorem permitRuntimeStructHashMem_read128 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96) :
-    (permitRuntimeStructHashMem baseMem owner spender value nonce deadline).readWithPadding
-        128 32 =
-      UInt256.toByteArray (⟨192⟩ : UInt256) := by
-  unfold permitRuntimeStructHashMem writeCascade Reasoning.Theory.writeWord
-  simp only [writeCascade_nil]
-  rw [write32_read_above _ _ 64 128 (by rw [toByteArray_size])
-      (by
-        rw [permitRuntimeStructHashLenMem_size owner spender value nonce deadline hbaseSize]
-        omega)
-      (by omega)
-      (by
-        rw [permitRuntimeStructHashLenMem_size owner spender value nonce deadline hbaseSize]
-        omega)]
-  exact permitRuntimeStructHashLenMem_read128 owner spender value nonce deadline hbaseSize
-
-theorem permitRuntimeStructHashMem_mload128 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96) :
-    (if (⟨128⟩ : UInt256).toNat ≥
-          (permitRuntimeStructHashMem baseMem owner spender value nonce deadline).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeStructHashMem baseMem owner spender value nonce deadline).readWithPadding
-          (⟨128⟩ : UInt256).toNat 32)))
-      = ⟨192⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeStructHashMem_size owner spender value nonce deadline hbaseSize]
-      decide)
-    (permitRuntimeStructHashMem_read128 owner spender value nonce deadline hbaseSize)
-
 theorem permitRuntimeStructHashMem_read64 {baseMem : ByteArray}
     (owner spender value nonce deadline : UInt256)
     (hbaseSize : baseMem.size = 96) :
@@ -249,35 +170,19 @@ theorem permitRuntimeStructHashMem_read64 {baseMem : ByteArray}
       rw [permitRuntimeStructHashLenMem_size owner spender value nonce deadline hbaseSize]
       omega)
 
-theorem permitRuntimeStructHashMem_mload64 {baseMem : ByteArray}
-    (owner spender value nonce deadline : UInt256)
-    (hbaseSize : baseMem.size = 96) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (permitRuntimeStructHashMem baseMem owner spender value nonce deadline).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeStructHashMem baseMem owner spender value nonce deadline).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨352⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeStructHashMem_size owner spender value nonce deadline hbaseSize]
-      decide)
-    (permitRuntimeStructHashMem_read64 owner spender value nonce deadline hbaseSize)
-
 theorem permitRuntimeStructHashDataMem0_size {baseMem : ByteArray}
     (hbaseSize : baseMem.size = 96) :
     (permitRuntimeStructHashDataMem0 baseMem).size = 192 := by
   unfold permitRuntimeStructHashDataMem0
   exact writeCascade_size_of_base baseMem [(160, permitRuntimeTypehashWord)] hbaseSize
-    (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeStructHashDataMem1_size {baseMem : ByteArray} (owner : UInt256)
     (hbaseSize : baseMem.size = 96) :
     (permitRuntimeStructHashDataMem1 baseMem owner).size = 224 := by
   unfold permitRuntimeStructHashDataMem1
   exact writeCascade_size_of_base baseMem [(160, permitRuntimeTypehashWord), (192, owner)]
-    hbaseSize (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    hbaseSize (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeStructHashDataMem2_size {baseMem : ByteArray}
     (owner spender : UInt256) (hbaseSize : baseMem.size = 96) :
@@ -285,7 +190,7 @@ theorem permitRuntimeStructHashDataMem2_size {baseMem : ByteArray}
   unfold permitRuntimeStructHashDataMem2
   exact writeCascade_size_of_base baseMem
     [(160, permitRuntimeTypehashWord), (192, owner), (224, spender)] hbaseSize
-    (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeStructHashDataMem3_size {baseMem : ByteArray}
     (owner spender value : UInt256) (hbaseSize : baseMem.size = 96) :
@@ -293,7 +198,7 @@ theorem permitRuntimeStructHashDataMem3_size {baseMem : ByteArray}
   unfold permitRuntimeStructHashDataMem3
   exact writeCascade_size_of_base baseMem
     [(160, permitRuntimeTypehashWord), (192, owner), (224, spender), (256, value)]
-    hbaseSize (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    hbaseSize (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeStructHashDataMem4_size {baseMem : ByteArray}
     (owner spender value nonce : UInt256) (hbaseSize : baseMem.size = 96) :
@@ -302,7 +207,7 @@ theorem permitRuntimeStructHashDataMem4_size {baseMem : ByteArray}
   exact writeCascade_size_of_base baseMem
     [(160, permitRuntimeTypehashWord), (192, owner), (224, spender), (256, value),
       (288, nonce)] hbaseSize
-    (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeStructHashMem_read160 {baseMem : ByteArray}
     (owner spender value nonce deadline : UInt256)
@@ -321,7 +226,7 @@ theorem permitRuntimeStructHashMem_read160 {baseMem : ByteArray}
   unfold permitRuntimeStructHashDataMem
   exact writeCascade_read_word_of_head baseMem 160 permitRuntimeTypehashWord
     [(192, owner), (224, spender), (256, value), (288, nonce), (320, deadline)]
-    (by rw [hbaseSize]; native_decide)
+    (by rw [hbaseSize]; permit_nd)
     (by rw [hbaseSize]; simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeStructHashMem_read192 {baseMem : ByteArray}
@@ -344,7 +249,7 @@ theorem permitRuntimeStructHashMem_read192 {baseMem : ByteArray}
     UInt256.toByteArray owner
   exact writeCascade_read_word_of_head (permitRuntimeStructHashDataMem0 baseMem)
     192 owner [(224, spender), (256, value), (288, nonce), (320, deadline)]
-    (by rw [permitRuntimeStructHashDataMem0_size hbaseSize]; native_decide)
+    (by rw [permitRuntimeStructHashDataMem0_size hbaseSize]; permit_nd)
     (by rw [permitRuntimeStructHashDataMem0_size hbaseSize]; simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeStructHashMem_read224 {baseMem : ByteArray}
@@ -526,17 +431,11 @@ def permitRuntimeDigestDataMem1 (baseMem : ByteArray)
 theorem permitRuntimeDigestDataWrites_gaps (domain structHash : UInt256) :
     WriteGapsOk 352 (permitRuntimeDigestDataWrites domain structHash) := by
   simp [WriteGapsOk, permitRuntimeDigestDataWrites]
-  all_goals native_decide
+  all_goals permit_nd
 
 theorem permitRuntimeDigestDataWrites_size (domain structHash : UInt256) :
     writeCascadeSize 352 (permitRuntimeDigestDataWrites domain structHash) = 450 := by
   rfl
-
-theorem permitRuntimeDigestDataWrites_disjoint64 (domain structHash : UInt256) :
-    WindowDisjointFromWrites 352 64 32
-      (permitRuntimeDigestDataWrites domain structHash) := by
-  simp [WindowDisjointFromWrites, permitRuntimeDigestDataWrites]
-  all_goals native_decide
 
 theorem permitRuntimeDigestDataMem_size {baseMem : ByteArray}
     (domain structHash : UInt256)
@@ -546,37 +445,6 @@ theorem permitRuntimeDigestDataMem_size {baseMem : ByteArray}
   exact writeCascade_size_of_base baseMem (permitRuntimeDigestDataWrites domain structHash)
     hbaseSize (permitRuntimeDigestDataWrites_gaps domain structHash)
     (permitRuntimeDigestDataWrites_size domain structHash)
-
-theorem permitRuntimeDigestDataMem_read64 {baseMem : ByteArray}
-    (domain structHash : UInt256)
-    (hbaseSize : baseMem.size = 352)
-    (hbaseRead64 :
-      baseMem.readWithPadding 64 32 = UInt256.toByteArray (⟨352⟩ : UInt256)) :
-    (permitRuntimeDigestDataMem baseMem domain structHash).readWithPadding 64 32 =
-      UInt256.toByteArray (⟨352⟩ : UInt256) := by
-  unfold permitRuntimeDigestDataMem
-  rw [writeCascade_read_preserved]
-  · exact hbaseRead64
-  · rw [hbaseSize]
-    exact permitRuntimeDigestDataWrites_disjoint64 domain structHash
-
-theorem permitRuntimeDigestDataMem_mload64 {baseMem : ByteArray}
-    (domain structHash : UInt256)
-    (hbaseSize : baseMem.size = 352)
-    (hbaseRead64 :
-      baseMem.readWithPadding 64 32 = UInt256.toByteArray (⟨352⟩ : UInt256)) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (permitRuntimeDigestDataMem baseMem domain structHash).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeDigestDataMem baseMem domain structHash).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨352⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeDigestDataMem_size domain structHash hbaseSize]
-      decide)
-    (permitRuntimeDigestDataMem_read64 domain structHash hbaseSize hbaseRead64)
 
 theorem permitRuntimeDigestLenMem_size {baseMem : ByteArray}
     (domain structHash : UInt256)
@@ -604,69 +472,25 @@ theorem permitRuntimeDigestMem_size {baseMem : ByteArray}
       omega)
     (by norm_num)
 
-theorem permitRuntimeDigestLenMem_read352 {baseMem : ByteArray}
-    (domain structHash : UInt256)
-    (hbaseSize : baseMem.size = 352) :
-    (permitRuntimeDigestLenMem baseMem domain structHash).readWithPadding 352 32 =
-      UInt256.toByteArray (⟨66⟩ : UInt256) := by
-  unfold permitRuntimeDigestLenMem writeCascade Reasoning.Theory.writeWord
-  exact toByteArray_write32_read_back
-    (permitRuntimeDigestDataMem baseMem domain structHash) (⟨66⟩ : UInt256) 352
-    (by
-      rw [permitRuntimeDigestDataMem_size domain structHash hbaseSize]
-      omega)
-
-theorem permitRuntimeDigestMem_read352 {baseMem : ByteArray}
-    (domain structHash : UInt256)
-    (hbaseSize : baseMem.size = 352) :
-    (permitRuntimeDigestMem baseMem domain structHash).readWithPadding 352 32 =
-      UInt256.toByteArray (⟨66⟩ : UInt256) := by
-  unfold permitRuntimeDigestMem writeCascade Reasoning.Theory.writeWord
-  simp only [writeCascade_nil]
-  rw [write32_read_above _ _ 64 352 (by rw [toByteArray_size])
-      (by
-        rw [permitRuntimeDigestLenMem_size domain structHash hbaseSize]
-        omega)
-      (by omega)
-      (by
-        rw [permitRuntimeDigestLenMem_size domain structHash hbaseSize]
-        omega)]
-  exact permitRuntimeDigestLenMem_read352 domain structHash hbaseSize
-
-theorem permitRuntimeDigestMem_mload352 {baseMem : ByteArray}
-    (domain structHash : UInt256)
-    (hbaseSize : baseMem.size = 352) :
-    (if (⟨352⟩ : UInt256).toNat ≥
-          (permitRuntimeDigestMem baseMem domain structHash).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeDigestMem baseMem domain structHash).readWithPadding
-          (⟨352⟩ : UInt256).toNat 32)))
-      = ⟨66⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeDigestMem_size domain structHash hbaseSize]
-      decide)
-    (permitRuntimeDigestMem_read352 domain structHash hbaseSize)
-
 theorem permitRuntimeDigestDataMem0_size {baseMem : ByteArray}
     (hbaseSize : baseMem.size = 352) :
     (permitRuntimeDigestDataMem0 baseMem).size = 416 := by
   unfold permitRuntimeDigestDataMem0
   exact writeCascade_size_of_base baseMem [(384, permitRuntimeDigestPrefixWord)] hbaseSize
-    (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeDigestDataMem1_size {baseMem : ByteArray}
     (domain : UInt256) (hbaseSize : baseMem.size = 352) :
     (permitRuntimeDigestDataMem1 baseMem domain).size = 418 := by
   unfold permitRuntimeDigestDataMem1
   exact writeCascade_size_of_base baseMem [(384, permitRuntimeDigestPrefixWord), (386, domain)]
-    hbaseSize (by simp [WriteGapsOk]; native_decide) (by simp [writeCascadeSize])
+    hbaseSize (by simp [WriteGapsOk]; permit_nd) (by simp [writeCascadeSize])
 
 theorem permitRuntimeDigestPrefix_read0_2 :
     (UInt256.toByteArray permitRuntimeDigestPrefixWord).extract 0 2 =
       ByteArray.mk #[0x19, 0x01] := by
-  native_decide
+  rw [show permitRuntimeDigestPrefixWord = ⟨6401 * 2 ^ 240⟩ from by decide]
+  decide +kernel
 
 theorem permitRuntimeDigestMem_read384_2 {baseMem : ByteArray}
     (domain structHash : UInt256)
@@ -685,7 +509,7 @@ theorem permitRuntimeDigestMem_read384_2 {baseMem : ByteArray}
   rw [permitRuntimeDigestDataWrites]
   rw [writeCascade_read_window_of_head baseMem 384 0 2 permitRuntimeDigestPrefixWord
     [(386, domain), (418, structHash)]
-    (by rw [hbaseSize]; native_decide)
+    (by rw [hbaseSize]; permit_nd)
     (by rw [hbaseSize]; simp [WindowDisjointFromWrites])
     (by norm_num) (by norm_num) (by norm_num)]
   exact permitRuntimeDigestPrefix_read0_2
@@ -708,7 +532,7 @@ theorem permitRuntimeDigestMem_read386 {baseMem : ByteArray}
     UInt256.toByteArray domain
   exact writeCascade_read_word_of_head (permitRuntimeDigestDataMem0 baseMem)
     386 domain [(418, structHash)]
-    (by rw [permitRuntimeDigestDataMem0_size hbaseSize]; native_decide)
+    (by rw [permitRuntimeDigestDataMem0_size hbaseSize]; permit_nd)
     (by rw [permitRuntimeDigestDataMem0_size hbaseSize]; simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeDigestMem_read418 {baseMem : ByteArray}
@@ -729,7 +553,7 @@ theorem permitRuntimeDigestMem_read418 {baseMem : ByteArray}
     UInt256.toByteArray structHash
   exact writeCascade_read_word_of_head (permitRuntimeDigestDataMem1 baseMem domain)
     418 structHash []
-    (by rw [permitRuntimeDigestDataMem1_size domain hbaseSize]; native_decide)
+    (by rw [permitRuntimeDigestDataMem1_size domain hbaseSize]; permit_nd)
     (by rw [permitRuntimeDigestDataMem1_size domain hbaseSize]; simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeDigestMem_read384_66 {baseMem : ByteArray}
@@ -866,7 +690,7 @@ theorem permitRuntimeEcrecoverMem1_read64 {baseMem : ByteArray}
     (⟨482⟩ : UInt256) []
     (by
       rw [permitRuntimeEcrecoverMem0_size hbaseSize]
-      native_decide)
+      permit_nd)
     (by simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeEcrecoverInputMem_read64 {baseMem : ByteArray}
@@ -891,7 +715,7 @@ theorem permitRuntimeEcrecoverInputMem_read450_zero {baseMem : ByteArray}
     450 32 = UInt256.toByteArray (⟨0⟩ : UInt256)
   exact writeCascade_read_word_of_head baseMem 450 (⟨0⟩ : UInt256)
     [(64, (⟨482⟩ : UInt256)), (482, digest), (514, v), (546, r), (578, s)]
-    (by rw [hbaseSize]; native_decide)
+    (by rw [hbaseSize]; permit_nd)
     (by simp [WindowDisjointFromWrites])
 
 theorem permitRuntimeEcrecoverInputMem_read450_tail_zero {baseMem : ByteArray}
@@ -909,22 +733,6 @@ theorem permitRuntimeEcrecoverInputMem_read450_tail_zero {baseMem : ByteArray}
       omega
   have h := congrArg (fun b : ByteArray => b.extract o.size 32) hslotExtract
   simpa [extract_extract_BA, _hshort] using h
-
-theorem permitRuntimeEcrecoverInputMem_mload64 {baseMem : ByteArray}
-    (digest v r s : UInt256)
-    (hbaseSize : baseMem.size = 450) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (permitRuntimeEcrecoverInputMem baseMem digest v r s).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((permitRuntimeEcrecoverInputMem baseMem digest v r s).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨482⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by
-      rw [permitRuntimeEcrecoverInputMem_size digest v r s hbaseSize]
-      decide)
-    (permitRuntimeEcrecoverInputMem_read64 digest v r s hbaseSize)
 
 theorem permitRuntimeEcrecoverInputMem_read482 {baseMem : ByteArray}
     (digest v r s : UInt256)
@@ -1184,12 +992,12 @@ theorem permitRuntimeEcrecoverStaticcallMem_mload450_of_size_lt {baseMem : ByteA
       =
         UInt256.ofNat (fromByteArrayBigEndian (o.readWithPadding 0 32)) := by
   rw [if_neg]
-  · rw [show (⟨450⟩ : UInt256).toNat = 450 from by native_decide,
+  · rw [show (⟨450⟩ : UInt256).toNat = 450 from by permit_nd,
       permitRuntimeEcrecoverStaticcallMem_read450_of_size_lt digest v r s o hbaseSize
         hshort hoSize]
   · rw [permitRuntimeEcrecoverStaticcallMem_size_of_size_lt digest v r s o hbaseSize
       hshort hoSize]
-    native_decide
+    permit_nd
 
 theorem permitRuntimeEcrecoverStaticcallMem_read450_of_size_ge {baseMem : ByteArray}
     (digest v r s : UInt256) (o : ByteArray)
@@ -1214,11 +1022,11 @@ theorem permitRuntimeEcrecoverStaticcallMem_mload450_of_size_ge {baseMem : ByteA
           (⟨450⟩ : UInt256).toNat 32)))
       = UInt256.ofNat (fromByteArrayBigEndian (o.extract 0 32)) := by
   rw [if_neg]
-  · rw [show (⟨450⟩ : UInt256).toNat = 450 from by native_decide,
+  · rw [show (⟨450⟩ : UInt256).toNat = 450 from by permit_nd,
       permitRuntimeEcrecoverStaticcallMem_read450_of_size_ge digest v r s o hbaseSize
         ho32 hoSize]
   · rw [permitRuntimeEcrecoverStaticcallMem_size_of_size_ge digest v r s o hbaseSize
       ho32 hoSize]
-    native_decide
+    permit_nd
 
 end UniswapV2Pair

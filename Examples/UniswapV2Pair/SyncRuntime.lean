@@ -1,5 +1,8 @@
 import Examples.UniswapV2Pair.ExternalCalls
 import Examples.UniswapV2Pair.UpdateRoutines
+import Examples.UniswapV2Pair.RuntimeBlocks_023
+import Examples.UniswapV2Pair.RuntimeBlocks_024
+import Examples.UniswapV2Pair.RuntimeBlocks_005
 
 variable {fork : Ethereum.Fork}
 
@@ -8,6 +11,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## `sync()` runtime trace prefix -/
 
@@ -108,44 +112,17 @@ theorem uniswapSyncRuntimeFirstBalanceOfExtcodesize
   obtain ⟨_, _, rd6097⟩ :=
     uniswapSyncRuntimeLockEntered (fork := fork)
       (g := g) hcode hsize hwv hsel hperm hunlocked
-  have rd6099 := evm_run rd6097 with [push1 ⟨6⟩]
-  obtain ⟨k6100, C6100, rd6100₀⟩ := rd6099.sload (by native_decide) (by evm_ov)
-  have rd6100 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨6100⟩
-      [token0Word, ⟨570⟩, uniswapSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σLock k6100 C6100 := by
-    simpa [σLock, token0Word, solcSlotWordAt, solcSlotWord] using! rd6100₀
-  have rd6113 := evm_run rd6100 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd6114 := rd6113.mstore 6 balanceOfThisSelectorMem (UInt256.ofNat 5)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd6119 := evm_run rd6114 with [
-    address, push1 ⟨4⟩, dup3, add]
-  have rd6120 := rd6119.mstore 3
-    (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd6125 := evm_run rd6120 with [
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (balanceOfThisCalldataMem_mload64 (UInt256.ofNat I.codeOwner.val))
-      (by decide) (by evm_ov),
-    push2 ⟨6363⟩, swap3]
-  have rd6135₀ := evm_run rd6125 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and]
-  have rd6135 := rd6135₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd6135
-  have rd6160₀ := evm_run rd6135 with [
-    swap2, push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup4, add,
-    swap3, push1 ⟨32⟩, swap3, swap2, swap1, dup3, swap1, sub, add, dup2,
-    dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd6160₀
-  exact ⟨_, _, by simpa [σLock, token0Clean, token0Word] using! rd6160₀⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_6097_6160 (by rd_stack) rd6097
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ from solcFreePtrMem_mload64] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        solcFreePtrMem (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val) from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) =
+      ⟨128⟩ from balanceOfThisCalldataMem_mload64 _] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `sync()` slice through the first `balanceOf` code-existence guard when
@@ -182,9 +159,9 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallReady
   obtain ⟨_, _, rd6174⟩ :=
     RD.solcExtcodesizeGuardOk (okPc := ⟨6172⟩) rd6160
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by jump_dest)
+      (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨_, _, by simpa [σLock, token0Word, token0Clean] using! rd6174⟩
 
@@ -224,9 +201,9 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallEntry
   obtain ⟨gasWord, _, _, rd6175⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨6172⟩) rd6160
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by jump_dest)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨gasWord, _, _, by simpa [σLock, token0Word, token0Clean] using! rd6175⟩
 
@@ -279,7 +256,7 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallMade
     uniswapSyncRuntimeFirstBalanceOfStaticcallEntry
       (g := g) hcode hsize hwv hsel hperm hunlocked htoken0Code
   obtain ⟨σ', z, o, A_in, callGas, k', C', hΘ, rd6176, hoSize⟩ :=
-    RD.solcStaticcall rd6175 (by native_decide) hdepth
+    RD.solcStaticcall rd6175 (by uniswap_decode) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨σ', z, o, A_in, callGas, k', C',
     by simpa [σLock, token0Word, token0Clean, initState] using! hΘ,
@@ -352,10 +329,10 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallFailureGuard
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨6192⟩) rd6176 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) hoSize
       (by simp only [List.length_cons]; omega)
   · intro hz hshort
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -363,16 +340,16 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd6194⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨6192⟩) rd6176 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     exact RD.uniswapBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨6194⟩) (okPc := ⟨6214⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd6194 hshort hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by omega)
   · intro hz ho32
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -380,17 +357,17 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd6194⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨6192⟩) rd6176 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     obtain ⟨k', C', rd6217⟩ :=
       RD.uniswapBalanceOfReturnWordDecodeOk
         (pc := ⟨6194⟩) (okPc := ⟨6214⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd6194 ho32 hoSize
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by jump_dest) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
         (by omega)
     exact ⟨k', C', rd6217⟩
 
@@ -458,8 +435,8 @@ theorem uniswapSyncRuntimeFirstBalanceOfStaticcallSuccessGuard
     decide
   obtain ⟨k', C', rd6194⟩ :=
     RD.solcCallSuccessGuardOk (okPc := ⟨6192⟩) rd6176 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k', C', by simpa [σLock, token0Word, token0Clean] using! rd6194⟩
 
@@ -524,292 +501,12 @@ theorem uniswapSyncRuntimeFirstBalanceOfReturnWordDecoded
     RD.uniswapBalanceOfReturnWordDecodeOk
       (pc := ⟨6194⟩) (okPc := ⟨6214⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd6194 ho32 hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by jump_dest) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k', C', by simpa [σLock, token0Word, token0Clean] using! rd6217⟩
-
-set_option maxHeartbeats 1000000 in
-/-- Runtime-only `sync()` slice reading `token1` from storage before the second
-`balanceOf(address(this))` call is assembled. -/
-theorem uniswapSyncRuntimeSecondBalanceOfToken1Sloaded
-    {σ A I} {g : UInt256}
-    (hcode : I.code = uniswapV2PairBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) (hsel : selIs I ⟨#[0xff, 0xf6, 0xca, 0xe9]⟩)
-    (hperm : I.perm = true)
-    (hdepth : I.depth.val < 1024)
-    (hunlocked :
-      (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨12⟩ ⟨0⟩)) =
-        ⟨1⟩)
-    (htoken0Code :
-      extCodeSizeWord (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-        (UInt256.land solcAddrMask
-          (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)) ≠
-        ⟨0⟩) :
-    ∃ (σ' : AccountMap)
-      (z : Bool) (o : ByteArray) (A_in : Substate) (callGas : UInt256) (k C : ℕ),
-      (∃ (g'' : UInt256) (A' : Substate),
-        (σ', g'', A', z, o) = Ethereum.EVM.Θ fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-          A_in
-          (AccountAddress.ofUInt256 (UInt256.ofNat I.codeOwner.val))
-          (AccountAddress.ofUInt256
-            (UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)))
-          (toExecute fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-            (AccountAddress.ofUInt256
-              (UInt256.land solcAddrMask
-                (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I))))
-          callGas ⟨0⟩ ⟨0⟩
-          ((balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)).readWithPadding 128 36)
-          (I.depth + 1) I.block I.tx false)
-      ∧ RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6176⟩
-          [(if z then (⟨1⟩ : UInt256) else ⟨0⟩), ⟨164⟩, balanceOfSelectorWord,
-            UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k C
-      ∧ (z = true → 32 ≤ o.size →
-        ∃ k' C', RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6220⟩
-          [solcSlotWordAt ⟨7⟩ σ' I,
-            UInt256.ofNat (fromByteArrayBigEndian (o.extract 0 32)),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k' C')
-      ∧ o.size < UInt256.size := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let token0Word := solcSlotWordAt ⟨6⟩ σLock I
-  let token0Clean := UInt256.land solcAddrMask token0Word
-  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hdecoded, hoSize⟩ :=
-    uniswapSyncRuntimeFirstBalanceOfReturnWordDecoded
-      (g := g) hcode hsize hwv hsel hperm hdepth hunlocked htoken0Code
-  refine ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, ?_, hoSize⟩
-  intro hz ho32
-  obtain ⟨_, _, rd6217⟩ := hdecoded hz ho32
-  have rd6219 := evm_run rd6217 with [push1 ⟨7⟩]
-  obtain ⟨k', C', rd6220⟩ := rd6219.sload (by native_decide) (by evm_ov)
-  exact ⟨k', C', by
-    simpa [σLock, token0Word, token0Clean, solcSlotWordAt, solcSlotWord] using! rd6220⟩
-
-set_option maxHeartbeats 1000000 in
-/-- Runtime-only `sync()` slice preparing the second `balanceOf(address(this))` selector
-after `token1` has been loaded, stopping at the selector `MSTORE`. -/
-theorem uniswapSyncRuntimeSecondBalanceOfSelectorReady
-    {σ A I} {g : UInt256}
-    (hcode : I.code = uniswapV2PairBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) (hsel : selIs I ⟨#[0xff, 0xf6, 0xca, 0xe9]⟩)
-    (hperm : I.perm = true)
-    (hdepth : I.depth.val < 1024)
-    (hunlocked :
-      (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨12⟩ ⟨0⟩)) =
-        ⟨1⟩)
-    (htoken0Code :
-      extCodeSizeWord (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-        (UInt256.land solcAddrMask
-          (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)) ≠
-        ⟨0⟩) :
-    ∃ (σ' : AccountMap)
-      (z : Bool) (o : ByteArray) (A_in : Substate) (callGas : UInt256) (k C : ℕ),
-      (∃ (g'' : UInt256) (A' : Substate),
-        (σ', g'', A', z, o) = Ethereum.EVM.Θ fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-          A_in
-          (AccountAddress.ofUInt256 (UInt256.ofNat I.codeOwner.val))
-          (AccountAddress.ofUInt256
-            (UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)))
-          (toExecute fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-            (AccountAddress.ofUInt256
-              (UInt256.land solcAddrMask
-                (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I))))
-          callGas ⟨0⟩ ⟨0⟩
-          ((balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)).readWithPadding 128 36)
-          (I.depth + 1) I.block I.tx false)
-      ∧ RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6176⟩
-          [(if z then (⟨1⟩ : UInt256) else ⟨0⟩), ⟨164⟩, balanceOfSelectorWord,
-            UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k C
-      ∧ (z = true → 32 ≤ o.size →
-        ∃ k' C', RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6233⟩
-          [⟨128⟩, balanceOfSelectorShifted, ⟨128⟩, ⟨64⟩,
-            solcSlotWordAt ⟨7⟩ σ' I,
-            UInt256.ofNat (fromByteArrayBigEndian (o.extract 0 32)),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k' C')
-      ∧ o.size < UInt256.size := by
-  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hsload, hoSize⟩ :=
-    uniswapSyncRuntimeSecondBalanceOfToken1Sloaded
-      (g := g) hcode hsize hwv hsel hperm hdepth hunlocked htoken0Code
-  refine ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, ?_, hoSize⟩
-  intro hz ho32
-  obtain ⟨_, _, rd6220⟩ := hsload hz ho32
-  have rd6232 := evm_run rd6220 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords (by decide)
-      mem_cost
-      (balanceOfThisStaticcallMem_mload64_of_size_ge
-        (UInt256.ofNat I.codeOwner.val) o ho32 hoSize)
-      (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd6232' := rd6232
-  rw [show (⟨6220⟩ : UInt256) + UInt256.ofNat 2 + (⟨1⟩ : UInt256) +
-      (⟨1⟩ : UInt256) + UInt256.ofNat 5 + UInt256.ofNat 2 + (⟨1⟩ : UInt256) +
-      (⟨1⟩ : UInt256) = ⟨6233⟩ from by decide] at rd6232'
-  exact ⟨_, _, by simpa [balanceOfSelectorShifted] using rd6232'⟩
-
-set_option maxHeartbeats 1000000 in
-/-- Runtime-only `sync()` slice rebuilding the second `balanceOf(address(this))` calldata
-buffer after the first returned balance has been decoded. -/
-theorem uniswapSyncRuntimeSecondBalanceOfCalldataRebuilt
-    {σ A I} {g : UInt256}
-    (hcode : I.code = uniswapV2PairBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) (hsel : selIs I ⟨#[0xff, 0xf6, 0xca, 0xe9]⟩)
-    (hperm : I.perm = true)
-    (hdepth : I.depth.val < 1024)
-    (hunlocked :
-      (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨12⟩ ⟨0⟩)) =
-        ⟨1⟩)
-    (htoken0Code :
-      extCodeSizeWord (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-        (UInt256.land solcAddrMask
-          (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)) ≠
-        ⟨0⟩) :
-    ∃ (σ' : AccountMap)
-      (z : Bool) (o : ByteArray) (A_in : Substate) (callGas : UInt256) (k C : ℕ),
-      (∃ (g'' : UInt256) (A' : Substate),
-        (σ', g'', A', z, o) = Ethereum.EVM.Θ fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-          A_in
-          (AccountAddress.ofUInt256 (UInt256.ofNat I.codeOwner.val))
-          (AccountAddress.ofUInt256
-            (UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)))
-          (toExecute fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-            (AccountAddress.ofUInt256
-              (UInt256.land solcAddrMask
-                (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I))))
-          callGas ⟨0⟩ ⟨0⟩
-          ((balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)).readWithPadding 128 36)
-          (I.depth + 1) I.block I.tx false)
-      ∧ RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6176⟩
-          [(if z then (⟨1⟩ : UInt256) else ⟨0⟩), ⟨164⟩, balanceOfSelectorWord,
-            UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k C
-      ∧ (z = true → 32 ≤ o.size →
-        ∃ k' C', RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6240⟩
-          [⟨128⟩, ⟨64⟩, solcSlotWordAt ⟨7⟩ σ' I,
-            UInt256.ofNat (fromByteArrayBigEndian (o.extract 0 32)),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k' C')
-      ∧ o.size < UInt256.size := by
-  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hready, hoSize⟩ :=
-    uniswapSyncRuntimeSecondBalanceOfSelectorReady
-      (g := g) hcode hsize hwv hsel hperm hdepth hunlocked htoken0Code
-  refine ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, ?_, hoSize⟩
-  intro hz ho32
-  obtain ⟨_, _, rd6233⟩ := hready hz ho32
-  have rd6234 := rd6233.mstore 0
-    ((UInt256.toByteArray balanceOfSelectorShifted).write 0
-      (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o) 128 32)
-    balanceOfThisStaticcallActiveWords
-    (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6239 := evm_run rd6234 with [address, push1 ⟨4⟩, dup3, add]
-  have rd6240 := rd6239.mstore 0
-    (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
-    balanceOfThisStaticcallActiveWords
-    (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, by simpa [balanceOfThisRebuiltCalldataMem] using! rd6240⟩
-
-set_option maxHeartbeats 1000000 in
-/-- Runtime-only `sync()` slice cleaning the second `balanceOf` target address before the
-second code-existence guard is assembled. -/
-theorem uniswapSyncRuntimeSecondBalanceOfToken1Cleaned
-    {σ A I} {g : UInt256}
-    (hcode : I.code = uniswapV2PairBytecode) (hsize : I.calldata.size < UInt256.size)
-    (hwv : I.weiValue = ⟨0⟩) (hsel : selIs I ⟨#[0xff, 0xf6, 0xca, 0xe9]⟩)
-    (hperm : I.perm = true)
-    (hdepth : I.depth.val < 1024)
-    (hunlocked :
-      (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨12⟩ ⟨0⟩)) =
-        ⟨1⟩)
-    (htoken0Code :
-      extCodeSizeWord (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-        (UInt256.land solcAddrMask
-          (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)) ≠
-        ⟨0⟩) :
-    ∃ (σ' : AccountMap)
-      (z : Bool) (o : ByteArray) (A_in : Substate) (callGas : UInt256) (k C : ℕ),
-      (∃ (g'' : UInt256) (A' : Substate),
-        (σ', g'', A', z, o) = Ethereum.EVM.Θ fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-          A_in
-          (AccountAddress.ofUInt256 (UInt256.ofNat I.codeOwner.val))
-          (AccountAddress.ofUInt256
-            (UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I)))
-          (toExecute fork (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩)
-            (AccountAddress.ofUInt256
-              (UInt256.land solcAddrMask
-                (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I))))
-          callGas ⟨0⟩ ⟨0⟩
-          ((balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)).readWithPadding 128 36)
-          (I.depth + 1) I.block I.tx false)
-      ∧ RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6176⟩
-          [(if z then (⟨1⟩ : UInt256) else ⟨0⟩), ⟨164⟩, balanceOfSelectorWord,
-            UInt256.land solcAddrMask
-              (solcSlotWordAt ⟨6⟩ (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k C
-      ∧ (z = true → 32 ≤ o.size →
-        ∃ k' C', RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-          (initState σ (Sat256.ofUInt256 g) A I) ⟨6254⟩
-          [⟨128⟩, ⟨128⟩, UInt256.land solcAddrMask (solcSlotWordAt ⟨7⟩ σ' I),
-            UInt256.ofNat (fromByteArrayBigEndian (o.extract 0 32)),
-            ⟨6363⟩, ⟨570⟩, uniswapSelWord I]
-          (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
-          balanceOfThisStaticcallActiveWords o σ' k' C')
-      ∧ o.size < UInt256.size := by
-  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hrebuilt, hoSize⟩ :=
-    uniswapSyncRuntimeSecondBalanceOfCalldataRebuilt
-      (g := g) hcode hsize hwv hsel hperm hdepth hunlocked htoken0Code
-  refine ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, ?_, hoSize⟩
-  intro hz ho32
-  obtain ⟨_, _, rd6240⟩ := hrebuilt hz ho32
-  have rd6242 := evm_run rd6240 with [
-    swap1,
-    raw mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords (by decide)
-      mem_cost
-      (balanceOfThisRebuiltCalldataMem_mload64_of_size_ge
-        (UInt256.ofNat I.codeOwner.val) o ho32 hoSize)
-      (by decide) (by evm_ov)]
-  have rd6254₀ := evm_run rd6242 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap1, swap3, and, swap2]
-  have rd6254 := rd6254₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd6254
-  rw [u256_land_comm (solcSlotWordAt ⟨7⟩ σ' I) solcAddrMask] at rd6254
-  rw [show (⟨6240⟩ : UInt256) + (⟨1⟩ : UInt256) + (⟨1⟩ : UInt256) +
-      UInt256.ofNat 2 + UInt256.ofNat 2 + UInt256.ofNat 2 + (⟨1⟩ : UInt256) +
-      (⟨1⟩ : UInt256) + (⟨1⟩ : UInt256) + (⟨1⟩ : UInt256) +
-      (⟨1⟩ : UInt256) + (⟨1⟩ : UInt256) = ⟨6254⟩ from by decide] at rd6254
-  exact ⟨_, _, by simpa using rd6254⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `sync()` slice from the cleaned second `balanceOf` target to the
@@ -864,20 +561,26 @@ theorem uniswapSyncRuntimeSecondBalanceOfExtcodesize
           (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
           balanceOfThisStaticcallActiveWords o σ' k' C')
       ∧ o.size < UInt256.size := by
-  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hcleaned, hoSize⟩ :=
-    uniswapSyncRuntimeSecondBalanceOfToken1Cleaned
+  obtain ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, hdecoded, hoSize⟩ :=
+    uniswapSyncRuntimeFirstBalanceOfReturnWordDecoded
       (g := g) hcode hsize hwv hsel hperm hdepth hunlocked htoken0Code
   refine ⟨σ', z, o, A_in, callGas, k, C, hΘ, rd6176, ?_, hoSize⟩
   intro hz ho32
-  obtain ⟨_, _, rd6254⟩ := hcleaned hz ho32
-  have rd6279₀ := evm_run rd6254 with [
-    push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup3, add,
-    swap3, push1 ⟨32⟩, swap3, swap1, swap2, swap1, dup3, swap1, sub, add,
-    dup2, dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd6279₀
-  exact ⟨_, _, by simpa using! rd6279₀⟩
+  obtain ⟨_, _, rd6217⟩ := hdecoded hz ho32
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_6217_6279 (by rd_stack) rd6217
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
+      = ⟨128⟩ from balanceOfThisStaticcallMem_mload64_of_size_ge _ o ho32 hoSize] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o) (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
+      = ⟨128⟩ from balanceOfThisRebuiltCalldataMem_mload64_of_size_ge _ o ho32 hoSize,
+    u256_land_comm _ (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1))] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `sync()` slice through the second `balanceOf` code-existence guard when
@@ -941,9 +644,9 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallEntry
   obtain ⟨_, _, rd6279⟩ := hguard hz ho32
   obtain ⟨gasWord, _, _, rd6294⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨6291⟩) rd6279 htoken1Code
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by jump_dest)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨gasWord, _, _, by simpa using! rd6294⟩
 
@@ -1024,7 +727,7 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallMade
   intro hz ho32 htoken1Code
   obtain ⟨_, _, _, rd6294⟩ := hentry hz ho32 htoken1Code
   obtain ⟨σ'', z1, o1, A_in1, callGas1, k', C', hΘ1, rd6295, ho1Size⟩ :=
-    RD.solcStaticcall rd6294 (by native_decide) hdepth
+    RD.solcStaticcall rd6294 (by uniswap_decode) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨σ'', z1, o1, A_in1, callGas1, k', C',
     by simpa [balanceOfThisRebuiltStaticcallMem, initState] using! hΘ1,
@@ -1063,10 +766,10 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallFailureGuard
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz1]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨6311⟩) rd6295 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) ho1Size
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) ho1Size
       (by simp only [List.length_cons]; omega)
   · intro hz1 hshort
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -1074,16 +777,16 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd6313⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨6311⟩) rd6295 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     exact RD.uniswapRebuiltBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨6313⟩) (okPc := ⟨6333⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd6313 hprevlo hprevhi hshort ho1Size
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by omega)
   · intro hz1 ho132
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -1091,16 +794,16 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd6313⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨6311⟩) rd6295 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     obtain ⟨k', C', rd6336⟩ :=
       RD.uniswapRebuiltBalanceOfReturnWordDecodeOk (okPc := ⟨6333⟩) rd6313
         hprevlo hprevhi ho132 ho1Size
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by jump_dest) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
         (by omega)
     exact ⟨k', C', rd6336⟩
 
@@ -1197,8 +900,8 @@ theorem uniswapSyncRuntimeSecondBalanceOfStaticcallSuccessGuard
     decide
   obtain ⟨k'', C'', rd6313⟩ :=
     RD.solcCallSuccessGuardOk (okPc := ⟨6311⟩) rd6295 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k'', C'', by simpa using! rd6313⟩
 
@@ -1293,10 +996,10 @@ theorem uniswapSyncRuntimeSecondBalanceOfReturnWordDecoded
   obtain ⟨k'', C'', rd6336⟩ :=
     RD.uniswapRebuiltBalanceOfReturnWordDecodeOk (okPc := ⟨6333⟩) rd6313
       ho32 hoSize ho132 ho1Size
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by jump_dest) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k'', C'', by simpa using! rd6336⟩
 
@@ -1315,15 +1018,7 @@ theorem uniswapSyncReserveSlotUnpack {g : Sat256} {s0 : State} {ee : ExecutionEn
         UInt256.land (solcSlotWordAt ⟨8⟩ σ ee) reserve112Mask ::
         balance1 :: balance0 :: R)
       mem aw rdata σ k' C' := by
-  have rd6338 := evm_run h with [push1 ⟨8⟩]
-  obtain ⟨_, _, rd6339⟩ := rd6338.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd6362 := evm_run rd6339 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup1, dup3, and, swap2,
-    push1 ⟨1⟩, push1 ⟨112⟩, shl, swap1, div, and, push2 ⟨6959⟩]
-  have rd6959 := evm_run rd6362 with [jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [solcSlotWordAt, solcSlotWord, reserve112Shift, reserve112Mask] using rd6959⟩
+  exact uniswapV2Pair_seg_6336_6363 (by rd_stack) h
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `sync()` slice through the reserve-slot unpack that prepares the shared
@@ -1787,11 +1482,8 @@ theorem RD.uniswapSyncAfterUpdateToReturn {g : Sat256} {s0 : State}
     (hperm : ee.perm = true) :
     RDret fork UniswapV2Pair.uniswapV2PairBytecode g s0
       (sstoreAccountMap ee.codeOwner σ ⟨12⟩ ⟨1⟩) ByteArray.empty := by
-  have rd6368 := evm_run h with [jumpdest, push1 ⟨1⟩, push1 ⟨12⟩]
-  obtain ⟨_, _, rd6369⟩ := rd6368.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd570 := evm_run rd6369 with [jump (by jump_dest), jumpdest]
-  exact rd570.stop (by native_decide) (by evm_ov)
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_6363 (by rd_stack) hperm (by jump_dest) h
+  exact uniswapV2Pair_block_570 (by rd_stack) r
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapSyncRuntimeUpdateElapsedZeroReturns
@@ -1915,27 +1607,21 @@ theorem uniswapSyncRuntimeUpdateElapsedZeroReturns
       (mcostLoadLog := 0) (mcostLog := 0)
       (by simpa [packed, mem0, uniswapUpdateElapsedWord, uniswapUpdateTimestampWord,
         solcSlotWordAt, solcSlotWord] using rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       (by
         simpa [mem0] using
           balanceOfThisRebuiltStaticcallMem_mload64_of_size_ge
             (UInt256.ofNat I.codeOwner.val) o o1 ho32 hoSize ho132 ho1Size)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (by simpa [mem0] using uniswapSyncLogMem_mload64 packed mem0 hmemSize hmemRead64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm (by jump_dest)
+      (by decide)
+      (by decide)
+      (by decide) hperm (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact RD.uniswapSyncAfterUpdateToReturn rd6363 hperm
 
@@ -1966,9 +1652,9 @@ theorem uniswapSyncRuntimeFirstBalanceOfMissingCodeReverts
   have rdRev :=
     RD.solcExtcodesizeGuardMissing (okPc := ⟨6172⟩) rd6160
       (by simpa [σLock, token0Word, token0Clean] using htoken0NoCode)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons, List.length_nil]; omega)
   simpa [σLock, token0Word, token0Clean] using rdRev
 
