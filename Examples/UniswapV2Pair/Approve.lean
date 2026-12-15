@@ -1,6 +1,7 @@
 import Examples.UniswapV2Pair.ExternalWrappers
 import Examples.UniswapV2Pair.Dispatch
 import Reasoning.SteleBody
+import Examples.UniswapV2Pair.RuntimeBlocks_013
 
 variable {fork : Ethereum.Fork}
 
@@ -229,9 +230,8 @@ theorem RD.uniswapApproveExternalFinish {g : Sat256} {s0 : State} {ee : Executio
     (hret : (D_J uniswapV2PairBytecode 0).contains ret = true)
     (hov : R.length + 5 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ret (⟨1⟩ :: R) mem aw rdata acc k' C' := by
-  have rd2916 := evm_run h with [
-    jumpdest, pop, push1 ⟨1⟩, jumpdest, swap3, swap2, pop, pop]
-  exact ⟨_, _, rd2916.jump (by decide) hret (by evm_ov)⟩
+  have rd2911 := uniswapV2PairBlocks.uniswapV2Pair_block_2907 (by rd_stack) h
+  exact ⟨_, _, uniswapV2PairBlocks.uniswapV2Pair_block_2911 (by simp [rd_block]; omega) hret rd2911⟩
 
 /-- Chained canonical-success prefix for `approve(address,uint256)`, from the dispatcher body pc
     to the shared internal `_approve` routine at pc 7412. -/

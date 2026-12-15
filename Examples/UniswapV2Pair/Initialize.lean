@@ -2,6 +2,9 @@ import Examples.UniswapV2Pair.ExternalWrappers
 import Examples.UniswapV2Pair.Dispatch
 import Examples.UniswapV2Pair.TransferRoutines
 import Reasoning.SteleBody
+import Examples.UniswapV2Pair.RuntimeBlocks_005
+import Examples.UniswapV2Pair.RuntimeBlocks_014
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -338,57 +341,6 @@ theorem uniswapInitializeBodyStatic (evm : EVM.State) (I : ExecutionEnv)
 
 /-! ## EVM success path -/
 
-def uniswapForbiddenStringWord : UInt256 :=
-  UInt256.shiftLeft
-    (⟨243863241786521910795966162695504221424549241511⟩ : UInt256) ⟨97⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapInitializeForbiddenRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {R : List UInt256} {rdata : ByteArray}
-    {σ : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨3158⟩ R
-      solcFreePtrMem (UInt256.ofNat 3) rdata σ k C)
-    (hov : R.length + 6 ≤ 1024) :
-    RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd3162 := evm_run h with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov)]
-  have rd3166 := rd3162.pushConst (⟨4594637⟩ : UInt256) (width := 3) (op := .PUSH3)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd3185 := evm_run rd3166 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 6 (UniswapV2Pair.uniswapErrorStringMem0 solcFreePtrMem) (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (UniswapV2Pair.uniswapErrorStringMem1 solcFreePtrMem) (UInt256.ofNat 6)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨20⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3
-      (UniswapV2Pair.uniswapErrorStringMem2 (⟨20⟩ : UInt256) solcFreePtrMem)
-      (UInt256.ofNat 7) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov)]
-  have rd3206 := rd3185.pushConst
-    (⟨243863241786521910795966162695504221424549241511⟩ : UInt256)
-    (width := 20) (op := .PUSH20) (by decide +kernel) (by decide +kernel) (by evm_ov)
-  exact evm_run rd3206 with [
-    push1 ⟨97⟩, shl, push1 ⟨68⟩, dup3, add,
-    raw mstore 3
-      (UniswapV2Pair.uniswapErrorStringMem3 (⟨20⟩ : UInt256)
-        UniswapV2Pair.uniswapForbiddenStringWord solcFreePtrMem)
-      (UInt256.ofNat 8) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost
-      (UniswapV2Pair.uniswapErrorStringMem3_mload64 (⟨20⟩ : UInt256)
-        UniswapV2Pair.uniswapForbiddenStringWord solcFreePtrMem_size solcFreePtrMem_read64)
-      (by decide) (by evm_ov),
-    swap1, dup2, swap1, sub, push1 ⟨100⟩, add, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
-
 /-- The optimized external wrapper for `initialize(address,address)` accepts canonical calldata and
     jumps to the initialize routine at pc 3139 with continuation pc 570. -/
 theorem uniswapInitializeX_decoded {σ A I} {g : Sat256} {sel : UInt256}
@@ -439,96 +391,30 @@ theorem uniswapX_initialize_split {σ A I} {g : Sat256} {sel : UInt256}
       (I.perm = false ∧ RDstatic fork uniswapV2PairBytecode g (initState σ g A I)) := by
   obtain ⟨_, _, rd3139⟩ := uniswapInitializeX_decoded (g := g)
     hsz68 hsize hreach
-  have rd3142 := evm_run rd3139 with [jumpdest, push1 ⟨5⟩]
-  obtain ⟨_, _, rd3143₀⟩ := rd3142.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3143⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3143⟩
-      [initializeFactoryWord σ I, initializeToken1MaskedWord I, initializeToken0MaskedWord I,
-        ⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [initializeFactoryWord, solcSlotWordAt, solcSlotWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using! rd3143₀⟩
-  have rd3154₀ := evm_run rd3143 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq, push2 ⟨3225⟩]
-  have rd3154 := rd3154₀
-  have hmask :
-      UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask := by
-    decide
-  have hfactoryLeft :
-      UInt256.land solcAddrMask (initializeFactoryWord σ I) = uniswapSourceWord I := by
-    rw [u256_land_comm]
-    exact hfactory
-  rw [hmask, hfactoryLeft] at rd3154
-  have hcallerEq :
-      UInt256.eq (UInt256.ofNat I.source.val) (uniswapSourceWord I) ≠ ⟨0⟩ := by
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have hcallerEq : UInt256.eq (UInt256.ofNat I.source.val)
+      (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+        (UInt256.ofNat 1)) (initializeFactoryWord σ I)) ≠ UInt256.ofNat 0 := by
+    rw [hmask, u256_land_comm, hfactory]
     change UInt256.eq (uniswapSourceWord I) (uniswapSourceWord I) ≠ ⟨0⟩
     rw [uInt256_eq_self]
     decide
-  have rd3225 := rd3154.jumpiT (by decide) hcallerEq (by jump_dest) (by evm_ov)
-  have rd3229 := evm_run rd3225 with [jumpdest, push1 ⟨6⟩, dup1]
-  obtain ⟨_, _, rd3230₀⟩ := rd3229.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3230⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3230⟩
-      [initializeToken0OldWord σ I, ⟨6⟩, initializeToken1MaskedWord I,
-        initializeToken0MaskedWord I, ⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [initializeToken0OldWord, solcSlotWordAt, solcSlotWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using! rd3230₀⟩
-  have rd3256₀ := evm_run rd3230 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap4, dup5, and,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, not, swap2, dup3, and, or,
-    swap1, swap2]
-  have hset0 :
-      UInt256.lor
-          (UInt256.land (UInt256.lnot solcAddrMask) (initializeToken0OldWord σ I))
-          (UInt256.land solcAddrMask (initializeToken0MaskedWord I)) =
-        initializeToken0StoredWord σ I := by
-    unfold initializeToken0StoredWord setAddressOffset0Word
-    rw [u256_land_comm (UInt256.lnot solcAddrMask) (initializeToken0OldWord σ I),
-      u256_land_comm solcAddrMask (initializeToken0MaskedWord I)]
-  have rd3256 := rd3256₀
-  rw [hmask] at rd3256
-  rw [hset0] at rd3256
+  obtain ⟨_, _, rd3225⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_3139_taken
+    (by rd_stack) hcallerEq rd3139
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd3256.sstoreStatic (by simpa using hperm) (by decide) (by evm_ov)⟩
+  · refine Or.inr ⟨by simpa using hperm, ?_⟩
+    obtain ⟨_, _, rd3256⟩ := uniswapV2PairBlocks.uniswapV2Pair_seg_3225_3256 (by rd_stack) rd3225
+    simp only [rd_block] at rd3256
+    exact rd3256.sstoreStatic (by simpa using hperm) (by uniswap_decode) (by simp)
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd3257₀⟩ := rd3256.sstore hperm (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3257⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3257⟩
-      [UInt256.lnot solcAddrMask, initializeToken1MaskedWord I, solcAddrMask, ⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty (initializeToken0Map σ I) k C := by
-    exact ⟨_, _, by simpa [initializeToken0Map] using! rd3257₀⟩
-  have rd3260 := evm_run rd3257 with [push1 ⟨7⟩, dup1]
-  obtain ⟨_, _, rd3261₀⟩ := rd3260.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3261⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3261⟩
-      [initializeToken1OldWord σ I, ⟨7⟩, UInt256.lnot solcAddrMask,
-        initializeToken1MaskedWord I, solcAddrMask, ⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty (initializeToken0Map σ I) k C := by
-    exact ⟨_, _, by
-      simpa [initializeToken1OldWord, solcSlotWordAt, solcSlotWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using! rd3261₀⟩
-  have rd3268₀ := evm_run rd3261 with [swap3, swap1, swap4, and, swap2, and, or, swap1]
-  have hset1 :
-      UInt256.lor
-          (UInt256.land (initializeToken1OldWord σ I) (UInt256.lnot solcAddrMask))
-          (UInt256.land solcAddrMask (initializeToken1MaskedWord I)) =
-        initializeToken1StoredWord σ I := by
-    unfold initializeToken1StoredWord setAddressOffset0Word
-    rw [u256_land_comm solcAddrMask (initializeToken1MaskedWord I)]
-  have rd3269 := rd3268₀
-  rw [hset1] at rd3269
-  obtain ⟨_, _, rd3270₀⟩ := rd3269.sstore hperm (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3270⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3270⟩ [⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty (initializePostMap σ I) k C := by
-    exact ⟨_, _, by simpa [initializePostMap] using! rd3270₀⟩
-  have rd570 := evm_run rd3270 with [jump (by jump_dest), jumpdest]
-  exact rd570.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, rd570⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_3225
+    (by rd_stack) hperm (by jump_dest) rd3225
+  simp only [rd_block] at rd570
+  rw [hmask, u256_land_comm (UInt256.lnot solcAddrMask), u256_land_comm solcAddrMask,
+    u256_land_comm solcAddrMask] at rd570
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_570 (by rd_stack) rd570
 
 /-- EVM success path for `initialize(address,address)`.
 
@@ -570,37 +456,18 @@ theorem uniswapX_initialize_forbidden {σ A I} {g : Sat256} {sel : UInt256}
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd3139⟩ := uniswapInitializeX_decoded (g := g)
     hsz68 hsize hreach
-  have rd3142 := evm_run rd3139 with [jumpdest, push1 ⟨5⟩]
-  obtain ⟨_, _, rd3143₀⟩ := rd3142.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd3143⟩ : ∃ k C, RD fork uniswapV2PairBytecode I g
-      (initState σ g A I) ⟨3143⟩
-      [initializeFactoryWord σ I, initializeToken1MaskedWord I, initializeToken0MaskedWord I,
-        ⟨570⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [initializeFactoryWord, solcSlotWordAt, solcSlotWord, initState, Stele.EVM.storageLoad,
-        State.lookupAccount] using! rd3143₀⟩
-  have rd3154₀ := evm_run rd3143 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq, push2 ⟨3225⟩]
-  have rd3154 := rd3154₀
-  have hmask :
-      UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask := by
-    decide
-  have hfactoryLeftNe :
-      UInt256.land solcAddrMask (initializeFactoryWord σ I) ≠ uniswapSourceWord I := by
-    intro hbad
-    exact hfactory (by rwa [u256_land_comm] at hbad)
-  have hcallerEqZero :
-      UInt256.eq (UInt256.ofNat I.source.val)
-          (UInt256.land solcAddrMask (initializeFactoryWord σ I)) = ⟨0⟩ := by
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have hcallerEqZero : UInt256.eq (UInt256.ofNat I.source.val)
+      (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+        (UInt256.ofNat 1)) (initializeFactoryWord σ I)) = UInt256.ofNat 0 := by
+    rw [hmask, u256_land_comm]
     change UInt256.eq (uniswapSourceWord I)
-        (UInt256.land solcAddrMask (initializeFactoryWord σ I)) = ⟨0⟩
-    exact u256_eq_of_ne (by intro hbad; exact hfactoryLeftNe hbad.symm)
-  rw [hmask, hcallerEqZero] at rd3154
-  have rd3158 := rd3154.jumpiNT (by decide) (by decide : (⟨0⟩ : UInt256) = ⟨0⟩)
-    (by evm_ov)
-  exact RD.uniswapInitializeForbiddenRevert rd3158
-    (by simp only [List.length_cons, List.length_nil]; norm_num)
+        (UInt256.land (initializeFactoryWord σ I) solcAddrMask) = ⟨0⟩
+    exact u256_eq_of_ne (fun hbad => hfactory hbad.symm)
+  obtain ⟨_, _, rd3158⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_3139_fallthrough
+    (by rd_stack) hcallerEqZero rd3139
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_3158 (by rd_stack) rd3158
 
 /- Success refinement slice for `initialize(address,address)`.
 
@@ -645,7 +512,9 @@ theorem uniswapInitializeBodyCoreOk
   exact (uniswapX_initialize_success (g := Sat256.ofUInt256 g)
       hperm hsz68 hsize hfactory hreach)
     |>.reEquivExecutionGen hcode hdispatch hdecode hbody
-      hAccountsPost (returnEquiv.fallthrough rfl rfl (by native_decide))
+      hAccountsPost (returnEquiv.fallthrough rfl rfl (by
+        simp [initializeTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+          abiTupleHeadSize?]; rfl))
 
 theorem uniswapInitializeBodyCoreRevert_forbidden
     {σ A I} {g : UInt256} {sel : UInt256}
