@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_014
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -32,14 +34,12 @@ theorem uniswapX_decimals {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray decimalsReturnWord) := by
-  simpa [decimalsReturnWord] using
-    RD.uniswapUint8ConstGetterExternal (entry := ⟨941⟩) (routine := ⟨3128⟩)
-      (val := decimalsWord) (width := 1) (op := .PUSH1) hreach
-      uniswap_getter_entry_wf
-      (by
-        unfold decimalsWord Reasoning.Reach.uniswapConstGetterWf
-        repeat' first | apply And.intro | native_decide)
-      (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_941 (by rd_stack) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2PairBlocks.uniswapV2Pair_block_3128 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  exact RD.uniswapReturnUint8_949 r2 (by simp)
 
 theorem uniswapDecode_decimals {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (decimalsTransition.params.map Param.name)
@@ -74,14 +74,8 @@ theorem uniswapDecimalsBodyCore
     rw [decimalsTransition]
     exact returnEquiv_of_encode
       (by
-        simpa [uint8] using! uint8ReturnEncoding decimalsReturnWord (by native_decide))
-  exact (RD.uniswapUint8ConstGetterExternal (g := Sat256.ofUInt256 g)
-      (entry := ⟨941⟩) (routine := ⟨3128⟩) (val := decimalsWord)
-      (width := 1) (op := .PUSH1) hreach uniswap_getter_entry_wf
-      (by
-        unfold decimalsWord Reasoning.Reach.uniswapConstGetterWf
-        repeat' first | apply And.intro | native_decide)
-      (by jump_dest) (by jump_dest)).reEquivExecution
+        simpa [uint8] using! uint8ReturnEncoding decimalsReturnWord (by decide))
+  exact (uniswapX_decimals hreach).reEquivExecution
     hcode hdispatch hdecode hbody henc
 
 /-- `decimals()` body wrapper for top-level routing: selector match supplies decode and reach. -/

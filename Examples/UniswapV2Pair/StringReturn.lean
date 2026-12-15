@@ -43,18 +43,12 @@ theorem uniswapReachNameBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0x06fdde03⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0x06 0xfd 0xde 0x03 ⟨0x06fdde03⟩ (by decide) hsel
-  exact uniswapReachLowestBody 1 (by decide) ⟨572⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => by
-      rw [hword]
-      interval_cases j
-      all_goals native_decide)
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachLow hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_249_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_358_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_370_taken (by rd_stack) (by decide)⟩
 
 /-- Reach the `symbol()` body entry through the optimized dispatcher. -/
 theorem uniswapReachSymbolBody {σ A I} {g : Sat256}
@@ -65,18 +59,13 @@ theorem uniswapReachSymbolBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0x95d89b41⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0x95 0xd8 0x9b 0x41 ⟨0x95d89b41⟩ (by decide) hsel
-  exact uniswapReachHighLowerBody 2 (by decide) ⟨1226⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => by
-      rw [hword]
-      interval_cases j
-      all_goals native_decide)
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachHigh hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_43_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_151_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_163_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_174_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_185_taken (by rd_stack) (by decide)⟩
 
 end UniswapV2Pair

@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_007
+import Examples.UniswapV2Pair.RuntimeBlocks_014
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -38,9 +40,12 @@ theorem uniswapX_price1CumulativeLast {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (price1CumulativeLastWord σ I)) := by
-  exact RD.uniswapWordGetterExternal (entry := ⟨1033⟩) (routine := ⟨3277⟩)
-    (slot := ⟨10⟩) hreach uniswap_word_getter_entry_wf uniswap_word_slot_getter_wf
-    (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_1033 (by rd_stack) h
+  simp only [rd_block] at r1
+  obtain ⟨_, _, r2⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_3277 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  exact RD.uniswapReturnWord861 r2 (by simp)
 
 theorem uniswapDecode_price1CumulativeLast {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (price1CumulativeLastTransition.params.map Param.name)
@@ -72,10 +77,7 @@ theorem uniswapPrice1CumulativeLastBodyCore
       uniswapPrice1CumulativeLastBodyReturns
         (initState σ (Sat256.ofUInt256 g) A I) ∅
         (by simp only [initState]; exact hwv) (by simp)
-  exact uniswapUint256GetterBodyCore (entry := ⟨1033⟩) (routine := ⟨3277⟩) (slot := ⟨10⟩)
-    hcode hdispatch hdecode hreach uniswap_word_getter_entry_wf
-    uniswap_word_slot_getter_wf (by jump_dest) (by rfl)
-    (by simpa [price1CumulativeLastWord] using hbody)
+  exact uniswapUint256GetterBodyCore hcode hdispatch hdecode (uniswapX_price1CumulativeLast hreach) (by rfl) hbody
 
 /-- `price1CumulativeLast()` wrapper: selector match supplies decode and reach. -/
 theorem uniswapPrice1CumulativeLastBody

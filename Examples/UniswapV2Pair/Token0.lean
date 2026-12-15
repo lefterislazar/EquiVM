@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_013
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -40,9 +42,13 @@ theorem uniswapX_token0 {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (token0ReturnWord σ I)) := by
-  exact RD.addressGetterExternal (entry := ⟨817⟩) (routine := ⟨2917⟩)
-    (slot := ⟨6⟩) hreach uniswap_address_getter_entry_wf uniswap_address_slot_getter_wf
-    (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_817 (by rd_stack) h
+  simp only [rd_block] at r1
+  obtain ⟨_, _, r2⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_2917 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  have r3 := RD.uniswapReturnAddress825 r2 (by simp)
+  rwa [uniswapAddressSlotWord_eq] at r3
 
 theorem uniswapDecode_token0 {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (token0Transition.params.map Param.name)
@@ -72,9 +78,7 @@ theorem uniswapToken0BodyCore
       using! uniswapToken0BodyReturns
         (initState σ (Sat256.ofUInt256 g) A I) ∅
         (by simp only [initState]; exact hwv) (by simp)
-  exact uniswapAddressGetterBodyCore (entry := ⟨817⟩) (routine := ⟨2917⟩) (slot := ⟨6⟩)
-    hcode hdispatch hdecode hreach uniswap_address_getter_entry_wf
-    uniswap_address_slot_getter_wf (by jump_dest) (by rfl)
+  exact uniswapAddressGetterBodyCore (slot := ⟨6⟩) hcode hdispatch hdecode (uniswapX_token0 hreach) (by rfl)
     (by simpa [token0ReturnWord] using hbody)
 
 /-- `token0()` body wrapper for top-level routing: selector match supplies decode and reach. -/

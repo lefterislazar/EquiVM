@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_014
 import Examples.UniswapV2Pair.Permit
 import Reasoning.SteleBody
 
@@ -14,7 +16,7 @@ namespace UniswapV2Pair
 
 theorem permitTypehashWord_toBytesBE :
     EVM.Word.toBytesBE permitTypehashWord = permitTypehashBytes := by
-  native_decide
+  decide +kernel
 
 /-- The Stele `PERMIT_TYPEHASH()` body returns the bytes32 literal from Uniswap V2 ERC20. -/
 theorem uniswapPermitTypehashBodyReturns (evm : EVM.State) (locals : Store)
@@ -32,13 +34,12 @@ theorem uniswapX_permitTypehash {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray permitTypehashWord) := by
-  exact RD.uniswapWordConstGetterExternal (entry := ⟨933⟩) (routine := ⟨3092⟩)
-    (val := permitTypehashWord) (width := 32) (op := .PUSH32) hreach
-    uniswap_word_getter_entry_wf
-    (by
-      unfold permitTypehashWord Reasoning.Reach.uniswapConstGetterWf
-      repeat' first | apply And.intro | native_decide)
-    (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_933 (by rd_stack) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2PairBlocks.uniswapV2Pair_block_3092 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  exact RD.uniswapReturnWord861 r2 (by simp)
 
 theorem uniswapDecode_permitTypehash {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (permitTypehashTransition.params.map Param.name)
@@ -90,13 +91,7 @@ theorem uniswapPermitTypehashBodyCore
       (by
         simpa [bytes32, bytes32Width, permitTypehashWord_toBytesBE] using
           bytes32ReturnEncoding permitTypehashWord)
-  exact (RD.uniswapWordConstGetterExternal (g := Sat256.ofUInt256 g)
-      (entry := ⟨933⟩) (routine := ⟨3092⟩) (val := permitTypehashWord)
-      (width := 32) (op := .PUSH32) hreach uniswap_word_getter_entry_wf
-      (by
-        unfold permitTypehashWord Reasoning.Reach.uniswapConstGetterWf
-        repeat' first | apply And.intro | native_decide)
-      (by jump_dest) (by jump_dest)).reEquivExecutionTransport
+  exact (uniswapX_permitTypehash hreach).reEquivExecutionTransport
     hcode hdispatch hdecode hbody rfl henc
 
 /-- `PERMIT_TYPEHASH()` body wrapper for top-level routing: selector match supplies decode and reach. -/

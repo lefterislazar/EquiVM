@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_008
+import Examples.UniswapV2Pair.RuntimeBlocks_020
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -29,13 +31,12 @@ theorem uniswapX_minimumLiquidity {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray minimumLiquidityWord) := by
-  exact RD.uniswapWordConstGetterExternal (entry := ⟨1278⟩) (routine := ⟨5074⟩)
-    (val := minimumLiquidityWord) (width := 2) (op := .PUSH2) hreach
-    uniswap_word_getter_entry_wf
-    (by
-      unfold minimumLiquidityWord Reasoning.Reach.uniswapConstGetterWf
-      repeat' first | apply And.intro | native_decide)
-    (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_1278 (by rd_stack) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2PairBlocks.uniswapV2Pair_block_5074 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  exact RD.uniswapReturnWord861 r2 (by simp)
 
 theorem uniswapDecode_minimumLiquidity {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (minimumLiquidityTransition.params.map Param.name)
@@ -72,14 +73,7 @@ theorem uniswapMinimumLiquidityBodyCore
     rw [minimumLiquidityTransition]
     exact returnEquiv_of_encode
       (by simpa [uint256] using! uint256ReturnEncoding minimumLiquidityWord)
-  exact (RD.uniswapWordConstGetterExternal (g := Sat256.ofUInt256 g)
-      (entry := ⟨1278⟩) (routine := ⟨5074⟩) (val := minimumLiquidityWord)
-      (width := 2) (op := .PUSH2) hreach uniswap_word_getter_entry_wf
-      (by
-        unfold minimumLiquidityWord Reasoning.Reach.uniswapConstGetterWf
-        repeat' first | apply And.intro | native_decide)
-      (by jump_dest)
-      (by jump_dest)).reEquivExecution
+  exact (uniswapX_minimumLiquidity hreach).reEquivExecution
     hcode hdispatch hdecode hbody henc
 
 /-- `MINIMUM_LIQUIDITY()` body wrapper for top-level routing: selector match supplies decode and reach. -/

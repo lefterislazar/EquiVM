@@ -953,7 +953,11 @@ def cmd_blocks(args: argparse.Namespace) -> int:
         creation = bytecode_io.contract_code(directory, creation=True)
         disassembly = (rd.directory_disassembly(directory, module, creation, creation=True)
                        if not args.no_disassembly else None)
-        units = rd.generate_unit_records(creation, f"{prefix}Creation", f"{qual}{prefix}CreationBytecode",
+        # The runtime copied out by the constructor follows the initcode; the constructor never
+        # runs it, so only the initcode before it is summarised (unless --creation-all).
+        start = creation.find(runtime) if runtime else -1
+        executed = creation if args.creation_all or start <= 0 else creation[:start]
+        units = rd.generate_unit_records(executed, f"{prefix}Creation", f"{qual}{prefix}CreationBytecode",
                                          False, False, args.max_summary_instructions, True, None, None, False,
                                          disassembly=disassembly)
         paths = rd.write_outputs(directory / "CreationBlocks.lean", f"{prefix}Creation",
@@ -1191,6 +1195,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--shard-size", type=int, default=20)
         p.add_argument("--max-summary-instructions", type=int, default=rd.MAX_SUMMARY_INSTRUCTIONS)
         p.add_argument("--no-creation", action="store_true")
+        p.add_argument("--creation-all", action="store_true",
+                       help="also summarise the runtime bytes embedded in the creation code")
         p.add_argument("--no-disassembly", action="store_true",
                        help="decode by tactics (native_decide) even when Bytecode.lean / "
                             "CreationBytecode.lean are written by gen_bytecode.py")

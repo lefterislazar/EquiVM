@@ -1,4 +1,6 @@
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_014
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -37,9 +39,12 @@ theorem uniswapX_domainSeparator {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (domainSeparatorWord σ I)) := by
-  exact RD.uniswapWordGetterExternal (entry := ⟨971⟩) (routine := ⟨3133⟩)
-    (slot := ⟨3⟩) hreach uniswap_word_getter_entry_wf uniswap_word_slot_getter_wf
-    (by jump_dest) (by jump_dest)
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_971 (by rd_stack) h
+  simp only [rd_block] at r1
+  obtain ⟨_, _, r2⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_3133 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block] at r2
+  exact RD.uniswapReturnWord861 r2 (by simp)
 
 theorem uniswapDecode_domainSeparator {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     config.externalABI.decodeCalldata? (domainSeparatorTransition.params.map Param.name)
@@ -72,10 +77,7 @@ theorem uniswapDomainSeparatorBodyCore
       uniswapDomainSeparatorBodyReturns
         (initState σ (Sat256.ofUInt256 g) A I) ∅
         (by simp only [initState]; exact hwv) (by simp)
-  exact uniswapBytes32GetterBodyCore (entry := ⟨971⟩) (routine := ⟨3133⟩) (slot := ⟨3⟩)
-    hcode hdispatch hdecode hreach uniswap_word_getter_entry_wf
-    uniswap_word_slot_getter_wf (by jump_dest) (by rfl)
-    (by simpa [domainSeparatorWord] using hbody)
+  exact uniswapBytes32GetterBodyCore hcode hdispatch hdecode (uniswapX_domainSeparator hreach) (by rfl) hbody
 
 /-- `DOMAIN_SEPARATOR()` body wrapper for top-level routing: selector match supplies decode and reach. -/
 theorem uniswapDomainSeparatorBody

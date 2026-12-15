@@ -23,15 +23,11 @@ theorem uniswapReachSwapBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0x022c0d9f⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0x02 0x2c 0x0d 0x9f ⟨0x022c0d9f⟩ (by decide) hsel
-  exact uniswapReachLowestBody 0 (by decide) ⟨430⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => False.elim ((Nat.not_lt_zero j) hj))
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachLow hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_249_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_358_taken (by rd_stack) (by decide)⟩
 
 /-- Reach the `mint(address)` body entry through the optimized dispatcher. -/
 theorem uniswapReachMintBody {σ A I} {g : Sat256}
@@ -42,16 +38,12 @@ theorem uniswapReachMintBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0x6a627842⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0x6a 0x62 0x78 0x42 ⟨0x6a627842⟩ (by decide) hsel
-  exact uniswapReachHighLowestBody 0 (by decide) ⟨1041⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => False.elim ((Nat.not_lt_zero j) hj))
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachHigh hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_43_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_151_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_211_taken (by rd_stack) (by decide)⟩
 
 /-- Reach the `burn(address)` body entry through the optimized dispatcher. -/
 theorem uniswapReachBurnBody {σ A I} {g : Sat256}
@@ -62,19 +54,13 @@ theorem uniswapReachBurnBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0x89afcb44⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0x89 0xaf 0xcb 0x44 ⟨0x89afcb44⟩ (by decide) hsel
-  exact uniswapReachHighLowerBody 1 (by decide) ⟨1163⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => by
-      rw [hword]
-      interval_cases j
-      all_goals decide)
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachHigh hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_43_taken (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_151_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_163_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_174_taken (by rd_stack) (by decide)⟩
 
 /-- Reach the `permit(address,address,uint256,uint256,uint8,bytes32,bytes32)` body entry through
     the optimized dispatcher. -/
@@ -86,18 +72,12 @@ theorem uniswapReachPermitBody {σ A I} {g : Sat256}
         [uniswapSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   have hword : uniswapSelWord I = ⟨0xd505accf⟩ :=
     uniswapSelWord_eq_of_beq I hsz 0xd5 0x05 0xac 0xcf ⟨0xd505accf⟩ (by decide) hsel
-  exact uniswapReachHighUpperBody 1 (by decide) ⟨1340⟩ hcode hwv hsz hsize
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (by rw [hword]; decide)
-    (fun j hj => by
-      rw [hword]
-      interval_cases j
-      all_goals decide)
-    (by
-      rw [hword]
-      decide)
-    (by jump_dest)
-    (by decide)
+  obtain ⟨_, _, r⟩ := uniswapReachHigh hcode hwv hsz hsize (by rw [hword]; decide)
+  rw [hword] at r ⊢
+  exact ⟨_, _, r
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_43_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_54_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_65_fallthrough (by rd_stack) (by decide)
+    |> uniswapV2PairBlocks.uniswapV2Pair_block_76_taken (by rd_stack) (by decide)⟩
 
 end UniswapV2Pair
