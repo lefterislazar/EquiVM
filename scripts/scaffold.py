@@ -964,6 +964,27 @@ def cmd_blocks(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_segments(args: argparse.Namespace) -> int:
+    """`RuntimeSegments.lean`: summaries of the given sub-ranges of runtime blocks."""
+    directory: Path = args.dir
+    name = contract_name(directory, args.contract)
+    module = args.module or default_module(directory)
+    namespace = args.namespace or module
+    prefix = args.prefix or lower_camel(name)
+    cns = namespace if args.constant_namespace is None else args.constant_namespace
+    qual = f"{cns}." if cns else ""
+    runtime = bytecode_io.contract_code(directory)
+    disassembly = rd.directory_disassembly(directory, module, runtime)
+    command = " ".join(["scripts/scaffold.py segments", "--dir", rel_to_root(directory),
+                        "--contract", name, "--prefix", prefix,
+                        "--constant-namespace", repr(cns) if not cns else cns]
+                       + [r for spec in args.range for r in ("--range", spec)])
+    text = rd.render_segments_module(prefix, name, f"{qual}{prefix}Bytecode", f"{module}.Bytecode",
+                                     runtime, args.range, disassembly, command)
+    write_file(directory / "RuntimeSegments.lean", text, args.force)
+    return 0
+
+
 # --------------------------------------------------------------------------------------------
 # check
 
@@ -1177,6 +1198,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("compile", help="run solc and write the artifacts"); common(p); compile_args(p)
     p = sub.add_parser("lean", help="write the bytecode files (Bytecode, CreationBytecode), Selectors, Immutables"); common(p); lean_args(p)
     p = sub.add_parser("blocks", help="generate block summaries"); common(p); lean_args(p); blocks_args(p)
+    p = sub.add_parser("segments", help="summaries of sub-ranges of runtime blocks (RuntimeSegments.lean)")
+    common(p); lean_args(p)
+    p.add_argument("--range", action="append", required=True,
+                   help="start:end[:taken|fallthrough], the instruction range [start, end) (repeatable)")
     p = sub.add_parser("check", help="verify artifacts against the Lean files"); common(p); lean_args(p)
     p = sub.add_parser("difftest", help="write DiffTarget.lean and the suite registry"); common(p); lean_args(p); difftest_args(p)
     p = sub.add_parser("all", help="compile, lean, difftest, blocks, check"); common(p); compile_args(p); lean_args(p); difftest_args(p); blocks_args(p)
@@ -1189,6 +1214,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_lean(args)
     if args.command == "blocks":
         return cmd_blocks(args)
+    if args.command == "segments":
+        return cmd_segments(args)
     if args.command == "check":
         return cmd_check(args)
     if args.command == "difftest":

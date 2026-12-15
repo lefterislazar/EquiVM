@@ -259,9 +259,9 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(rd.bytecode_imports(tiny, module, creation=True),
                          [f"{module}.CreationBytecode"])
         # a directory without the file has no disassembly and nothing to import
-        empty = root / "Examples/CtorStore"
-        self.assertIsNone(rd.directory_disassembly(empty, "Examples.CtorStore", b"", creation=True))
-        self.assertEqual(rd.bytecode_imports(empty, "Examples.CtorStore", creation=True), [])
+        empty = root / "Examples/Truth"
+        self.assertIsNone(rd.directory_disassembly(empty, "Examples.Truth", b"", creation=True))
+        self.assertEqual(rd.bytecode_imports(empty, "Examples.Truth", creation=True), [])
         # the command line's `--disassembly <module>` reads the namespace from the file
         self.assertEqual(rd.disassembly_of_module(f"{module}.Bytecode", runtime).module,
                          f"{module}.Bytecode")
