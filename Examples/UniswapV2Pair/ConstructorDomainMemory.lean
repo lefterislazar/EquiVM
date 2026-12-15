@@ -14,7 +14,7 @@ def constructorDomainDataMem (typeHash chainWord thisWord : UInt256) : ByteArray
 theorem constructorDomainDataMem_size (typeHash chainWord thisWord : UInt256) :
     (constructorDomainDataMem typeHash chainWord thisWord).size = 448 := by
   apply writeCascade_size_of_base _ _ constructorLiteralMem_size
-  · simp only [WriteGapsOk]; native_decide
+  · ctor_gaps
   · rfl
 
 theorem constructorDomainDataMem_read64 (typeHash chainWord thisWord : UInt256) :
@@ -22,7 +22,7 @@ theorem constructorDomainDataMem_read64 (typeHash chainWord thisWord : UInt256) 
       (⟨256⟩ : UInt256).toByteArray := by
   unfold constructorDomainDataMem
   rw [writeCascade_read_preserved_of_base _ _ constructorLiteralMem_size
-    (by simp only [WindowDisjointFromWrites]; native_decide)]
+    (by ctor_gaps)]
   exact constructorLiteralMem_read64
 
 theorem constructorDomainDataMem_eq (typeHash chainWord thisWord : UInt256) :
@@ -33,31 +33,31 @@ theorem constructorDomainDataMem_eq (typeHash chainWord thisWord : UInt256) :
   simp only [constructorDomainDataMem, writeCascade, Reasoning.Theory.writeWord]
   rw [toByteArray_write_eq _ _ 288
     (by rw [constructorLiteralMem_size]; decide)
-    (by rw [constructorLiteralMem_size]; native_decide)]
+    (by rw [constructorLiteralMem_size]; exact lt_usize _ (by decide))]
   rw [toByteArray_write_eq _ _ 320
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
       constructorLiteralMem_size]; decide)
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
-      constructorLiteralMem_size]; native_decide)]
+      constructorLiteralMem_size]; exact lt_usize _ (by decide))]
   rw [toByteArray_write_eq _ _ 352
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
       constructorLiteralMem_size]; decide)
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
-      constructorLiteralMem_size]; native_decide)]
+      constructorLiteralMem_size]; exact lt_usize _ (by decide))]
   rw [toByteArray_write_eq _ _ 384
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
       constructorLiteralMem_size]; decide)
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
-      constructorLiteralMem_size]; native_decide)]
+      constructorLiteralMem_size]; exact lt_usize _ (by decide))]
   rw [toByteArray_write_eq _ _ 416
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
       constructorLiteralMem_size]; decide)
     (by simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
-      constructorLiteralMem_size]; native_decide)]
+      constructorLiteralMem_size]; exact lt_usize _ (by decide))]
   simp only [ByteArray.size_append, ByteArray_zeroes_size, toByteArray_size,
     constructorLiteralMem_size]
   change _ ++ ByteArray.zeroes 0 ++ thisWord.toByteArray = _
-  simp only [show ByteArray.zeroes 0 = ByteArray.empty by native_decide, ByteArray.append_empty]
+  simp only [show ByteArray.zeroes 0 = ByteArray.empty from zeroes_zero rfl, ByteArray.append_empty]
 
 def constructorDomainBytes (typeHash chainWord thisWord : UInt256) : ByteArray :=
   typeHash.toByteArray ++ constructorNameHashWord.toByteArray ++
@@ -85,7 +85,7 @@ def constructorDomainMem (typeHash chainWord thisWord : UInt256) : ByteArray :=
 theorem constructorDomainMem_size (typeHash chainWord thisWord : UInt256) :
     (constructorDomainMem typeHash chainWord thisWord).size = 448 := by
   apply writeCascade_size_of_base _ _ (constructorDomainDataMem_size typeHash chainWord thisWord)
-  · simp only [WriteGapsOk]; native_decide
+  · ctor_gaps
   · rfl
 
 theorem constructorDomainMem_read288 (typeHash chainWord thisWord : UInt256) :
@@ -93,7 +93,7 @@ theorem constructorDomainMem_read288 (typeHash chainWord thisWord : UInt256) :
       constructorDomainBytes typeHash chainWord thisWord := by
   unfold constructorDomainMem
   rw [writeCascade_read_preserved_len _ _ _ _
-    (by rw [constructorDomainDataMem_size]; simp only [WindowDisjointFromWrites]; native_decide)
+    (by rw [constructorDomainDataMem_size]; ctor_gaps)
     (by decide) (by decide)]
   exact constructorDomainDataMem_read288 typeHash chainWord thisWord
 
@@ -102,6 +102,6 @@ theorem constructorDomainMem_read256 (typeHash chainWord thisWord : UInt256) :
       (⟨160⟩ : UInt256).toByteArray := by
   exact writeCascade_read_word_of_head_of_base _ _ _
     (constructorDomainDataMem_size typeHash chainWord thisWord)
-    (by native_decide) (by simp only [WindowDisjointFromWrites]; native_decide)
+    (lt_usize _ (by decide)) (by ctor_gaps)
 
 end UniswapV2Pair

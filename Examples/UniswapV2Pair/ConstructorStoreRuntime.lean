@@ -24,14 +24,14 @@ theorem RD.uniswapConstructorStoreAndReturn {g : Sat256} {s0 : State} {I : Execu
     (hperm : I.perm = true) (hov : R.length + 8 ≤ 1024) :
     RDret fork uniswapV2PairInitcode g s0 (constructorStoredAccountMap σ I domainHash)
       uniswapV2PairBytecode := by
-  have rd227 := evm_run rd225 with [push1 ⟨3⟩]
-  obtain ⟨_, _, rd228⟩ := rd227.sstore hperm (by native_decide) (by evm_ov)
-  have rd232 := evm_run rd228 with [pop, push1 ⟨5⟩, dup1]
-  obtain ⟨_, _, rd233⟩ := rd232.sload (by native_decide) (by evm_ov)
-  have rd246 := evm_run rd233 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, not, and,
+  have rd227 := ctor_run rd225 with [push1 ⟨3⟩]
+  obtain ⟨_, _, rd228⟩ := rd227.sstore hperm (by ctor_decode) (by evm_ov)
+  have rd232 := ctor_run rd228 with [pop, push1 ⟨5⟩, dup1]
+  obtain ⟨_, _, rd233⟩ := rd232.sload (by ctor_decode) (by evm_ov)
+  have rd246 := ctor_run rd233 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, not, and,
     caller, or, swap1]
   have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask := by
-    native_decide
+    decide
   rw [hmask] at rd246
   have hstored : UInt256.lor (uniswapSourceWord I)
       (UInt256.land (UInt256.lnot solcAddrMask)
@@ -42,15 +42,15 @@ theorem RD.uniswapConstructorStoreAndReturn {g : Sat256} {s0 : State} {I : Execu
       u256_lor_comm, u256_land_comm]
   dsimp only [uniswapSourceWord, solcSourceWord, solcSlotWordAt, solcSlotWord] at hstored
   rw [hstored] at rd246
-  obtain ⟨_, _, rd247⟩ := rd246.sstore hperm (by native_decide) (by evm_ov)
-  have rd256 := evm_run rd247 with [push2 ⟨8833⟩, dup1, push2 ⟨261⟩, push1 ⟨0⟩]
-  have rd257 := RD.codecopyAny rd256 (by native_decide) (by evm_ov)
-  have rd259 := evm_run rd257 with [push1 ⟨0⟩]
-  apply RD.ret 0 uniswapV2PairBytecode rd259 (by native_decide) ?_ ?_ (by evm_ov)
-  · simp only [M]
-    native_decide
+  obtain ⟨_, _, rd247⟩ := rd246.sstore hperm (by ctor_decode) (by evm_ov)
+  have rd256 := ctor_run rd247 with [push2 ⟨8833⟩, dup1, push2 ⟨261⟩, push1 ⟨0⟩]
+  have rd257 := RD.codecopyAny rd256 (by ctor_decode) (by evm_ov)
+  have rd259 := ctor_run rd257 with [push1 ⟨0⟩]
+  apply RD.ret 0 uniswapV2PairBytecode rd259 (by ctor_decode) ?_ ?_ (by evm_ov)
+  · decide
   · change (uniswapV2PairInitcode.write 261 mem 0 8833).readWithPadding 0 8833 = _
-    rw [write0_read_back_from_gen _ _ _ _ (by decide) (by native_decide) (by decide)]
-    native_decide
+    rw [write0_read_back_from_gen _ _ _ _ (by decide) (by rw [uniswapV2PairInitcode_size]; decide)
+      (by decide)]
+    exact uniswapV2PairInitcode_extract_runtime
 
 end UniswapV2Pair

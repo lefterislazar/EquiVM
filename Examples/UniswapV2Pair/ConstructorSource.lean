@@ -28,7 +28,7 @@ theorem constructorAssignDomain (evm : EVM.State) :
     (er := { base := "DOMAIN_SEPARATOR", steps := [] }) (loc := bytes32Loc ⟨3⟩)
   · simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
   · simp only [evalStorageRef, evalStorageRefSteps, domainSeparatorRef, EvalResult.bind, bind, pure]
-  · native_decide
+  · decide
   · rfl
   · simpa [bytes32Loc, Reasoning.Theory.bytes32Loc] using!
       (storageLocStore_bytes32 evm _ _ _ (valueToWord_bytes32_word _))
@@ -42,7 +42,7 @@ theorem constructorAssignFactory (evm : EVM.State) :
     (er := { base := "factory", steps := [] }) (loc := addrLoc ⟨5⟩)
   · simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
   · simp only [evalStorageRef, evalStorageRefSteps, factoryRef, EvalResult.bind, bind, pure]
-  · native_decide
+  · decide
   · rfl
   · rw [← uniswapSource_ofNat evm.executionEnv]
     exact storageLocStore_address_offset0 evm _ _ (uniswapSourceWord_canonical _)
