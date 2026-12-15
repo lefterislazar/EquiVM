@@ -62,70 +62,13 @@ theorem skimSecondSafeTransferDynamicRetEnd_toNat (out : ByteArray)
   simpa [skimSecondSafeTransferDynamicRetEnd] using!
     skimSecondSafeTransferDynamicBasePtr_add_toNat out 232 houtSize (by norm_num)
 
-theorem skimSecondSafeTransferDynamicBasePtr_add64_add36 (out : ByteArray) :
-    skimSecondSafeTransferDynamicBasePtr out + (⟨64⟩ : UInt256) + ⟨36⟩ =
-      skimSecondSafeTransferDynamicBasePtr out + ⟨100⟩ := by
-  rw [u256_add_assoc]
-  rw [show (⟨64⟩ : UInt256) + ⟨36⟩ = ⟨100⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicBasePtr_add64_add68 (out : ByteArray) :
-    skimSecondSafeTransferDynamicBasePtr out + (⟨64⟩ : UInt256) + ⟨68⟩ =
-      skimSecondSafeTransferDynamicBasePtr out + ⟨132⟩ := by
-  rw [u256_add_assoc]
-  rw [show (⟨64⟩ : UInt256) + ⟨68⟩ = ⟨132⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicBasePtr_add96_add32 (out : ByteArray) :
-    (⟨32⟩ : UInt256) + (skimSecondSafeTransferDynamicBasePtr out + ⟨96⟩) =
-      skimSecondSafeTransferDynamicBasePtr out + ⟨128⟩ := by
-  rw [u256_add_comm (⟨32⟩ : UInt256) _]
-  rw [u256_add_assoc]
-  rw [show (⟨96⟩ : UInt256) + ⟨32⟩ = ⟨128⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicBasePtr_add128_add32 (out : ByteArray) :
-    (⟨32⟩ : UInt256) + (skimSecondSafeTransferDynamicBasePtr out + ⟨128⟩) =
-      skimSecondSafeTransferDynamicBasePtr out + ⟨160⟩ := by
-  rw [u256_add_comm (⟨32⟩ : UInt256) _]
-  rw [u256_add_assoc]
-  rw [show (⟨128⟩ : UInt256) + ⟨32⟩ = ⟨160⟩ by native_decide]
-
 theorem skimSecondSafeTransferDynamicCallPtr_add32 (out : ByteArray) :
     (⟨32⟩ : UInt256) + skimSecondSafeTransferDynamicCallPtr out =
       skimSecondSafeTransferDynamicRetPtr out := by
   rw [skimSecondSafeTransferDynamicCallPtr, skimSecondSafeTransferDynamicRetPtr]
   rw [u256_add_comm (⟨32⟩ : UInt256) _]
   rw [u256_add_assoc]
-  rw [show (⟨164⟩ : UInt256) + ⟨32⟩ = ⟨196⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicRetPtr_add32 (out : ByteArray) :
-    (⟨32⟩ : UInt256) + skimSecondSafeTransferDynamicRetPtr out =
-      skimSecondSafeTransferDynamicBasePtr out + ⟨228⟩ := by
-  rw [skimSecondSafeTransferDynamicRetPtr]
-  rw [u256_add_comm (⟨32⟩ : UInt256) _]
-  rw [u256_add_assoc]
-  rw [show (⟨196⟩ : UInt256) + ⟨32⟩ = ⟨228⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicCallPtr_add68 (out : ByteArray) :
-    (⟨68⟩ : UInt256) + skimSecondSafeTransferDynamicCallPtr out =
-      skimSecondSafeTransferDynamicRetEnd out := by
-  rw [skimSecondSafeTransferDynamicCallPtr, skimSecondSafeTransferDynamicRetEnd]
-  rw [u256_add_comm (⟨68⟩ : UInt256) _]
-  rw [u256_add_assoc]
-  rw [show (⟨164⟩ : UInt256) + ⟨68⟩ = ⟨232⟩ by native_decide]
-
-theorem skimSecondSafeTransferDynamicRetEnd_sub_callPtr (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-      UInt256.sub (skimSecondSafeTransferDynamicRetEnd out)
-        (skimSecondSafeTransferDynamicCallPtr out) =
-      ⟨68⟩ := by
-  apply u256_inj
-  rw [usub_toNat]
-  · rw [skimSecondSafeTransferDynamicRetEnd_toNat out houtSize,
-      skimSecondSafeTransferDynamicCallPtr_toNat out houtSize]
-    rw [show (⟨68⟩ : UInt256).toNat = 68 from rfl]
-    omega
-  · rw [skimSecondSafeTransferDynamicRetEnd_toNat out houtSize,
-      skimSecondSafeTransferDynamicCallPtr_toNat out houtSize]
-    omega
+  rw [show (⟨164⟩ : UInt256) + ⟨32⟩ = ⟨196⟩ by skim_nd]
 
 def skimSecondSafeTransferDynamicWords0 (out1 : ByteArray) : UInt256 :=
   skimSecondBalanceDynamicStaticcallWords out1
@@ -154,7 +97,6 @@ def skimSecondSafeTransferDynamicWordsCall2 (out1 : ByteArray) : UInt256 :=
   UInt256.ofNat (MachineState.M (skimSecondSafeTransferDynamicWordsCall1 out1).toNat
     (skimSecondSafeTransferDynamicBasePtr out1 + ⟨228⟩).toNat 32)
 
-
 theorem skimSecondSafeTransferDynamicBasePtr_window_lt (out : ByteArray)
     (n len : Nat) (houtSize : out.size < 2 ^ 255) (hn : n ≤ 512)
     (hlen : len ≤ 512) :
@@ -164,7 +106,6 @@ theorem skimSecondSafeTransferDynamicBasePtr_window_lt (out : ByteArray)
   have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_le out houtSize
   have hcap : 2 ^ 255 + 1410 < UInt256.size := by norm_num [UInt256.size]
   omega
-
 
 theorem skimSecondBalanceDynamicStaticcallWords_mload64_ptr_same (out : ByteArray)
     (houtSize : out.size < 2 ^ 255) :
@@ -248,7 +189,7 @@ theorem skimSafeTransferReturnDataRounded_ge (out : ByteArray)
       (UInt256.lnot ⟨31⟩).toNat) % UInt256.size
   rw [hsum]
   have hlnot : (UInt256.lnot ⟨31⟩).toNat = 2 ^ 256 - 2 ^ 5 := by
-    native_decide
+    skim_nd
   change out.size ≤ (Nat.land (out.size + 63) (UInt256.lnot ⟨31⟩).toNat) %
     UInt256.size
   rw [hlnot]
@@ -291,7 +232,7 @@ theorem skimSafeTransferReturnDataRounded_nonempty_ge64 (out : ByteArray)
       (UInt256.lnot ⟨31⟩).toNat) % UInt256.size
   rw [hsum]
   have hlnot : (UInt256.lnot ⟨31⟩).toNat = 2 ^ 256 - 2 ^ 5 := by
-    native_decide
+    skim_nd
   change 64 ≤ (Nat.land (out.size + 63) (UInt256.lnot ⟨31⟩).toNat) %
     UInt256.size
   rw [hlnot]
@@ -341,7 +282,6 @@ theorem skimSafeTransferReturnDataMem_size_le_ptr_add32
     omega
   · rw [hptr]
     omega
-
 
 theorem skimSecondSafeTransferDynamicWords0_mul32_lt (out : ByteArray)
     (houtSize : out.size < 2 ^ 255) :
@@ -530,34 +470,6 @@ theorem skimSecondSafeTransferDynamicMem0_size_ge96
       ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
   omega
 
-theorem skimSecondSafeTransferDynamicMem0_read64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (skimSecondSafeTransferDynamicMem0 self o toWord prevValue out1 out2).readWithPadding
-        64 32 =
-      UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩) := by
-  unfold skimSecondSafeTransferDynamicMem0
-  rw [write32_read_back _ _ 64 (by rw [toByteArray_size])
-      (by
-        have hsize :=
-          skimSecondBalanceDynamicStaticcallMem_size_ge_ptr_add32_of_size_ge
-            self toWord prevValue ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-        have hsize' :
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 32 ≤
-              (skimSecondBalanceDynamicStaticcallMem self o toWord prevValue out1 out2).size := by
-          simpa [skimSecondSafeTransferDynamicBasePtr] using hsize
-        have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-        omega)]
-  rw [show (UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩)).extract
-      0 32 =
-      UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩) by
-    rw [show 32 =
-      (UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩)).size by
-      rw [toByteArray_size]]
-    exact byteArray_extract_self _]
-
 def skimSecondSafeTransferDynamicMem1
     (self : UInt256) (o : ByteArray) (toWord prevValue : UInt256)
     (out1 out2 : ByteArray) : ByteArray :=
@@ -571,52 +483,6 @@ def skimSecondSafeTransferDynamicMem2
   (UInt256.toByteArray skimSafeTransferSignatureWord).write 0
     (skimSecondSafeTransferDynamicMem1 self o toWord prevValue out1 out2)
     (skimSecondSafeTransferDynamicBasePtr out1 + ⟨32⟩).toNat 32
-
-theorem skimSecondSafeTransferDynamicMem2_read64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (skimSecondSafeTransferDynamicMem2 self o toWord prevValue out1 out2).readWithPadding
-        64 32 =
-      UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩) := by
-  unfold skimSecondSafeTransferDynamicMem2
-  rw [write32_read_below _ _ (skimSecondSafeTransferDynamicBasePtr out1 + ⟨32⟩).toNat
-      64 (by rw [toByteArray_size])]
-  · unfold skimSecondSafeTransferDynamicMem1
-    rw [write32_read_below _ _ (skimSecondSafeTransferDynamicBasePtr out1).toNat
-        64 (by rw [toByteArray_size])]
-    · exact skimSecondSafeTransferDynamicMem0_read64 self toWord prevValue
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    · have hbase :=
-        skimSecondSafeTransferDynamicMem0_size_ge_base_add32 self toWord prevValue
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      omega
-    · have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      omega
-  · unfold skimSecondSafeTransferDynamicMem1
-    have hptr32 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨32⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 32 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 32 hout1Size (by norm_num)
-    rw [hptr32]
-    exact toByteArray_write_size_ge_off_add32 (⟨25⟩ : UInt256)
-      (skimSecondSafeTransferDynamicMem0 self o toWord prevValue out1 out2)
-      (skimSecondSafeTransferDynamicBasePtr out1).toNat
-      (by
-        have hbase :=
-          skimSecondSafeTransferDynamicMem0_size_ge_base_add32 self toWord prevValue
-            ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-        exact lt_usize _ (by omega))
-  · have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-    have hptr32 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨32⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 32 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 32 hout1Size (by norm_num)
-    rw [hptr32]
-    omega
 
 theorem skimSecondSafeTransferDynamicMem2_size_ge_base_add64
     (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
@@ -648,43 +514,6 @@ theorem skimSecondSafeTransferDynamicMem2_size_ge_base_add64
                 ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
             exact lt_usize _ (by omega))
       exact lt_usize _ (by omega))
-
-theorem skimSecondSafeTransferDynamicWordsMem2_mload64_same (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    UInt256.ofNat (MachineState.M (skimSecondSafeTransferDynamicWordsMem2 out).toNat
-      (⟨64⟩ : UInt256).toNat 32) =
-      skimSecondSafeTransferDynamicWordsMem2 out :=
-  UInt256_mload64_same_of_toNat_ge13 _
-    (skimSecondSafeTransferDynamicWordsMem2_toNat_ge13 out houtSize)
-
-theorem skimSecondSafeTransferDynamicMem2_mload64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (skimSecondSafeTransferDynamicMem2 self o toWord prevValue out1 out2).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSecondSafeTransferDynamicMem2 self o toWord prevValue out1 out2).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32))) =
-      skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩ := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (⟨64⟩ : UInt256))
-    (v := skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩)
-    (by
-      have hsize :=
-        skimSecondSafeTransferDynamicMem2_size_ge_base_add64 self toWord prevValue
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      change 64 < (skimSecondSafeTransferDynamicMem2 self o toWord prevValue out1 out2).size
-      omega)
-    (by
-      simpa [show (⟨64⟩ : UInt256).toNat = 64 from rfl] using
-        skimSecondSafeTransferDynamicMem2_read64 self toWord prevValue
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
 
 def skimSecondSafeTransferDynamicMem3
     (self : UInt256) (o : ByteArray) (toWord prevValue : UInt256)
@@ -746,108 +575,6 @@ theorem skimSecondSafeTransferDynamicMem4_size_ge_base_add164
         skimSecondSafeTransferDynamicMem3_size_ge_base_add132 self toWord prevValue
           ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
       exact lt_usize _ (by omega))
-
-theorem skimSecondSafeTransferDynamicMem4_read64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (skimSecondSafeTransferDynamicMem4 self o toWord prevValue out1 out2 value).readWithPadding
-        64 32 =
-      UInt256.toByteArray (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩) := by
-  unfold skimSecondSafeTransferDynamicMem4
-  rw [toByteArray_write_read_below_of_gap value _
-      (skimSecondSafeTransferDynamicBasePtr out1 + ⟨132⟩).toNat 64]
-  · unfold skimSecondSafeTransferDynamicMem3
-    rw [toByteArray_write_read_below_of_gap (UInt256.land solcAddrMask toWord) _
-        (skimSecondSafeTransferDynamicBasePtr out1 + ⟨100⟩).toNat 64]
-    · exact skimSecondSafeTransferDynamicMem2_read64 self toWord prevValue
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    · have hsize :=
-        skimSecondSafeTransferDynamicMem2_size_ge_base_add64 self toWord prevValue
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      omega
-    · have h100 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨100⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 100 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 100 hout1Size (by norm_num)
-      rw [h100]
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      omega
-    · have h100 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨100⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 100 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 100 hout1Size (by norm_num)
-      rw [h100]
-      have hsize :=
-        skimSecondSafeTransferDynamicMem2_size_ge_base_add64 self toWord prevValue
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      exact lt_usize _ (by omega)
-  · have hsize :=
-      skimSecondSafeTransferDynamicMem3_size_ge_base_add132 self toWord prevValue
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-    omega
-  · have h132 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨132⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 132 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 132 hout1Size (by norm_num)
-    rw [h132]
-    have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-    omega
-  · have h132 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨132⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 132 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 132 hout1Size (by norm_num)
-    rw [h132]
-    have hsize :=
-      skimSecondSafeTransferDynamicMem3_size_ge_base_add132 self toWord prevValue
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    exact lt_usize _ (by omega)
-
-theorem skimSecondSafeTransferDynamicWordsMem4_mload64_same (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    UInt256.ofNat (MachineState.M (skimSecondSafeTransferDynamicWordsMem4 out).toNat
-      (⟨64⟩ : UInt256).toNat 32) =
-      skimSecondSafeTransferDynamicWordsMem4 out :=
-  UInt256_mload64_same_of_toNat_ge13 _
-    (skimSecondSafeTransferDynamicWordsMem4_toNat_ge13 out houtSize)
-
-theorem skimSecondSafeTransferDynamicMem4_mload64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (skimSecondSafeTransferDynamicMem4 self o toWord prevValue out1 out2 value).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSecondSafeTransferDynamicMem4 self o toWord prevValue out1 out2 value).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32))) =
-      skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩ := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (⟨64⟩ : UInt256))
-    (v := skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩)
-    (by
-      have hsize :=
-        skimSecondSafeTransferDynamicMem4_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      change 64 < (skimSecondSafeTransferDynamicMem4 self o toWord prevValue out1 out2 value).size
-      omega)
-    (by
-      simpa [show (⟨64⟩ : UInt256).toNat = 64 from rfl] using
-        skimSecondSafeTransferDynamicMem4_read64 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
 
 def skimSecondSafeTransferDynamicMem5
     (self : UInt256) (o : ByteArray) (toWord prevValue : UInt256)
@@ -917,42 +644,6 @@ theorem skimSecondSafeTransferDynamicMem6_size_ge_base_add164
     have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
     omega
 
-theorem skimSecondSafeTransferDynamicWordsMem4_cover_base96 (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    (skimSecondSafeTransferDynamicBasePtr out + (⟨96⟩ : UInt256)).toNat + 32 ≤
-      (skimSecondSafeTransferDynamicWordsMem4 out).toNat * 32 := by
-  have hcover132 :
-      (skimSecondSafeTransferDynamicBasePtr out + (⟨132⟩ : UInt256)).toNat + 32 ≤
-        (skimSecondSafeTransferDynamicWordsMem4 out).toNat * 32 := by
-    unfold skimSecondSafeTransferDynamicWordsMem4
-    exact UInt256_ofNat_M_covers _ _
-      (skimSecondSafeTransferDynamicWordsMem3_mul32_lt out houtSize)
-      (by
-        simpa using! skimSecondSafeTransferDynamicBasePtr_window_lt out 132 32
-          houtSize (by norm_num) (by norm_num))
-  have h96 :
-      (skimSecondSafeTransferDynamicBasePtr out + (⟨96⟩ : UInt256)).toNat =
-        (skimSecondSafeTransferDynamicBasePtr out).toNat + 96 := by
-    simpa using!
-      skimSecondSafeTransferDynamicBasePtr_add_toNat out 96 houtSize (by norm_num)
-  have h132 :
-      (skimSecondSafeTransferDynamicBasePtr out + (⟨132⟩ : UInt256)).toNat =
-        (skimSecondSafeTransferDynamicBasePtr out).toNat + 132 := by
-    simpa using!
-      skimSecondSafeTransferDynamicBasePtr_add_toNat out 132 houtSize (by norm_num)
-  rw [h96]
-  rw [h132] at hcover132
-  omega
-
-theorem skimSecondSafeTransferDynamicWordsMem4_mload_base96_same (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    UInt256.ofNat (MachineState.M (skimSecondSafeTransferDynamicWordsMem4 out).toNat
-      (skimSecondSafeTransferDynamicBasePtr out + ⟨96⟩).toNat 32) =
-      skimSecondSafeTransferDynamicWordsMem4 out :=
-  UInt256_M_same_of_cover _ _
-    (skimSecondSafeTransferDynamicWordsMem4_mul32_lt out houtSize)
-    (skimSecondSafeTransferDynamicWordsMem4_cover_base96 out houtSize)
-
 def skimSecondSafeTransferDynamicWord96
     (self : UInt256) (o : ByteArray) (toWord prevValue : UInt256)
     (out1 out2 : ByteArray) (value : UInt256) : UInt256 :=
@@ -960,34 +651,6 @@ def skimSecondSafeTransferDynamicWord96
     (fromByteArrayBigEndian
       ((skimSecondSafeTransferDynamicMem6 self o toWord prevValue out1 out2 value)
         |>.readWithPadding (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat 32))
-
-theorem skimSecondSafeTransferDynamicMem6_mload_base96
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat ≥
-          (skimSecondSafeTransferDynamicMem6 self o toWord prevValue out1 out2 value).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSecondSafeTransferDynamicMem6 self o toWord prevValue out1 out2 value).readWithPadding
-          (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat 32))) =
-      skimSecondSafeTransferDynamicWord96 self o toWord prevValue out1 out2 value := by
-  rw [if_neg]
-  · rfl
-  · have h96 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨96⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 96 hout1Size (by norm_num)
-    rw [h96]
-    have hsize :=
-      skimSecondSafeTransferDynamicMem6_size_ge_base_add164 self toWord prevValue value
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    omega
 
 theorem skimSecondSafeTransferDynamicMem6_read64
     (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
@@ -1026,34 +689,6 @@ def skimSecondSafeTransferDynamicMem7
     |>.write 0
       (skimSecondSafeTransferDynamicMem6 self o toWord prevValue out1 out2 value)
       (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat 32
-
-theorem skimSecondSafeTransferDynamicWordsMem4_cover_base64 (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    (skimSecondSafeTransferDynamicBasePtr out + (⟨64⟩ : UInt256)).toNat + 32 ≤
-      (skimSecondSafeTransferDynamicWordsMem4 out).toNat * 32 := by
-  have hcover := skimSecondSafeTransferDynamicWordsMem4_cover_base96 out houtSize
-  have h64 :
-      (skimSecondSafeTransferDynamicBasePtr out + (⟨64⟩ : UInt256)).toNat =
-        (skimSecondSafeTransferDynamicBasePtr out).toNat + 64 := by
-    simpa using!
-      skimSecondSafeTransferDynamicBasePtr_add_toNat out 64 houtSize (by norm_num)
-  have h96 :
-      (skimSecondSafeTransferDynamicBasePtr out + (⟨96⟩ : UInt256)).toNat =
-        (skimSecondSafeTransferDynamicBasePtr out).toNat + 96 := by
-    simpa using!
-      skimSecondSafeTransferDynamicBasePtr_add_toNat out 96 houtSize (by norm_num)
-  rw [h64]
-  rw [h96] at hcover
-  omega
-
-theorem skimSecondSafeTransferDynamicWordsMem4_mload_base64_same (out : ByteArray)
-    (houtSize : out.size < 2 ^ 255) :
-    UInt256.ofNat (MachineState.M (skimSecondSafeTransferDynamicWordsMem4 out).toNat
-      (skimSecondSafeTransferDynamicBasePtr out + ⟨64⟩).toNat 32) =
-      skimSecondSafeTransferDynamicWordsMem4 out :=
-  UInt256_M_same_of_cover _ _
-    (skimSecondSafeTransferDynamicWordsMem4_mul32_lt out houtSize)
-    (skimSecondSafeTransferDynamicWordsMem4_cover_base64 out houtSize)
 
 theorem skimSecondSafeTransferDynamicMem7_size_ge_base_add164
     (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
@@ -1126,226 +761,6 @@ theorem skimSecondSafeTransferDynamicMem7_read64
     rw [h96]
     have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
     omega
-
-theorem skimSecondSafeTransferDynamicMem7_mload64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (⟨64⟩ : UInt256).toNat ≥
-          (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32))) =
-      skimSecondSafeTransferDynamicCallPtr out1 := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (⟨64⟩ : UInt256))
-    (v := skimSecondSafeTransferDynamicCallPtr out1)
-    (by
-      have hsize :=
-        skimSecondSafeTransferDynamicMem7_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      change 64 < (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
-      omega)
-    (by
-      simpa [show (⟨64⟩ : UInt256).toNat = 64 from rfl] using
-        skimSecondSafeTransferDynamicMem7_read64 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
-
-theorem skimSecondSafeTransferDynamicMem7_read_base64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).readWithPadding
-        (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat 32 =
-      UInt256.toByteArray (⟨68⟩ : UInt256) := by
-  unfold skimSecondSafeTransferDynamicMem7
-  rw [write32_read_below _ _
-      (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat
-      (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat
-      (by rw [toByteArray_size])]
-  · unfold skimSecondSafeTransferDynamicMem6
-    rw [write32_read_above _ _ 64
-        (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat
-        (by rw [toByteArray_size])]
-    · unfold skimSecondSafeTransferDynamicMem5
-      rw [write32_read_back _ _
-          (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat
-          (by rw [toByteArray_size])]
-      · rw [show (UInt256.toByteArray (⟨68⟩ : UInt256)).extract 0 32 =
-            UInt256.toByteArray (⟨68⟩ : UInt256) by
-          rw [show 32 = (UInt256.toByteArray (⟨68⟩ : UInt256)).size by
-            rw [toByteArray_size]]
-          exact byteArray_extract_self _]
-      · have h64 :
-            (skimSecondSafeTransferDynamicBasePtr out1 + (⟨64⟩ : UInt256)).toNat =
-              (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 := by
-          simpa using!
-            skimSecondSafeTransferDynamicBasePtr_add_toNat out1 64 hout1Size (by norm_num)
-        rw [h64]
-        have hmem4 :=
-          skimSecondSafeTransferDynamicMem4_size_ge_base_add164 self toWord prevValue value
-            ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-        omega
-    · have hmem5 :=
-        skimSecondSafeTransferDynamicMem5_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      omega
-    · have h64 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨64⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 64 hout1Size (by norm_num)
-      rw [h64]
-      have hptr := skimSecondSafeTransferDynamicBasePtr_toNat_ge out1 hout1Size
-      omega
-    · have h64 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨64⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 64 hout1Size (by norm_num)
-      rw [h64]
-      have hmem5 :=
-        skimSecondSafeTransferDynamicMem5_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      omega
-  · have h96 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨96⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 96 hout1Size (by norm_num)
-    rw [h96]
-    have hmem6 :=
-      skimSecondSafeTransferDynamicMem6_size_ge_base_add164 self toWord prevValue value
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    omega
-  · have h64 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨64⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 64 hout1Size (by norm_num)
-    have h96 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨96⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 96 hout1Size (by norm_num)
-    rw [h64, h96]
-
-theorem skimSecondSafeTransferDynamicMem7_mload_base64
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat ≥
-          (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).readWithPadding
-          (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩).toNat 32))) =
-      ⟨68⟩ := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (skimSecondSafeTransferDynamicBasePtr out1 + ⟨64⟩)) (v := (⟨68⟩ : UInt256))
-    (by
-      have h64 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨64⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 64 hout1Size (by norm_num)
-      rw [h64]
-      have hsize :=
-        skimSecondSafeTransferDynamicMem7_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      change (skimSecondSafeTransferDynamicBasePtr out1).toNat + 64 <
-        (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
-      omega)
-    (by
-      exact skimSecondSafeTransferDynamicMem7_read_base64
-        (self := self) (o := o) (toWord := toWord) (prevValue := prevValue)
-        (out1 := out1) (out2 := out2) (value := value)
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
-
-theorem skimSecondSafeTransferDynamicMem7_read_base96
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).readWithPadding
-        (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat 32 =
-      UInt256.toByteArray
-        (skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value) := by
-  unfold skimSecondSafeTransferDynamicMem7
-  rw [write32_read_back _ _
-      (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat
-      (by rw [toByteArray_size])]
-  · rw [show (UInt256.toByteArray
-          (skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value)).extract
-          0 32 =
-        UInt256.toByteArray
-          (skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value) by
-      rw [show 32 =
-          (UInt256.toByteArray
-            (skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value)).size by
-        rw [toByteArray_size]]
-      exact byteArray_extract_self _]
-  · have h96 :
-        (skimSecondSafeTransferDynamicBasePtr out1 + (⟨96⟩ : UInt256)).toNat =
-          (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 := by
-      simpa using!
-        skimSecondSafeTransferDynamicBasePtr_add_toNat out1 96 hout1Size (by norm_num)
-    rw [h96]
-    have hmem6 :=
-      skimSecondSafeTransferDynamicMem6_size_ge_base_add164 self toWord prevValue value
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-    omega
-
-theorem skimSecondSafeTransferDynamicMem7_mload_base96
-    (self : UInt256) {o : ByteArray} (toWord prevValue : UInt256) {out1 out2 : ByteArray}
-    (value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hout1Ne : out1.size ≠ 0) (hout1Size : out1.size < 2 ^ 255)
-    (hout2_32 : 32 ≤ out2.size) (hout2Size : out2.size < UInt256.size) :
-    (if (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat ≥
-          (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
- then
-      ⟨0⟩
-     else UInt256.ofNat
-      (fromByteArrayBigEndian
-       ((skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).readWithPadding
-         (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩).toNat 32))) =
-      skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (skimSecondSafeTransferDynamicBasePtr out1 + ⟨96⟩))
-    (v := skimSecondSafeTransferDynamicPatchedSelectorWord self o toWord prevValue out1 out2 value)
-    (by
-      have h96 :
-          (skimSecondSafeTransferDynamicBasePtr out1 + (⟨96⟩ : UInt256)).toNat =
-            (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 := by
-        simpa using!
-          skimSecondSafeTransferDynamicBasePtr_add_toNat out1 96 hout1Size (by norm_num)
-      rw [h96]
-      have hsize :=
-        skimSecondSafeTransferDynamicMem7_size_ge_base_add164 self toWord prevValue value
-          ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size
-      change (skimSecondSafeTransferDynamicBasePtr out1).toNat + 96 <
-        (skimSecondSafeTransferDynamicMem7 self o toWord prevValue out1 out2 value).size
-      omega)
-    (by
-      exact skimSecondSafeTransferDynamicMem7_read_base96
-        (self := self) (o := o) (toWord := toWord) (prevValue := prevValue)
-        (out1 := out1) (out2 := out2) (value := value)
-        ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
 
 def skimSecondSafeTransferDynamicCallMem0
     (self : UInt256) (o : ByteArray) (toWord prevValue : UInt256)

@@ -3,6 +3,9 @@ import Examples.UniswapV2Pair.SkimSafeTransferCalldata
 import Examples.UniswapV2Pair.ExternalCalls
 import Examples.UniswapV2Pair.TransferRoutines
 import Reasoning.MemCascade
+import Examples.UniswapV2Pair.RuntimeBlocks_021
+import Examples.UniswapV2Pair.RuntimeBlocks_024
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -11,6 +14,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## EVM trace prefix -/
 
@@ -259,7 +263,7 @@ theorem skimSafeTransferMem6_mload224
   unfold skimSafeTransferWord224
   exact mloadValue_eq_readWithPadding_of_lt_size _ ⟨224⟩ 292
     (skimSafeTransferMem6_size self toWord value ho32 hoSize)
-    (by native_decide)
+    (by skim_nd)
 
 /-- The optimized external wrapper for `skim(address)` accepts canonical calldata and jumps to the
     external skim routine at pc 5080. -/
@@ -392,74 +396,18 @@ theorem uniswapSkimRuntimeFirstBalanceOfExtcodesize
         toWord, ⟨570⟩, uniswapSelWord I]
       (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
       ByteArray.empty (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let token0Word := solcSlotWordAt ⟨6⟩ σLock I
-  let token1Word := solcSlotWordAt ⟨7⟩ σLock I
-  let packedWord := solcSlotWordAt ⟨8⟩ σLock I
-  let token0Clean := UInt256.land solcAddrMask token0Word
-  let token1Clean := UInt256.land token1Word solcAddrMask
-  let reserve0Word :=
-    UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩)
-      packedWord
   obtain ⟨_, _, rd5161⟩ := hLock
-  have rd5163 := evm_run rd5161 with [push1 ⟨6⟩]
-  obtain ⟨k5164, C5164, rd5164₀⟩ := rd5163.sload (by native_decide) (by evm_ov)
-  have rd5164 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨5164⟩
-      [token0Word, toWord, ⟨570⟩, uniswapSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σLock k5164 C5164 := by
-    simpa [σLock, token0Word, solcSlotWordAt, solcSlotWord] using! rd5164₀
-  have rd5166 := evm_run rd5164 with [push1 ⟨7⟩]
-  obtain ⟨k5167, C5167, rd5167₀⟩ := rd5166.sload (by native_decide) (by evm_ov)
-  have rd5167 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨5167⟩
-      [token1Word, token0Word, toWord, ⟨570⟩, uniswapSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σLock k5167 C5167 := by
-    simpa [σLock, token1Word, solcSlotWordAt, solcSlotWord] using! rd5167₀
-  have rd5169 := evm_run rd5167 with [push1 ⟨8⟩]
-  obtain ⟨k5170, C5170, rd5170₀⟩ := rd5169.sload (by native_decide) (by evm_ov)
-  have rd5170 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨5170⟩
-      [packedWord, token1Word, token0Word, toWord, ⟨570⟩, uniswapSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σLock k5170 C5170 := by
-    simpa [σLock, packedWord, solcSlotWordAt, solcSlotWord] using! rd5170₀
-  have rd5183 := evm_run rd5170 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd5184 := rd5183.mstore 6 balanceOfThisSelectorMem (UInt256.ofNat 5)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd5189 := evm_run rd5184 with [
-    address, push1 ⟨4⟩, dup3, add]
-  have rd5190 := rd5189.mstore 3
-    (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd5192 := evm_run rd5190 with [
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (balanceOfThisCalldataMem_mload64 (UInt256.ofNat I.codeOwner.val))
-      (by decide) (by evm_ov)]
-  have rd5207₀ := evm_run rd5192 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    swap5, dup6, and, swap5, swap1, swap4, and, swap3]
-  have rd5207 := rd5207₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd5207
-  have rd5220 := evm_run rd5207 with [
-    push2 ⟨5330⟩, swap3, dup6, swap3, dup8, swap3, push2 ⟨5325⟩, swap3]
-  have rd5229 := evm_run rd5220 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, and, swap2]
-  have rd5257₀ := evm_run rd5229 with [
-    dup6, swap2, push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1,
-    dup3, add, swap3, push1 ⟨32⟩, swap3, swap1, swap2, swap1, dup3,
-    swap1, sub, add, dup2, dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd5257₀
-  exact ⟨_, _, by
-    simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
-      reserve0Word] using! rd5257₀⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_5161_5257 (by rd_stack) rd5161
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ from solcFreePtrMem_mload64] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        solcFreePtrMem (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val) from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) =
+      ⟨128⟩ from balanceOfThisCalldataMem_mload64 _] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `skim(address)` slice through the first `balanceOf` code-existence guard when
@@ -529,9 +477,9 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallReady
   obtain ⟨_, _, rd5271⟩ :=
     RD.solcExtcodesizeGuardOk (okPc := ⟨5269⟩) rd5257
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by jump_dest)
+      (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨_, _, by
     simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
@@ -606,9 +554,9 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallEntry
   obtain ⟨gasWord, _, _, rd5272⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨5269⟩) rd5257
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by jump_dest)
+      (by skim_nd) (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨gasWord, _, _, by
     simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
@@ -690,7 +638,7 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallMade
     UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩)
       packedWord
   obtain ⟨σ', z, o, A_in, callGas, k', C', hΘ, rd5273, hoSize⟩ :=
-    RD.solcStaticcall rd5272 (by native_decide) hdepth
+    RD.solcStaticcall rd5272 (by skim_nd) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨σ', z, o, A_in, callGas, k', C',
     by simpa [σLock, token0Word, token0Clean, initState] using! hΘ,
@@ -767,10 +715,10 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallFailureGuard
       simp [hz]
     have rdRev :=
       RD.solcCallSuccessGuardMissing (okPc := ⟨5289⟩) rd5273 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) hoSize
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) hoSize
         (by simp only [List.length_cons]; omega)
     exact rdRev
   · intro hz hshort
@@ -779,17 +727,17 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd5291⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨5289⟩) rd5273 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by jump_dest) (by skim_nd) (by skim_nd)
         (by simp only [List.length_cons]; omega)
     have rdRev :=
       RD.uniswapBalanceOfReturnWordDecodeShortReverts
         (pc := ⟨5291⟩) (okPc := ⟨5311⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd5291 hshort hoSize
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd)
         (by omega)
     exact rdRev
   · intro hz ho32
@@ -798,17 +746,17 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallFailureGuard
       decide
     obtain ⟨_, _, rd5291⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨5289⟩) rd5273 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by jump_dest) (by skim_nd) (by skim_nd)
         (by simp only [List.length_cons]; omega)
     obtain ⟨k', C', rd5314⟩ :=
       RD.uniswapBalanceOfReturnWordDecodeOk
         (pc := ⟨5291⟩) (okPc := ⟨5311⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd5291 ho32 hoSize
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+        (by jump_dest) (by skim_nd) (by skim_nd) (by skim_nd)
         (by omega)
     exact ⟨k', C', rd5314⟩
 
@@ -823,12 +771,11 @@ theorem RD.uniswapSkimFirstExcessToSub {g : Sat256} {s0 : State}
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6879⟩
       (reserve0 :: balance0 :: ret :: R) mem aw rdata acc k' C' := by
-  have rd6879ret := evm_run h with [
-    swap1, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  have rd6879 := rd6879ret.jump (by decide) (by jump_dest) (by evm_ov)
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd6879
-  exact ⟨_, _, by simpa using rd6879⟩
+  have r := uniswapV2Pair_seg_5314_5325 (by rd_stack) (by jump_dest) h
+  simp only [rd_block] at r
+  rw [show UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ from by decide]
+    at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only bridge from the first successful checked subtraction into the `_safeTransfer`
@@ -849,180 +796,43 @@ theorem RD.uniswapSkimFirstExcessSuccessToSafeTransferEntry {g : Sat256} {s0 : S
   obtain ⟨_, _, rd5325⟩ :=
     RD.uniswapSafeMathSubSuccess h hle (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6370ret := evm_run rd5325 with [jumpdest, push2 ⟨6370⟩]
-  have rd6370 := rd6370ret.jump (by decide) (by jump_dest) (by evm_ov)
-  exact ⟨_, _, by simpa using rd6370⟩
+  exact ⟨_, _, uniswapV2Pair_block_5325 (by rd_stack) rd5325⟩
 
 set_option maxHeartbeats 1000000 in
-/-- Runtime-only `_safeTransfer` prefix from helper entry through `MLOAD(0x40)`. -/
-theorem RD.uniswapSkimSafeTransferEntryToFreePtr {g : Sat256} {s0 : State}
+/-- Runtime-only `_safeTransfer` prefix from helper entry through the calldata length store
+(pcs 6370–6466). -/
+theorem RD.uniswapSkimSafeTransferEntryToCopySetup {g : Sat256} {s0 : State}
     {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
     {o : ByteArray} {acc : AccountMap}
     (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6370⟩
       (value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (balanceOfThisStaticcallMem self o) balanceOfThisStaticcallActiveWords o acc k C)
     (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6375⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (balanceOfThisStaticcallMem self o) balanceOfThisStaticcallActiveWords o acc k' C' := by
-  have rd6375 := evm_run h with [
-    jumpdest, push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords (by native_decide)
-      mem_cost (balanceOfThisStaticcallMem_mload64_of_size_ge self o ho32 hoSize)
-      (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6375⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferFreePtrToMem0 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6375⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (balanceOfThisStaticcallMem self o) balanceOfThisStaticcallActiveWords o acc k C) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6380⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem0 self o) balanceOfThisStaticcallActiveWords o acc k' C' := by
-  have rd6380 := evm_run h with [
-    dup1, dup3, add, dup3,
-    raw mstore 0 (skimSafeTransferMem0 self o) balanceOfThisStaticcallActiveWords
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem0; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6380⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferMem0ToMem1 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6380⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem0 self o) balanceOfThisStaticcallActiveWords o acc k C) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6384⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem1 self o) balanceOfThisStaticcallActiveWords o acc k' C' := by
-  have rd6384 := evm_run h with [
-    push1 ⟨25⟩, dup2,
-    raw mstore 0 (skimSafeTransferMem1 self o) balanceOfThisStaticcallActiveWords
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem1; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6384⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferMem1ToSignatureWord {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6384⟩
-      (⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem1 self o) balanceOfThisStaticcallActiveWords o acc k C) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6417⟩
-      (skimSafeTransferSignatureWord :: ⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem1 self o) balanceOfThisStaticcallActiveWords o acc k' C' := by
-  have rd6417 := h.pushConst skimSafeTransferSignatureWord (width := 32) (op := .PUSH32)
-    (by native_decide) (by native_decide) (by evm_ov)
-  exact ⟨_, _, by simpa using! rd6417⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferSignatureWordToMem2 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6417⟩
-      (skimSafeTransferSignatureWord :: ⟨128⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem1 self o) balanceOfThisStaticcallActiveWords o acc k C) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6423⟩
-      (⟨32⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem2 self o) balanceOfThisStaticcallActiveWords o acc k' C' := by
-  have rd6423 := evm_run h with [
-    push1 ⟨32⟩, swap2, dup3, add,
-    raw mstore 0 (skimSafeTransferMem2 self o) balanceOfThisStaticcallActiveWords
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem2; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6423⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferMem2ToRecipientStore {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6423⟩
-      (⟨32⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
-        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem2 self o) balanceOfThisStaticcallActiveWords o acc k C)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6441⟩
-      (solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
-        token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem3 self o toWord) (UInt256.ofNat 9) o acc k' C' := by
-  have rd6425 := evm_run h with [
-    dup2,
-    raw mload 0 ⟨192⟩ balanceOfThisStaticcallActiveWords
-      (by native_decide) mem_cost
-      (skimSafeTransferMem2_mload64 self ho32 hoSize)
-      (by native_decide) (by evm_ov)]
-  have rd6441 := evm_run rd6425 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup6, dup2, and,
-    push1 ⟨36⟩, dup4, add,
-    raw mstore 9 (skimSafeTransferMem3 self o toWord) (UInt256.ofNat 9)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem3; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6441⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferRecipientStoreToValueStore {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6441⟩
-      (solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
-        token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem3 self o toWord) (UInt256.ofNat 9) o acc k C) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6449⟩
-      (⟨68⟩ :: solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
-        token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem4 self o toWord value) (UInt256.ofNat 10) o acc k' C' := by
-  have rd6449 := evm_run h with [
-    push1 ⟨68⟩, dup1, dup4, add, dup7, swap1,
-    raw mstore 3 (skimSafeTransferMem4 self o toWord value) (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem4; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6449⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferValueStoreToCopySetup {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6449⟩
-      (⟨68⟩ :: solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
-        token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferMem4 self o toWord value) (UInt256.ofNat 10) o acc k C)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6466⟩
       (solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
         token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferMem6 self o toWord value) (UInt256.ofNat 10) o acc k' C' := by
-  have rd6451 := evm_run h with [
-    dup5,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (skimSafeTransferMem4_mload64 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov)]
-  have rd6459 := evm_run rd6451 with [
-    dup1, dup5, sub, swap1, swap2, add, dup2,
-    raw mstore 0 (skimSafeTransferMem5 self o toWord value) (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem5; rfl) (by native_decide) (by evm_ov)]
-  have rd6466 := evm_run rd6459 with [
-    push1 ⟨100⟩, swap1, swap3, add, dup5,
-    raw mstore 0 (skimSafeTransferMem6 self o toWord value) (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem6; rfl) (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa using! rd6466⟩
-
+  have r1 := uniswapV2Pair_seg_6370_6423 (by rd_stack) h
+  simp only [rd_block] at r1
+  rw [show memLoad (UInt256.ofNat 64) (balanceOfThisStaticcallMem self o) = ⟨128⟩ from
+    balanceOfThisStaticcallMem_mload64_of_size_ge self o ho32 hoSize] at r1
+  have r1' : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6423⟩
+      (⟨32⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret ::
+        token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
+      (skimSafeTransferMem2 self o) balanceOfThisStaticcallActiveWords o acc _ _ := r1
+  have r2 := uniswapV2Pair_seg_6423_6449 (by rd_stack) r1'
+  simp only [rd_block] at r2
+  rw [show memLoad ⟨64⟩ (skimSafeTransferMem2 self o) = ⟨192⟩ from
+    skimSafeTransferMem2_mload64 self ho32 hoSize] at r2
+  have r2' : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6449⟩
+      (⟨68⟩ :: solcAddrMask :: ⟨192⟩ :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord ::
+        token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
+      (skimSafeTransferMem4 self o toWord value) (UInt256.ofNat 10) o acc _ _ := r2
+  have r3 := uniswapV2Pair_seg_6449_6466 (by rd_stack) r2'
+  simp only [rd_block] at r3
+  rw [show memLoad ⟨64⟩ (skimSafeTransferMem4 self o toWord value) = ⟨192⟩ from
+    skimSafeTransferMem4_mload64 self toWord value ho32 hoSize] at r3
+  exact ⟨_, _, r3⟩
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `skim(address)` first `balanceOf` slice for the call-depth limit.
 
@@ -1042,14 +852,14 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallDepthReverts
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
   obtain ⟨_, _, rd5273⟩ :=
-    RD.solcStaticcallDepthLimit rd5272 (by native_decide) hdepth
+    RD.solcStaticcallDepthLimit rd5272 (by skim_nd) hdepth
       hovStatic
   have rdRev :=
     RD.solcCallSuccessGuardMissing (okPc := ⟨5289⟩) rd5273 rfl
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by decide)
       hovGuard
   simpa using rdRev
 
@@ -1167,8 +977,8 @@ theorem uniswapSkimRuntimeFirstBalanceOfStaticcallSuccessGuard
     decide
   obtain ⟨k', C', rd5291⟩ :=
     RD.solcCallSuccessGuardOk (okPc := ⟨5289⟩) rd5273 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by jump_dest) (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k', C', by
     simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
@@ -1267,10 +1077,10 @@ theorem uniswapSkimRuntimeFirstBalanceOfReturnWordDecoded
     RD.uniswapBalanceOfReturnWordDecodeOk
       (pc := ⟨5291⟩) (okPc := ⟨5311⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd5291 ho32 hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by jump_dest) (by skim_nd) (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨k', C', by
     simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
@@ -1334,10 +1144,10 @@ theorem uniswapSkimRuntimeFirstBalanceOfReturnWordDecodeShortReverts
     RD.uniswapBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨5291⟩) (okPc := ⟨5311⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd5291 hshort hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   simpa [σLock, token0Word, token1Word, packedWord, token0Clean, token1Clean,
     reserve0Word] using rdRev
@@ -1370,9 +1180,9 @@ theorem uniswapSkimRuntimeFirstBalanceOfMissingCodeReverts
   have rdRev :=
     RD.solcExtcodesizeGuardMissing (okPc := ⟨5269⟩) rd5257
       (by simpa [σLock, token0Word, token0Clean] using htoken0NoCode)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd)
       hov
   simpa [σLock, token0Word, token0Clean] using rdRev
 

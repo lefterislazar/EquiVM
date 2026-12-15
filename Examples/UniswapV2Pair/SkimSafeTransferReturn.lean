@@ -1,4 +1,7 @@
 import Examples.UniswapV2Pair.SkimSafeTransferRuntime
+import Examples.UniswapV2Pair.RuntimeBlocks_024
+import Examples.UniswapV2Pair.RuntimeBlocks_025
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -7,6 +10,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-!
   Dynamic `_safeTransfer` return-data tails for the Uniswap runtime.
@@ -42,51 +46,25 @@ theorem RD.uniswapSafeTransferReturnNonemptyHugeReverts {g : Sat256} {s0 : State
         Cₘ gasMarker)
     (hR : R.length + 16 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  let rdsz : UInt256 := UInt256.ofNat out.size
-  have hrdsz_ne : rdsz ≠ ⟨0⟩ := by
+  have hrdsz_ne : UInt256.ofNat out.size ≠ ⟨0⟩ := by
     intro hzero
-    have hnat : rdsz.toNat = 0 := by rw [hzero]; rfl
-    rw [show rdsz.toNat = out.size by
-      dsimp [rdsz]
-      exact UInt256.toNat_ofNat_of_lt houtSize] at hnat
+    have hnat : (UInt256.ofNat out.size).toNat = 0 := by rw [hzero]; rfl
+    rw [UInt256.toNat_ofNat_of_lt houtSize] at hnat
     exact houtNe hnat
-  have heq0 : UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ := u256_eq_of_ne hrdsz_ne
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  change UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ at heq0
-  rw [show UInt256.ofNat out.size = rdsz from rfl, heq0] at rd6607
-  have rd6610 := evm_run rd6607 with [jumpiNT (by native_decide), push1 ⟨64⟩]
-  have rd6611 := RD.mload 0 base gasMarker rd6610 (by native_decide)
-    (by simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, haw64])
-    hcallMem64 haw64
-    (by simp only [List.length_cons]; omega)
-  let rounded : UInt256 := UInt256.land (UInt256.add rdsz ⟨63⟩) (UInt256.lnot ⟨31⟩)
-  let mem2 : ByteArray := ((base + rounded).toByteArray).write 0 callMem 64 32
-  have rd6626pre := evm_run rd6611 with [
-    swap2, pop, push1 ⟨31⟩, not, push1 ⟨63⟩, returndatasize, add, and,
-    dup3, add, push1 ⟨64⟩]
-  have rd6626 := RD.mstore 0 mem2 gasMarker rd6626pre (by native_decide)
-    (by simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, haw64])
-    (by dsimp [mem2]; rfl)
-    haw64
-    (by simp only [List.length_cons]; omega)
-  let mem3 : ByteArray := rdsz.toByteArray.write 0 mem2 base.toNat 32
-  have rd6629pre := evm_run rd6626 with [returndatasize, dup3]
-  have rd6629 := RD.mstore 0 mem3 gasMarker rd6629pre (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawBase])
-    (by dsimp [mem3])
-    hawBase
-    (by simp only [List.length_cons]; omega)
-  have rd6636 := evm_run rd6629 with [returndatasize, push1 ⟨0⟩, push1 ⟨32⟩, dup5, add]
+  have r1 := uniswapV2Pair_block_6595_fallthrough (by rd_stack) (u256_eq_of_ne hrdsz_ne) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_seg_6608_6636 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad (UInt256.ofNat 64) callMem = base from hcallMem64,
+    show M gasMarker (UInt256.ofNat 64) ⟨32⟩ = gasMarker from haw64,
+    show M gasMarker (UInt256.ofNat 64) ⟨32⟩ = gasMarker from haw64,
+    show M gasMarker base ⟨32⟩ = gasMarker from hawBase] at r2
   exact RD.returndatacopyOOG
     (Cₘ (UInt256.ofNat (MachineState.M gasMarker.toNat ((base + ⟨32⟩).toNat) out.size)) -
       Cₘ gasMarker)
-    rd6636 (by native_decide)
-    (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl, UInt256.toNat_ofNat_of_lt houtSize]; omega)
-    (by
-      simp [M,
-        UInt256.toNat_ofNat_of_lt houtSize])
+    r2 (by skim_nd)
+    (by erw [UInt256.toNat_ofNat_of_lt houtSize]; show 0 + out.size ≤ out.size; omega)
+    (by simp [M, UInt256.toNat_ofNat_of_lt houtSize]; rfl)
     hHugeCost
     (by simp only [List.length_cons]; omega)
 
@@ -99,90 +77,7 @@ theorem RD.uniswapSafeTransferReturnFailureMessageFrom6697Reverts {g : Sat256} {
       (base :: status :: value :: toWord :: token :: ret :: R) mem0 aw0 out σ k C)
     (hR : R.length + 16 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  let fp0 : UInt256 :=
-    if (⟨64⟩ : UInt256).toNat ≥ mem0.size then
-      ⟨0⟩
-    else UInt256.ofNat (fromByteArrayBigEndian (mem0.readWithPadding 64 32))
-  let aw1 : UInt256 := UInt256.ofNat (MachineState.M aw0.toNat (⟨64⟩ : UInt256).toNat 32)
-  have rd6701 := evm_run h with [push1 ⟨64⟩, dup1]
-  have rd6701' := RD.mload
-    (Cₘ aw1 - Cₘ aw0) fp0 aw1 rd6701 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw1])
-    (by rfl)
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6705 := rd6701'.pushConst (⟨4594637⟩ : UInt256)
-    (width := 3) (op := .PUSH3) (by native_decide) (by native_decide) (by evm_ov)
-  have rd6708 := evm_run rd6705 with [push1 ⟨229⟩, shl, dup2]
-  let err0 : ByteArray := (UInt256.toByteArray uniswapErrorStringSelector).write 0 mem0 fp0.toNat 32
-  let aw2 : UInt256 := UInt256.ofNat (MachineState.M aw1.toNat fp0.toNat 32)
-  have rd6710 := RD.mstore
-    (Cₘ aw2 - Cₘ aw1) err0 aw2 rd6708 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw1, aw2])
-    (by simp [err0, uniswapErrorStringSelector, solcErrorStringSelector])
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6716 := evm_run rd6710 with [push1 ⟨32⟩, push1 ⟨4⟩, dup3, add]
-  let off1 : UInt256 := fp0 + ⟨4⟩
-  let err1 : ByteArray := (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0 err0 off1.toNat 32
-  let aw3 : UInt256 := UInt256.ofNat (MachineState.M aw2.toNat off1.toNat 32)
-  have rd6717 := RD.mstore
-    (Cₘ aw3 - Cₘ aw2) err1 aw3 rd6716 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw2, aw3, off1])
-    (by simp [err1, off1])
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6723 := evm_run rd6717 with [push1 ⟨26⟩, push1 ⟨36⟩, dup3, add]
-  let off2 : UInt256 := fp0 + ⟨36⟩
-  let err2 : ByteArray := (UInt256.toByteArray (⟨26⟩ : UInt256)).write 0 err1 off2.toNat 32
-  let aw4 : UInt256 := UInt256.ofNat (MachineState.M aw3.toNat off2.toNat 32)
-  have rd6724 := RD.mstore
-    (Cₘ aw4 - Cₘ aw3) err2 aw4 rd6723 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw3, aw4, off2])
-    (by simp [err2, off2])
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6757 := rd6724.pushConst uniswapSafeTransferFailedStringWord
-    (width := 32) (op := .PUSH32) (by native_decide) (by native_decide) (by evm_ov)
-  have rd6760 := evm_run rd6757 with [push1 ⟨68⟩, dup3, add]
-  let off3 : UInt256 := fp0 + ⟨68⟩
-  let err3 : ByteArray := (UInt256.toByteArray uniswapSafeTransferFailedStringWord).write 0
-    err2 off3.toNat 32
-  let aw5 : UInt256 := UInt256.ofNat (MachineState.M aw4.toNat off3.toNat 32)
-  have rd6762 := RD.mstore
-    (Cₘ aw5 - Cₘ aw4) err3 aw5 rd6760 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw4, aw5, off3])
-    (by simp [err3, off3])
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6763 := evm_run rd6762 with [swap1]
-  let fp1 : UInt256 :=
-    if (⟨64⟩ : UInt256).toNat ≥ err3.size then
-      ⟨0⟩
-    else UInt256.ofNat (fromByteArrayBigEndian (err3.readWithPadding 64 32))
-  let aw6 : UInt256 := UInt256.ofNat (MachineState.M aw5.toNat (⟨64⟩ : UInt256).toNat 32)
-  have rd6764 := RD.mload
-    (Cₘ aw6 - Cₘ aw5) fp1 aw6 rd6763 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw5, aw6])
-    (by rfl)
-    (by rfl)
-    (by simp only [List.length_cons]; omega)
-  have rd6772 := evm_run rd6764 with [
-    swap1, dup2, swap1, sub, push1 ⟨100⟩, add, swap1]
-  exact RD.rev
-    (Cₘ (UInt256.ofNat
-      (MachineState.M aw6.toNat fp1.toNat ((⟨100⟩ : UInt256) + fp0.sub fp1).toNat)) -
-      Cₘ aw6)
-    rd6772 (by native_decide)
-    (by
-      simp [M])
-    (by simp only [List.length_cons]; omega)
+  exact uniswapV2Pair_block_6697 (by rd_stack) h
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyFailureReverts {g : Sat256} {s0 : State}
@@ -193,11 +88,11 @@ theorem RD.uniswapSafeTransferReturnNonemptyFailureReverts {g : Sat256} {s0 : St
       (base :: ⟨0⟩ :: value :: toWord :: token :: ret :: R) mem0 aw0 out σ k C)
     (hR : R.length + 16 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd6692 := evm_run h with [
-    dup2, dup1, iszero, push2 ⟨6692⟩, jumpiT (by native_decide) (by jump_dest)]
-  have rd6697 := evm_run rd6692 with [
-    jumpdest, push2 ⟨6773⟩, jumpiNT (by native_decide)]
-  exact RD.uniswapSafeTransferReturnFailureMessageFrom6697Reverts (R := R) rd6697 hR
+  have r1 := uniswapV2Pair_seg_6652_6659_taken (by rd_stack) (by decide) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_6692_fallthrough (by rd_stack) rfl r1
+  simp only [rd_block] at r2
+  exact uniswapV2Pair_block_6697 (by rd_stack) r2
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyTrueStatusToLengthLoaded {g : Sat256}
@@ -226,22 +121,18 @@ theorem RD.uniswapSafeTransferReturnNonemptyTrueStatusToLengthLoaded {g : Sat256
     exact houtNe hnat
   have hsizeIsZero : UInt256.isZero (UInt256.ofNat out.size) = ⟨0⟩ :=
     isZero_eq_zero_of_ne hsizeNe
-  have rd6661 := evm_run h with [
-    dup2, dup1, iszero, push2 ⟨6692⟩, jumpiNT (by native_decide), pop, dup1]
-  have rd6662 := RD.mload 0 (UInt256.ofNat out.size) aw0 rd6661 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawBase])
-    hloadBase hawBase
-    (by simp only [List.length_cons]; omega)
-  have rd6675 := evm_run rd6662 with [
-    iszero, dup1, push2 ⟨6692⟩, jumpiNT hsizeIsZero, pop, dup1, dup1,
-    push1 ⟨32⟩, add, swap1]
-  have rd6676 := RD.mload 0 (UInt256.ofNat out.size) aw0 rd6675 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawBase])
-    hloadBase hawBase
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, by simpa [hretPtr] using! rd6676⟩
+  have hload : memLoad base mem0 = UInt256.ofNat out.size := hloadBase
+  have haw : M aw0 base ⟨32⟩ = aw0 := hawBase
+  have r1 := uniswapV2Pair_seg_6652_6659_fallthrough (by rd_stack) (by decide) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_6659_fallthrough (by rd_stack)
+    (by rw [hload]; exact hsizeIsZero) r1
+  simp only [rd_block] at r2
+  rw [hload, haw] at r2
+  have r3 := uniswapV2Pair_seg_6668_6676 (by rd_stack) r2
+  simp only [rd_block] at r3
+  rw [hload, haw, show UInt256.ofNat 32 + base = retPtr from hretPtr] at r3
+  exact ⟨_, _, r3⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyShortReverts {g : Sat256} {s0 : State}
@@ -251,17 +142,13 @@ theorem RD.uniswapSafeTransferReturnNonemptyShortReverts {g : Sat256} {s0 : Stat
       (UInt256.ofNat out.size :: next :: T) mem0 aw0 out σ k C)
     (hs : out.size < 32) (ho : out.size < 2 ^ 255) (hT : T.length + 4 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd6684₀ := evm_run h with [push1 ⟨32⟩, dup2, lt, iszero, push2 ⟨6689⟩]
   have hlt : UInt256.lt (UInt256.ofNat out.size) (⟨32⟩ : UInt256) = ⟨1⟩ :=
     Reasoning.Theory.ult_one (by
     rw [show (⟨32⟩ : UInt256).toNat = 32 from by decide,
       UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign ho)]
     exact hs)
-  have rd6684 := rd6684₀
-  rw [hlt, show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd6684
-  have rd6685 := evm_run rd6684 with [jumpiNT (by native_decide)]
-  exact RD.solcPush1Dup1Revert0 rd6685 (by native_decide) (by native_decide)
-    (by native_decide) (by simp only [List.length_cons]; omega)
+  have r1 := uniswapV2Pair_seg_6676_6685_fallthrough (by rd_stack) (by erw [hlt]; decide) h
+  exact uniswapV2Pair_block_6685 (by rd_stack) r1
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyFalseReverts {g : Sat256} {s0 : State}
@@ -281,27 +168,22 @@ theorem RD.uniswapSafeTransferReturnNonemptyFalseReverts {g : Sat256} {s0 : Stat
     (hawRet : UInt256.ofNat (MachineState.M aw0.toNat retPtr.toNat 32) = aw0)
     (hR : R.length + 16 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd6684₀ := evm_run h with [push1 ⟨32⟩, dup2, lt, iszero, push2 ⟨6689⟩]
   have hlt : UInt256.lt (UInt256.ofNat out.size) (⟨32⟩ : UInt256) = ⟨0⟩ := by
     apply Reasoning.Theory.ult_zero
     rw [show (⟨32⟩ : UInt256).toNat = 32 from by decide,
       UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize)]
     exact hout32
-  have rd6684 := rd6684₀
-  rw [hlt, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd6684
-  have rd6691 := evm_run rd6684 with [jumpiT (by native_decide) (by jump_dest), jumpdest, pop]
-  have rd6692₀ := RD.mload
-    0 (UInt256.ofNat (fromByteArrayBigEndian (out.extract 0 32))) aw0
-    rd6691 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawRet])
-    hloadRet hawRet
-    (by simp only [List.length_cons]; omega)
-  have rd6692 := rd6692₀
-  rw [hword] at rd6692
-  have rd6697 := evm_run rd6692 with [
-    jumpdest, push2 ⟨6773⟩, jumpiNT (by native_decide)]
-  exact RD.uniswapSafeTransferReturnFailureMessageFrom6697Reverts (R := R) rd6697 hR
+  have hload : memLoad retPtr mem0 = UInt256.ofNat (fromByteArrayBigEndian (out.extract 0 32)) :=
+    hloadRet
+  have haw : M aw0 retPtr ⟨32⟩ = aw0 := hawRet
+  have r1 := uniswapV2Pair_seg_6676_6685_taken (by rd_stack) (by erw [hlt]; decide) h
+  have r2 := uniswapV2Pair_block_6689 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [hload, haw] at r2
+  rw [hword] at r2
+  have r3 := uniswapV2Pair_block_6692_fallthrough (by rd_stack) rfl r2
+  simp only [rd_block] at r3
+  exact uniswapV2Pair_block_6697 (by rd_stack) r3
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyTrueToRet {g : Sat256} {s0 : State}
@@ -322,25 +204,23 @@ theorem RD.uniswapSafeTransferReturnNonemptyTrueToRet {g : Sat256} {s0 : State}
     (hret : (D_J UniswapV2Pair.uniswapV2PairBytecode 0).contains ret = true)
     (hR : R.length + 16 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret R mem0 aw0 out σ k' C' := by
-  have rd6684₀ := evm_run h with [push1 ⟨32⟩, dup2, lt, iszero, push2 ⟨6689⟩]
   have hlt : UInt256.lt (UInt256.ofNat out.size) (⟨32⟩ : UInt256) = ⟨0⟩ := by
     apply Reasoning.Theory.ult_zero
     rw [show (⟨32⟩ : UInt256).toNat = 32 from by decide,
       UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize)]
     exact hout32
-  have rd6684 := rd6684₀
-  rw [hlt, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd6684
-  have rd6691 := evm_run rd6684 with [jumpiT (by native_decide) (by jump_dest), jumpdest, pop]
-  have rd6692 := RD.mload
-    0 (UInt256.ofNat (fromByteArrayBigEndian (out.extract 0 32))) aw0
-    rd6691 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawRet])
-    hloadRet hawRet
-    (by simp only [List.length_cons]; omega)
-  have rd6773 := evm_run rd6692 with [
-    jumpdest, push2 ⟨6773⟩, jumpiT hword (by jump_dest)]
-  exact ⟨_, _, evm_run rd6773 with [jumpdest, pop, pop, pop, pop, pop, jump hret]⟩
+  have hload : memLoad retPtr mem0 = UInt256.ofNat (fromByteArrayBigEndian (out.extract 0 32)) :=
+    hloadRet
+  have haw : M aw0 retPtr ⟨32⟩ = aw0 := hawRet
+  have r1 := uniswapV2Pair_seg_6676_6685_taken (by rd_stack) (by erw [hlt]; decide) h
+  have r2 := uniswapV2Pair_block_6689 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [hload, haw] at r2
+  have r3 := uniswapV2Pair_block_6692_taken (by rd_stack) hword r2
+  simp only [rd_block] at r3
+  have r4 := uniswapV2Pair_block_6773 (by rd_stack) hret r3
+  simp only [rd_block] at r4
+  exact ⟨_, _, r4⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferReturnNonemptyReturnToCheck {g : Sat256} {s0 : State}
@@ -378,78 +258,28 @@ theorem RD.uniswapSafeTransferReturnNonemptyReturnToCheck {g : Sat256} {s0 : Sta
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6652⟩
       (dataPtr :: status :: value :: toWord :: token :: ret :: R)
       memFinal finalAw out σ k' C' := by
-  let rdsz : UInt256 := UInt256.ofNat out.size
-  have hrdsz_toNat : rdsz.toNat = out.size := by
-    dsimp [rdsz]
-    exact UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize)
-  have hrdsz_ne : rdsz ≠ ⟨0⟩ := by
+  have hsz : (UInt256.ofNat out.size).toNat = out.size :=
+    UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize)
+  have hrdsz_ne : UInt256.ofNat out.size ≠ ⟨0⟩ := by
     intro hzero
-    have hnat : rdsz.toNat = 0 := by rw [hzero]; rfl
-    rw [hrdsz_toNat] at hnat
+    have hnat : (UInt256.ofNat out.size).toNat = 0 := by rw [hzero]; rfl
+    rw [hsz] at hnat
     exact houtNe hnat
-  have heq0 : UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ := u256_eq_of_ne hrdsz_ne
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  have rd6608 := rd6607
-  change UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ at heq0
-  rw [show UInt256.ofNat out.size = rdsz from rfl, heq0] at rd6608
-  have rd6610 := evm_run rd6608 with [jumpiNT (by native_decide), push1 ⟨64⟩]
-  have rd6611 := RD.mload 0 dataPtr aw0 rd6610 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, haw64])
-    hloadPtr haw64
-    (by simp only [List.length_cons]; omega)
-  let rounded : UInt256 := UInt256.land (rdsz + ⟨63⟩) (UInt256.lnot ⟨31⟩)
-  let mem2 : ByteArray := (UInt256.toByteArray (dataPtr + rounded)).write 0
-    mem0 64 32
-  have rd6625 := evm_run rd6611 with [
-    swap2, pop, push1 ⟨31⟩, not, push1 ⟨63⟩, returndatasize, add, and,
-    dup3, add, push1 ⟨64⟩]
-  have rd6626 := RD.mstore 0 mem2 aw0 rd6625 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, haw64])
-    (by
-      rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide])
-    haw64
-    (by simp only [List.length_cons]; omega)
-  let mem3 : ByteArray := (UInt256.toByteArray rdsz).write 0 mem2 dataPtr.toNat 32
-  have rd6628 := evm_run rd6626 with [returndatasize, dup3]
-  have rd6629 := RD.mstore 0 mem3 aw0 rd6628 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hawDataPtr])
-    (by dsimp [mem3])
-    hawDataPtr
-    (by simp only [List.length_cons]; omega)
-  have rd6636 := evm_run rd6629 with [returndatasize, push1 ⟨0⟩, push1 ⟨32⟩, dup5, add]
-  let copyDest : UInt256 := dataPtr + ⟨32⟩
-  let copyLen : UInt256 := UInt256.ofNat out.size
-  have hcopyLen_toNat : copyLen.toNat = out.size := by
-    simpa [copyLen] using UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize)
-  let mem4 : ByteArray := out.write 0 mem3 copyDest.toNat copyLen.toNat
-  have hmem4 : mem4 = memFinal := by
-    simpa [mem4, mem3, mem2, copyDest, copyLen, rdsz, rounded, hcopyLen_toNat]
-      using hmemFinal
-  have haw4 :
-      UInt256.ofNat (MachineState.M aw0.toNat copyDest.toNat copyLen.toNat) =
-        finalAw := by
-    simpa [copyDest, copyLen, hcopyLen_toNat] using hawFinal
-  have haw4' :
-      UInt256.ofNat (MachineState.M aw0.toNat (dataPtr + ⟨32⟩).toNat out.size) =
-        finalAw := by
-    simpa [copyDest, copyLen, hcopyLen_toNat] using haw4
-  have rd6637 := RD.returndatacopy (Cₘ finalAw - Cₘ aw0) mem4 finalAw
-    rd6636 (by native_decide)
-    (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl, hcopyLen_toNat]; omega)
-    (by
-      simp [M]
-      rw [UInt256.toNat_ofNat_of_lt (lt_size_of_lt_sign houtSize), haw4'])
-    (by rfl)
-    haw4
-    (by evm_ov)
-  have rd6646 := evm_run rd6637 with [push2 ⟨6646⟩, jump (by jump_dest), jumpdest]
-  have rd6652 := evm_run rd6646 with [pop, swap2, pop, swap2, pop]
-  rw [hmem4] at rd6652
-  exact ⟨_, _, by simpa using! rd6652⟩
+  have hload : memLoad (UInt256.ofNat 64) mem0 = dataPtr := hloadPtr
+  have r1 := uniswapV2Pair_block_6595_fallthrough (by rd_stack) (u256_eq_of_ne hrdsz_ne) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_6608 (by rd_stack)
+    (by erw [hsz]; show 0 + out.size ≤ out.size; omega) r1
+  simp only [rd_block] at r2
+  rw [hload, show M aw0 (UInt256.ofNat 64) ⟨32⟩ = aw0 from haw64,
+    show M aw0 (UInt256.ofNat 64) ⟨32⟩ = aw0 from haw64,
+    show M aw0 dataPtr ⟨32⟩ = aw0 from hawDataPtr,
+    show M aw0 (dataPtr + UInt256.ofNat 32) (UInt256.ofNat out.size) = finalAw by
+      simp only [M]; rw [hsz]; exact hawFinal, hsz] at r2
+  have r3 := uniswapV2Pair_seg_6646_6652 (by rd_stack) r2
+  simp only [rd_block] at r3
+  rw [← hmemFinal]
+  exact ⟨_, _, r3⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferNonemptyReturnToCheck {g : Sat256} {s0 : State}
@@ -471,8 +301,8 @@ theorem RD.uniswapSkimSafeTransferNonemptyReturnToCheck {g : Sat256} {s0 : State
     (R := token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
     h houtNe houtSize
     (skimSafeTransferCallMem2_mload64 self toWord value ho32 hoSize)
-    (by native_decide)
-    (by native_decide)
+    (by skim_nd)
+    (by skim_nd)
     (by
       rw [
         show (UInt256.ofNat out.size + ⟨63⟩) =
@@ -495,14 +325,13 @@ theorem RD.uniswapSafeTransferEmptyFailureReverts {g : Sat256} {s0 : State}
       mem aw out σ k C)
     (hout : out.size = 0) (hR : R.length + 16 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  have rd6607' := rd6607
-  rw [hout] at rd6607'
-  have rd6641 := evm_run rd6607' with [jumpiT (by native_decide) (by jump_dest)]
-  have rd6652 := evm_run rd6641 with [
-    jumpdest, push1 ⟨96⟩, swap2, pop, jumpdest, pop, swap2, pop, swap2, pop]
-  exact RD.uniswapSafeTransferReturnNonemptyFailureReverts (R := R) rd6652 hR
+  have r1 := uniswapV2Pair_block_6595_taken (by rd_stack) (by rw [hout]; decide) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_6641 (by rd_stack) r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_seg_6646_6652 (by rd_stack) r2
+  simp only [rd_block] at r3
+  exact RD.uniswapSafeTransferReturnNonemptyFailureReverts (R := R) r3 hR
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferEmptyReturnToRet {g : Sat256} {s0 : State}
@@ -524,25 +353,74 @@ theorem RD.uniswapSafeTransferEmptyReturnToRet {g : Sat256} {s0 : State}
     (hret : (D_J UniswapV2Pair.uniswapV2PairBytecode 0).contains ret = true)
     (hR : R.length + 16 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret R mem aw out σ k' C' := by
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  have rd6607' := rd6607
-  rw [hout] at rd6607'
-  have rd6641 := evm_run rd6607' with [jumpiT (by native_decide) (by jump_dest)]
-  have rd6652 := evm_run rd6641 with [
-    jumpdest, push1 ⟨96⟩, swap2, pop, jumpdest, pop, swap2, pop, swap2, pop]
-  have rd6658 := evm_run rd6652 with [
-    dup2, dup1, iszero, push2 ⟨6692⟩, jumpiNT (by native_decide)]
-  have rd6661 := evm_run rd6658 with [pop, dup1]
-  have rd6662 := RD.mload 0 ⟨0⟩ aw rd6661 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, haw96])
-    hload96 haw96
-    (by simp only [List.length_cons]; omega)
-  have rd6668 := evm_run rd6662 with [
-    iszero, dup1, push2 ⟨6692⟩, jumpiT (by native_decide) (by jump_dest)]
-  have rd6773 := evm_run rd6668 with [jumpdest, push2 ⟨6773⟩,
-    jumpiT (by native_decide) (by jump_dest)]
-  exact ⟨_, _, evm_run rd6773 with [jumpdest, pop, pop, pop, pop, pop, jump hret]⟩
+  have r1 := uniswapV2Pair_block_6595_taken (by rd_stack) (by rw [hout]; decide) h
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_6641 (by rd_stack) r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_block_6646_fallthrough (by rd_stack) (by decide) r2
+  simp only [rd_block] at r3
+  have hload : memLoad (UInt256.ofNat 96) mem = ⟨0⟩ := hload96
+  have r4 := uniswapV2Pair_block_6659_taken (by rd_stack) (by rw [hload]; decide) r3
+  simp only [rd_block] at r4
+  rw [hload, show M aw (UInt256.ofNat 96) ⟨32⟩ = aw from haw96] at r4
+  have r5 := uniswapV2Pair_block_6692_taken (by rd_stack) (by decide) r4
+  simp only [rd_block] at r5
+  have r6 := uniswapV2Pair_block_6773 (by rd_stack) hret r5
+  simp only [rd_block] at r6
+  exact ⟨_, _, r6⟩
+
+set_option maxHeartbeats 1000000 in
+theorem RD.uniswapSkimSafeTransferEmptyFailureReverts {g : Sat256} {s0 : State}
+    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
+    {o out : ByteArray} {acc : AccountMap}
+    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
+      (⟨0⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
+        value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ ::
+        sel :: [])
+      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
+    (hout : out.size = 0)
+    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
+    RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
+  exact RD.uniswapSafeTransferEmptyFailureReverts
+    (R := token1 :: token :: toWord :: ⟨570⟩ :: sel :: []) h hout
+    (by simp only [List.length_cons, List.length_nil]; omega)
+
+set_option maxHeartbeats 1000000 in
+theorem RD.uniswapSkimSafeTransferEmptyReturnToRet {g : Sat256} {s0 : State}
+    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
+    {o out : ByteArray} {acc : AccountMap}
+    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
+      (⟨1⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
+        value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ ::
+        sel :: [])
+      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
+    (hout : out.size = 0)
+    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
+    (hret : (D_J UniswapV2Pair.uniswapV2PairBytecode 0).contains ret = true) :
+    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret
+      (token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
+      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k' C' := by
+  exact RD.uniswapSafeTransferEmptyReturnToRet
+    (R := token1 :: token :: toWord :: ⟨570⟩ :: sel :: []) h hout
+    (mloadWordValue_of_readWithPadding
+      (by rw [skimSafeTransferCallMem2_size self toWord value ho32 hoSize]; skim_nd)
+      (skimSafeTransferCallMem2_read96_zero self toWord value ho32 hoSize))
+    (by skim_nd) hret
+    (by simp only [List.length_cons, List.length_nil]; omega)
+
+set_option maxHeartbeats 1000000 in
+theorem RD.uniswapSkimSafeTransferEmptyReturnTo5330 {g : Sat256} {s0 : State}
+    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 sel : UInt256}
+    {o out : ByteArray} {acc : AccountMap}
+    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
+      (⟨1⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
+        value :: toWord :: token :: ⟨5330⟩ :: token1 :: token :: toWord :: ⟨570⟩ ::
+        sel :: [])
+      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
+    (hout : out.size = 0) (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
+    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5330⟩
+      (token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
+      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k' C' := by
+  exact RD.uniswapSkimSafeTransferEmptyReturnToRet h hout ho32 hoSize (by jump_dest)
 
 end UniswapV2Pair

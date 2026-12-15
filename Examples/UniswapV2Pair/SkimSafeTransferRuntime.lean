@@ -2,6 +2,7 @@ import Examples.UniswapV2Pair.MemorySteps
 import Examples.UniswapV2Pair.BalanceCallMemory
 import Examples.UniswapV2Pair.SkimRuntime
 import Examples.UniswapV2Pair.StringReturn
+import Examples.UniswapV2Pair.RuntimeBlocks_024
 
 variable {fork : Ethereum.Fork}
 
@@ -37,6 +38,7 @@ end UniswapV2Pair
 end
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## `skim(address)` `_safeTransfer` runtime tail -/
 
@@ -375,7 +377,7 @@ theorem skimSafeTransferCallMem0_mload256
   have hguard :
       ¬((⟨256⟩ : UInt256).toNat ≥ (skimSafeTransferCallMem0 self o toWord value).size) := by
       rw [skimSafeTransferCallMem0_size self toWord value ho32 hoSize]
-      native_decide
+      skim_nd
   rw [if_neg hguard]
   rfl
 
@@ -391,7 +393,7 @@ theorem skimSafeTransferCallMem1_mload288
   have hguard :
       ¬((⟨288⟩ : UInt256).toNat ≥ (skimSafeTransferCallMem1 self o toWord value).size) := by
       rw [skimSafeTransferCallMem1_size self toWord value ho32 hoSize]
-      native_decide
+      skim_nd
   rw [if_neg hguard]
   rfl
 
@@ -407,7 +409,7 @@ theorem skimSafeTransferCallMem1_mload356
   have hguard :
       (⟨356⟩ : UInt256).toNat ≥ (skimSafeTransferCallMem1 self o toWord value).size := by
     rw [skimSafeTransferCallMem1_size self toWord value ho32 hoSize]
-    native_decide
+    skim_nd
   rw [if_pos hguard]
 
 theorem skimSafeTransferCallMem2_read64
@@ -446,15 +448,14 @@ theorem skimSafeTransferCallMem2_mload64
   mloadWordValue_of_readWithPadding
     (by rw [skimSafeTransferCallMem2_size self toWord value ho32 hoSize]; decide) (skimSafeTransferCallMem2_read64 self toWord value ho32 hoSize)
 
-
 theorem skimSafeTransferSelectorPatchMask_toNat :
     skimSafeTransferSelectorPatchMask.toNat = 2 ^ 224 - 1 := by
-  native_decide
+  skim_nd
 
 theorem transferSelectorShifted_toNat :
     (UInt256.shiftLeft transferSelectorWord ⟨224⟩).toNat =
       transferSelectorWord.toNat * 2 ^ 224 := by
-  native_decide
+  skim_nd
 
 theorem skimSafeTransferSelectorPatch_low224 (w : UInt256) :
     (UInt256.land skimSafeTransferSelectorPatchMask w).toNat = w.toNat % 2 ^ 224 := by
@@ -465,7 +466,7 @@ theorem skimSafeTransferSelectorPatch_low224 (w : UInt256) :
   have hlt : w.toNat % 2 ^ 224 < UInt256.size := by
     exact lt_of_lt_of_le (Nat.mod_lt _ (by positivity : 0 < (2 : Nat) ^ 224)) (by
       change 2 ^ 224 ≤ UInt256.size
-      native_decide)
+      skim_nd)
   exact Nat.mod_eq_of_lt hlt
 
 theorem skimSafeTransferPatchedSelector_toNat (w : UInt256) :
@@ -487,13 +488,13 @@ theorem skimSafeTransferPatchedSelector_toNat (w : UInt256) :
 
 theorem transferSelector_fromByteArrayBigEndian :
     fromByteArrayBigEndian transferSelector = transferSelectorWord.toNat := by
-  native_decide
+  skim_nd
 
 theorem skimSafeTransferPatchedSelector_toByteArray (w : UInt256) :
     UInt256.toByteArray (UInt256.lor (UInt256.shiftLeft transferSelectorWord ⟨224⟩)
       (UInt256.land skimSafeTransferSelectorPatchMask w)) =
       transferSelector ++ (UInt256.toByteArray w).extract 4 32 := by
-  have hselSize : transferSelector.size = 4 := by native_decide
+  have hselSize : transferSelector.size = 4 := by skim_nd
   have hsize : (transferSelector ++ (UInt256.toByteArray w).extract 4 32).size = 32 := by
     rw [ByteArray.size_append, ByteArray.size_extract, hselSize, toByteArray_size]
     omega
@@ -692,14 +693,14 @@ theorem skimSafeTransferTailSourceWord_extract0_4
 
 theorem skimSafeTransferTailMask_toNat :
     skimSafeTransferTailMask.toNat = 2 ^ 224 - 1 := by
-  native_decide
+  skim_nd
 
 theorem skimSafeTransferTailClear_toNat (w : UInt256) :
     (UInt256.land w (UInt256.lnot skimSafeTransferTailMask)).toNat =
       (w.toNat / 2 ^ 224) * 2 ^ 224 := by
   rw [u256_land_toNat]
   have hlnot : (UInt256.lnot skimSafeTransferTailMask).toNat = 2 ^ 256 - 2 ^ 224 := by
-    native_decide
+    skim_nd
   rw [hlnot]
   have hwlt : w.toNat < 2 ^ 256 := by
     change w.val.val < 2 ^ 256
@@ -716,7 +717,7 @@ theorem skimSafeTransferTailWord_toNat_of_source (w : UInt256) :
   have hzero : UInt256.land (⟨0⟩ : UInt256) skimSafeTransferTailMask = ⟨0⟩ := by
     apply u256_inj
     rw [u256_land_toNat]
-    native_decide
+    skim_nd
   rw [hzero, u256_lor_zero, skimSafeTransferTailClear_toNat]
 
 theorem skimSafeTransferTailWord_extract0_4_of_source (w : UInt256) :
@@ -860,23 +861,15 @@ theorem RD.uniswapSkimSafeTransferCopySetupToSelectorPatch {g : Sat256} {s0 : St
       (⟨224⟩ :: ⟨192⟩ :: solcAddrMask :: ⟨64⟩ :: value :: toWord ::
         token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferMem7 self o toWord value) (UInt256.ofNat 10) o acc k' C' := by
-  have rd6471 := evm_run h with [
-    swap2, dup2, add, dup1,
-    raw mload 0 (skimSafeTransferWord224 self o toWord value) (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (skimSafeTransferMem6_mload224 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov)]
-  have rd6480 := evm_run rd6471 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, and]
-  have rd6485 := rd6480.pushConst transferSelectorWord (width := 4) (op := .PUSH4)
-    (by native_decide) (by native_decide) (by evm_ov)
-  have rd6491 := evm_run rd6485 with [
-    push1 ⟨224⟩, shl, or, dup2,
-    raw mstore 0 (skimSafeTransferMem7 self o toWord value) (UInt256.ofNat 10)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferMem7 skimSafeTransferPatchedSelectorWord; rfl)
-      (by native_decide) (by evm_ov)]
-  exact ⟨_, _, by simpa [skimSafeTransferSelectorPatchMask] using! rd6491⟩
+  have r1 := uniswapV2Pair_seg_6466_6478 (by rd_stack) h
+  simp only [rd_block] at r1
+  rw [show (⟨192⟩ : UInt256) + ⟨32⟩ = ⟨224⟩ from by decide,
+    show memLoad ⟨224⟩ (skimSafeTransferMem6 self o toWord value) =
+      skimSafeTransferWord224 self o toWord value from
+      skimSafeTransferMem6_mload224 self toWord value ho32 hoSize] at r1
+  have r2 := uniswapV2Pair_seg_6478_6491 (by rd_stack) r1
+  simp only [rd_block] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferSelectorPatchToCopyLoop {g : Sat256} {s0 : State}
@@ -892,18 +885,13 @@ theorem RD.uniswapSkimSafeTransferSelectorPatchToCopyLoop {g : Sat256} {s0 : Sta
         ⟨192⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
         value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferMem7 self o toWord value) (UInt256.ofNat 10) o acc k' C' := by
-  have rd6512 := evm_run h with [
-    swap3,
-    raw mload 0 ⟨292⟩ (UInt256.ofNat 10) (by native_decide)
-      mem_cost (skimSafeTransferMem7_mload64 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    dup2,
-    raw mload 0 ⟨68⟩ (UInt256.ofNat 10) (by native_decide)
-      mem_cost (skimSafeTransferMem7_mload192 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    push1 ⟨0⟩, swap5, push1 ⟨96⟩, swap5, dup10, and,
-    swap4, swap3, swap2, dup3, swap2, swap1, dup1, dup4, dup4]
-  exact ⟨_, _, by simpa using! rd6512⟩
+  have r := uniswapV2Pair_seg_6491_6512 (by rd_stack) h
+  simp only [rd_block] at r
+  rw [show memLoad ⟨64⟩ (skimSafeTransferMem7 self o toWord value) = ⟨292⟩ from
+      skimSafeTransferMem7_mload64 self toWord value ho32 hoSize,
+    show memLoad ⟨192⟩ (skimSafeTransferMem7 self o toWord value) = ⟨68⟩ from
+      skimSafeTransferMem7_mload192 self toWord value ho32 hoSize] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferCopyLoopFirst {g : Sat256} {s0 : State}
@@ -920,26 +908,13 @@ theorem RD.uniswapSkimSafeTransferCopyLoopFirst {g : Sat256} {s0 : State}
         ⟨192⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
         value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferCallMem0 self o toWord value) (UInt256.ofNat 11) o acc k' C' := by
-  have rd6521 := evm_run h with [
-    jumpdest, push1 ⟨32⟩, dup4, lt, push2 ⟨6543⟩, jumpiNT (by native_decide)]
-  have rd6539 := evm_run rd6521 with [
-    dup1,
-    raw mload 0 (skimSafeTransferPatchedSelectorWord self o toWord value)
-      (UInt256.ofNat 10) (by native_decide)
-      mem_cost (skimSafeTransferMem7_mload224 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    dup3,
-    raw mstore 3 (skimSafeTransferCallMem0 self o toWord value) (UInt256.ofNat 11)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferCallMem0; rfl) (by native_decide) (by evm_ov),
-    push1 ⟨31⟩, not, swap1, swap3, add, swap2,
-    push1 ⟨32⟩, swap2, dup3, add, swap2, add, push2 ⟨6512⟩]
-  have rd6512 := rd6539.jump (by native_decide) (by jump_dest) (by evm_ov)
-  rw [show (⟨32⟩ : UInt256) + ⟨224⟩ = ⟨256⟩ by native_decide,
-    show (⟨32⟩ : UInt256) + ⟨292⟩ = ⟨324⟩ by native_decide,
-    show (⟨68⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨36⟩ by native_decide]
-    at rd6512
-  exact ⟨_, _, by simpa using rd6512⟩
+  have r1 := uniswapV2Pair_block_6512_fallthrough (by rd_stack) (by decide) h
+  have r2 := uniswapV2Pair_block_6521 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad ⟨224⟩ (skimSafeTransferMem7 self o toWord value) =
+      skimSafeTransferPatchedSelectorWord self o toWord value from
+      skimSafeTransferMem7_mload224 self toWord value ho32 hoSize] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferCopyLoopSecond {g : Sat256} {s0 : State}
@@ -956,26 +931,13 @@ theorem RD.uniswapSkimSafeTransferCopyLoopSecond {g : Sat256} {s0 : State}
         ⟨192⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
         value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferCallMem1 self o toWord value) (UInt256.ofNat 12) o acc k' C' := by
-  have rd6521 := evm_run h with [
-    jumpdest, push1 ⟨32⟩, dup4, lt, push2 ⟨6543⟩, jumpiNT (by native_decide)]
-  have rd6539 := evm_run rd6521 with [
-    dup1,
-    raw mload 0 (skimSafeTransferCopyWord1 self o toWord value)
-      (UInt256.ofNat 11) (by native_decide)
-      mem_cost (skimSafeTransferCallMem0_mload256 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    dup3,
-    raw mstore 3 (skimSafeTransferCallMem1 self o toWord value) (UInt256.ofNat 12)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferCallMem1; rfl) (by native_decide) (by evm_ov),
-    push1 ⟨31⟩, not, swap1, swap3, add, swap2,
-    push1 ⟨32⟩, swap2, dup3, add, swap2, add, push2 ⟨6512⟩]
-  have rd6512 := rd6539.jump (by native_decide) (by jump_dest) (by evm_ov)
-  rw [show (⟨32⟩ : UInt256) + ⟨256⟩ = ⟨288⟩ by native_decide,
-    show (⟨32⟩ : UInt256) + ⟨324⟩ = ⟨356⟩ by native_decide,
-    show (⟨36⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨4⟩ by native_decide]
-    at rd6512
-  exact ⟨_, _, by simpa using rd6512⟩
+  have r1 := uniswapV2Pair_block_6512_fallthrough (by rd_stack) (by decide) h
+  have r2 := uniswapV2Pair_block_6521 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad ⟨256⟩ (skimSafeTransferCallMem0 self o toWord value) =
+      skimSafeTransferCopyWord1 self o toWord value from
+      skimSafeTransferCallMem0_mload256 self toWord value ho32 hoSize] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferCopyTail {g : Sat256} {s0 : State}
@@ -992,27 +954,15 @@ theorem RD.uniswapSkimSafeTransferCopyTail {g : Sat256} {s0 : State}
         UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
         value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
       (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) o acc k' C' := by
-  have rd6543 := evm_run h with [
-    jumpdest, push1 ⟨32⟩, dup4, lt, push2 ⟨6543⟩,
-    jumpiT (by native_decide) (by jump_dest)]
-  have rd6575 := evm_run rd6543 with [
-    jumpdest, push1 ⟨1⟩, dup4, push1 ⟨32⟩, sub, push2 ⟨256⟩, exp, sub,
-    dup1, not, dup3,
-    raw mload 0 (skimSafeTransferTailSourceWord self o toWord value)
-      (UInt256.ofNat 12) (by native_decide)
-      mem_cost (skimSafeTransferCallMem1_mload288 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    and, dup2, dup5,
-    raw mload 3 ⟨0⟩ (UInt256.ofNat 13) (by native_decide)
-      mem_cost (skimSafeTransferCallMem1_mload356 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    and, dup1, dup3, or, dup6,
-    raw mstore 0 (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferCallMem2 skimSafeTransferTailWord skimSafeTransferTailMask; rfl)
-      (by native_decide) (by evm_ov),
-    pop, pop, pop, pop, pop, pop]
-  exact ⟨_, _, by simpa [skimSafeTransferTailMask] using! rd6575⟩
+  have r1 := uniswapV2Pair_block_6512_taken (by rd_stack) (by decide) h
+  have r2 := uniswapV2Pair_seg_6543_6575 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad ⟨288⟩ (skimSafeTransferCallMem1 self o toWord value) =
+      skimSafeTransferTailSourceWord self o toWord value from
+      skimSafeTransferCallMem1_mload288 self toWord value ho32 hoSize,
+    show memLoad ⟨356⟩ (skimSafeTransferCallMem1 self o toWord value) = ⟨0⟩ from
+      skimSafeTransferCallMem1_mload356 self toWord value ho32 hoSize] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferBuiltToCall {g : Sat256} {s0 : State}
@@ -1030,17 +980,11 @@ theorem RD.uniswapSkimSafeTransferBuiltToCall {g : Sat256} {s0 : State}
         ⟨0⟩ :: value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ ::
         sel :: [])
       (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) o acc k' C' := by
-  have rd6593 := evm_run h with [
-    swap1, pop, add, swap2, pop, pop, push1 ⟨0⟩, push1 ⟨64⟩,
-    raw mload 0 ⟨292⟩ (UInt256.ofNat 13) (by native_decide)
-      mem_cost (skimSafeTransferCallMem2_mload64 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    dup1, dup4, sub, dup2, push1 ⟨0⟩, dup7]
-  obtain ⟨gasArg, rd6594⟩ := rd6593.gas (by native_decide) (by evm_ov)
-  rw [show (⟨68⟩ : UInt256) + ⟨292⟩ = ⟨360⟩ by native_decide,
-    show UInt256.sub (⟨360⟩ : UInt256) ⟨292⟩ = ⟨68⟩ by native_decide]
-    at rd6594
-  exact ⟨gasArg, _, _, by simpa using! rd6594⟩
+  have r := uniswapV2Pair_seg_6575_6594 (by rd_stack) h
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) (skimSafeTransferCallMem2 self o toWord value) = ⟨292⟩ from
+      skimSafeTransferCallMem2_mload64 self toWord value ho32 hoSize] at r
+  exact ⟨_, _, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSafeTransferCallMade {g : Sat256} {s0 : State}
@@ -1072,7 +1016,7 @@ theorem RD.uniswapSkimSafeTransferCallMade {g : Sat256} {s0 : State}
           (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out σ' k' C'
       ∧ out.size < UInt256.size := by
   obtain ⟨σ', z, out, A_in, callGas, k', C', hΘ, rd6595, houtSize⟩ :=
-    h.call (by native_decide) hdepth (by evm_ov)
+    h.call (by skim_nd) hdepth (by evm_ov)
   refine ⟨σ', z, out, A_in, callGas, k', C', ?_, ?_, houtSize⟩
   · simpa using! hΘ
   · have hlen :
@@ -1088,7 +1032,7 @@ theorem RD.uniswapSkimSafeTransferCallMade {g : Sat256} {s0 : State}
               (⟨68⟩ : UInt256).toNat)
             (⟨292⟩ : UInt256).toNat (⟨0⟩ : UInt256).toNat) =
           UInt256.ofNat 13 := by
-      native_decide
+      skim_nd
     rw [hlen, byteArray_write_len_zero, haw] at rd6595
     exact rd6595
 
@@ -1121,22 +1065,8 @@ theorem RD.uniswapSkimSafeTransferEntryToCallMade {g : Sat256} {s0 : State}
           (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out
           σ' k' C'
       ∧ out.size < UInt256.size := by
-  obtain ⟨_, _, rd6375⟩ :=
-    RD.uniswapSkimSafeTransferEntryToFreePtr h ho32 hoSize
-  obtain ⟨_, _, rd6380⟩ :=
-    RD.uniswapSkimSafeTransferFreePtrToMem0 rd6375
-  obtain ⟨_, _, rd6384⟩ :=
-    RD.uniswapSkimSafeTransferMem0ToMem1 rd6380
-  obtain ⟨_, _, rd6417⟩ :=
-    RD.uniswapSkimSafeTransferMem1ToSignatureWord rd6384
-  obtain ⟨_, _, rd6423⟩ :=
-    RD.uniswapSkimSafeTransferSignatureWordToMem2 rd6417
-  obtain ⟨_, _, rd6441⟩ :=
-    RD.uniswapSkimSafeTransferMem2ToRecipientStore rd6423 ho32 hoSize
-  obtain ⟨_, _, rd6449⟩ :=
-    RD.uniswapSkimSafeTransferRecipientStoreToValueStore rd6441
   obtain ⟨_, _, rd6466⟩ :=
-    RD.uniswapSkimSafeTransferValueStoreToCopySetup rd6449 ho32 hoSize
+    RD.uniswapSkimSafeTransferEntryToCopySetup h ho32 hoSize
   obtain ⟨_, _, rd6491⟩ :=
     RD.uniswapSkimSafeTransferCopySetupToSelectorPatch rd6466 ho32 hoSize
   obtain ⟨_, _, rd6512⟩ :=
@@ -1152,134 +1082,6 @@ theorem RD.uniswapSkimSafeTransferEntryToCallMade {g : Sat256} {s0 : State}
   obtain ⟨σ', z, out, A_in, callGas, k', C', hΘ, rd6595, houtSize⟩ :=
     RD.uniswapSkimSafeTransferCallMade rd6594 hdepth
   exact ⟨σ', z, out, A_in, callGas, gasArg, k', C', hΘ, rd6595, houtSize⟩
-
-def uniswapSafeTransferFailedStringWord : UInt256 :=
-  ⟨38641673103035791731704587915945305821834519506660595196760963476668136030208⟩
-
-def skimSafeTransferFailedMem0
-    (self : UInt256) (o : ByteArray) (toWord value : UInt256) : ByteArray :=
-  (UInt256.toByteArray uniswapErrorStringSelector).write 0
-    (skimSafeTransferCallMem2 self o toWord value) 292 32
-
-def skimSafeTransferFailedMem1
-    (self : UInt256) (o : ByteArray) (toWord value : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0
-    (skimSafeTransferFailedMem0 self o toWord value) 296 32
-
-def skimSafeTransferFailedMem2
-    (self : UInt256) (o : ByteArray) (toWord value : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨26⟩ : UInt256)).write 0
-    (skimSafeTransferFailedMem1 self o toWord value) 328 32
-
-def skimSafeTransferFailedMem3
-    (self : UInt256) (o : ByteArray) (toWord value : UInt256) : ByteArray :=
-  (UInt256.toByteArray uniswapSafeTransferFailedStringWord).write 0
-    (skimSafeTransferFailedMem2 self o toWord value) 360 32
-
-theorem skimSafeTransferFailedMem0_size
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem0 self o toWord value).size = 388 := by
-  unfold skimSafeTransferFailedMem0
-  rw [write32_eq _ _ 292 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferCallMem2_size self toWord value ho32 hoSize]; omega)]
-  rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    skimSafeTransferCallMem2_size self toWord value ho32 hoSize, toByteArray_size]
-  omega
-
-theorem skimSafeTransferFailedMem1_size
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem1 self o toWord value).size = 388 := by
-  unfold skimSafeTransferFailedMem1
-  rw [write32_eq _ _ 296 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem0_size self toWord value ho32 hoSize]; omega)]
-  rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    skimSafeTransferFailedMem0_size self toWord value ho32 hoSize, toByteArray_size]
-  omega
-
-theorem skimSafeTransferFailedMem2_size
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem2 self o toWord value).size = 388 := by
-  unfold skimSafeTransferFailedMem2
-  rw [write32_eq _ _ 328 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem1_size self toWord value ho32 hoSize]; omega)]
-  rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    skimSafeTransferFailedMem1_size self toWord value ho32 hoSize, toByteArray_size]
-  omega
-
-theorem skimSafeTransferFailedMem3_size
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem3 self o toWord value).size = 392 := by
-  unfold skimSafeTransferFailedMem3
-  rw [write32_eq _ _ 360 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem2_size self toWord value ho32 hoSize]; omega)]
-  rw [ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    skimSafeTransferFailedMem2_size self toWord value ho32 hoSize, toByteArray_size]
-  omega
-
-theorem skimSafeTransferFailedMem0_read64
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem0 self o toWord value).readWithPadding 64 32 =
-      UInt256.toByteArray (⟨292⟩ : UInt256) := by
-  unfold skimSafeTransferFailedMem0
-  rw [write32_read_below _ _ 292 64 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferCallMem2_size self toWord value ho32 hoSize]; native_decide)
-      (by omega)]
-  exact skimSafeTransferCallMem2_read64 self toWord value ho32 hoSize
-
-theorem skimSafeTransferFailedMem1_read64
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem1 self o toWord value).readWithPadding 64 32 =
-      UInt256.toByteArray (⟨292⟩ : UInt256) := by
-  unfold skimSafeTransferFailedMem1
-  rw [write32_read_below _ _ 296 64 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem0_size self toWord value ho32 hoSize]; native_decide)
-      (by omega)]
-  exact skimSafeTransferFailedMem0_read64 self toWord value ho32 hoSize
-
-theorem skimSafeTransferFailedMem2_read64
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem2 self o toWord value).readWithPadding 64 32 =
-      UInt256.toByteArray (⟨292⟩ : UInt256) := by
-  unfold skimSafeTransferFailedMem2
-  rw [write32_read_below _ _ 328 64 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem1_size self toWord value ho32 hoSize]; native_decide)
-      (by omega)]
-  exact skimSafeTransferFailedMem1_read64 self toWord value ho32 hoSize
-
-theorem skimSafeTransferFailedMem3_read64
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (skimSafeTransferFailedMem3 self o toWord value).readWithPadding 64 32 =
-      UInt256.toByteArray (⟨292⟩ : UInt256) := by
-  unfold skimSafeTransferFailedMem3
-  rw [write32_read_below _ _ 360 64 (by rw [toByteArray_size])
-      (by rw [skimSafeTransferFailedMem2_size self toWord value ho32 hoSize]; native_decide)
-      (by omega)]
-  exact skimSafeTransferFailedMem2_read64 self toWord value ho32 hoSize
-
-theorem skimSafeTransferFailedMem3_mload64
-    (self : UInt256) {o : ByteArray} (toWord value : UInt256)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (skimSafeTransferFailedMem3 self o toWord value).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((skimSafeTransferFailedMem3 self o toWord value).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨292⟩ :=
-  mloadWordValue_of_readWithPadding
-    (by rw [skimSafeTransferFailedMem3_size self toWord value ho32 hoSize]; native_decide)
-    (skimSafeTransferFailedMem3_read64 self toWord value ho32 hoSize)
 
 def skimSafeTransferReturnDataRounded (out : ByteArray) : UInt256 :=
   UInt256.land (UInt256.add (UInt256.ofNat out.size) ⟨63⟩) (UInt256.lnot ⟨31⟩)
@@ -1497,7 +1299,6 @@ theorem skimSafeTransferReturnDataMem_read64
     rw [← readWithPadding_eq_extract
       (skimSafeTransferReturnDataSizeMem self o toWord value out) 64 (by rw [hbase]; omega)]
     exact skimSafeTransferReturnDataSizeMem_read64 self toWord value out ho32 hoSize
-
 
 theorem skimSafeTransferReturnDataActiveWords_toNat_ge (out : ByteArray)
     (houtSize : out.size < 2 ^ 255) :
@@ -1745,117 +1546,5 @@ theorem skimSafeTransferReturnDataActiveWords_mload324_same (out : ByteArray)
     omega
   rw [hM]
   exact u256_ofNat_toNat _
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferEmptyFailureReverts {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o out : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
-      (⟨0⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
-        value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ ::
-        sel :: [])
-      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
-    (hout : out.size = 0)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  have rd6607' := rd6607
-  rw [hout] at rd6607'
-  have rd6641 := evm_run rd6607' with [jumpiT (by native_decide) (by jump_dest)]
-  have rd6652 := evm_run rd6641 with [
-    jumpdest, push1 ⟨96⟩, swap2, pop, jumpdest, pop, swap2, pop, swap2, pop]
-  have rd6692 := evm_run rd6652 with [
-    dup2, dup1, iszero, push2 ⟨6692⟩, jumpiT (by native_decide) (by jump_dest)]
-  have rd6697 := evm_run rd6692 with [
-    jumpdest, push2 ⟨6773⟩, jumpiNT (by native_decide)]
-  have rd6701 := evm_run rd6697 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨292⟩ (UInt256.ofNat 13) (by native_decide)
-      mem_cost (skimSafeTransferCallMem2_mload64 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov)]
-  have rd6705 := rd6701.pushConst (⟨4594637⟩ : UInt256)
-    (width := 3) (op := .PUSH3) (by native_decide) (by native_decide) (by evm_ov)
-  have rd6708 := evm_run rd6705 with [push1 ⟨229⟩, shl, dup2]
-  have rd6710 := evm_run rd6708 with [
-    raw mstore 0 (skimSafeTransferFailedMem0 self o toWord value) (UInt256.ofNat 13)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferFailedMem0; rfl) (by native_decide) (by evm_ov)]
-  have rd6716 := evm_run rd6710 with [push1 ⟨32⟩, push1 ⟨4⟩, dup3, add]
-  have rd6717 := evm_run rd6716 with [
-    raw mstore 0 (skimSafeTransferFailedMem1 self o toWord value) (UInt256.ofNat 13)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferFailedMem1; rfl) (by native_decide) (by evm_ov)]
-  have rd6723 := evm_run rd6717 with [push1 ⟨26⟩, push1 ⟨36⟩, dup3, add]
-  have rd6724 := evm_run rd6723 with [
-    raw mstore 0 (skimSafeTransferFailedMem2 self o toWord value) (UInt256.ofNat 13)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferFailedMem2; rfl) (by native_decide) (by evm_ov)]
-  have rd6757 := rd6724.pushConst uniswapSafeTransferFailedStringWord
-    (width := 32) (op := .PUSH32) (by native_decide) (by native_decide) (by evm_ov)
-  exact evm_run rd6757 with [
-    push1 ⟨68⟩, dup3, add,
-    raw mstore 0 (skimSafeTransferFailedMem3 self o toWord value) (UInt256.ofNat 13)
-      (by native_decide) mem_cost
-      (by unfold skimSafeTransferFailedMem3; rfl) (by native_decide) (by evm_ov),
-    swap1,
-    raw mload 0 ⟨292⟩ (UInt256.ofNat 13) (by native_decide)
-      mem_cost (skimSafeTransferFailedMem3_mload64 self toWord value ho32 hoSize)
-      (by native_decide) (by evm_ov),
-    swap1, dup2, swap1, sub, push1 ⟨100⟩, add, swap1,
-    raw rev 0 (by native_decide) mem_cost (by evm_ov)]
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferEmptyReturnToRet {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 ret sel : UInt256}
-    {o out : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
-      (⟨1⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
-        value :: toWord :: token :: ret :: token1 :: token :: toWord :: ⟨570⟩ ::
-        sel :: [])
-      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
-    (hout : out.size = 0)
-    (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size)
-    (hret : (D_J UniswapV2Pair.uniswapV2PairBytecode 0).contains ret = true) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret
-      (token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k' C' := by
-  have rd6607 := evm_run h with [
-    swap2, pop, pop, returndatasize, dup1, push1 ⟨0⟩, dup2, eq, push2 ⟨6641⟩]
-  have rd6607' := rd6607
-  rw [hout] at rd6607'
-  have rd6641 := evm_run rd6607' with [jumpiT (by native_decide) (by jump_dest)]
-  have rd6652 := evm_run rd6641 with [
-    jumpdest, push1 ⟨96⟩, swap2, pop, jumpdest, pop, swap2, pop, swap2, pop]
-  have rd6658 := evm_run rd6652 with [
-    dup2, dup1, iszero, push2 ⟨6692⟩, jumpiNT (by native_decide)]
-  have rd6668 := evm_run rd6658 with [
-    pop, dup1,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 13) (by native_decide)
-      mem_cost
-      (mloadWordValue_of_readWithPadding
-        (by rw [skimSafeTransferCallMem2_size self toWord value ho32 hoSize]; native_decide)
-        (skimSafeTransferCallMem2_read96_zero self toWord value ho32 hoSize))
-      (by native_decide) (by evm_ov),
-    iszero, dup1, push2 ⟨6692⟩, jumpiT (by native_decide) (by jump_dest)]
-  have rd6773 := evm_run rd6668 with [jumpdest, push2 ⟨6773⟩,
-    jumpiT (by native_decide) (by jump_dest)]
-  exact ⟨_, _, evm_run rd6773 with [jumpdest, pop, pop, pop, pop, pop,
-    jump hret]⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapSkimSafeTransferEmptyReturnTo5330 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {self value toWord token token1 sel : UInt256}
-    {o out : ByteArray} {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6595⟩
-      (⟨1⟩ :: ⟨360⟩ :: UInt256.land token solcAddrMask :: ⟨96⟩ :: ⟨0⟩ ::
-        value :: toWord :: token :: ⟨5330⟩ :: token1 :: token :: toWord :: ⟨570⟩ ::
-        sel :: [])
-      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k C)
-    (hout : out.size = 0) (ho32 : 32 ≤ o.size) (hoSize : o.size < UInt256.size) :
-    ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5330⟩
-      (token1 :: token :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferCallMem2 self o toWord value) (UInt256.ofNat 13) out acc k' C' := by
-  exact RD.uniswapSkimSafeTransferEmptyReturnToRet h hout ho32 hoSize (by jump_dest)
 
 end UniswapV2Pair

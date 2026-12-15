@@ -1,6 +1,8 @@
 import Reasoning.WordArithmetic
 import Examples.UniswapV2Pair.SkimSafeTransferDynamicRuntime
 import Examples.UniswapV2Pair.SkimSecondRuntime
+import Examples.UniswapV2Pair.RuntimeSegments
+import Examples.UniswapV2Pair.RuntimeBlocks_025
 
 variable {fork : Ethereum.Fork}
 
@@ -38,6 +40,7 @@ end UniswapV2Pair
 end
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## `skim(address)` second `balanceOf` after nonempty first `_safeTransfer` returndata -/
 
@@ -292,7 +295,7 @@ theorem skimSecondBalanceDynamicSelectorMem_read_ptr_4
         ((skimSafeTransferReturnDataPtr out).toNat + 0) 4 by
       rw [Nat.add_zero]]
   rw [hread]
-  native_decide
+  skim_nd
 
 theorem skimSecondBalanceDynamicCalldataMem_read_ptr_4
     (self : UInt256) {o : ByteArray} (toWord value : UInt256) {out : ByteArray}
@@ -950,106 +953,45 @@ theorem RD.uniswapSkimSecondBalanceOfStaticcallMade_dynamic {g : Sat256} {s0 : S
   let token1Clean := UInt256.land token1 solcAddrMask
   let reserve1Word := UInt256.land reserve112Mask (UInt256.div packedWord reserve112Shift)
   let fp := skimSafeTransferReturnDataPtr out1
-  have rd5333 := evm_run h with [jumpdest, push1 ⟨8⟩]
-  obtain ⟨k5334, C5334, rd5334₀⟩ := rd5333.sload (by native_decide) (by evm_ov)
-  have rd5334 : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5334⟩
-      (packedWord :: token1 :: token0 :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1)
-      (skimSafeTransferReturnDataActiveWords out1) out1 σ k5334 C5334 := by
-    simpa [packedWord, solcSlotWordAt, solcSlotWord] using! rd5334₀
-  let aw0 := skimSafeTransferReturnDataActiveWords out1
-  let awLoad0 : UInt256 := UInt256.ofNat (MachineState.M aw0.toNat (⟨64⟩ : UInt256).toNat 32)
-  have hawLoad0 : awLoad0 = aw0 := by
-    simpa [awLoad0, aw0] using skimSafeTransferReturnDataActiveWords_mload64_same out1 hout1Size
-  have rd5342 := evm_run rd5334 with [push1 ⟨64⟩, dup1]
-  have rd5343₀ := RD.mload
-    (Cₘ awLoad0 - Cₘ aw0) fp awLoad0 rd5342 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awLoad0, aw0])
-    (by
-      simpa [fp, aw0] using
-        skimSafeTransferReturnDataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
-          toWord value out1 ho32 hoSize hout1Ne hout1Size)
-    (by simpa [awLoad0, aw0] using hawLoad0)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5343 : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5338⟩
-      (fp :: ⟨64⟩ :: packedWord :: token1 :: token0 :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1)
-      aw0 out1 σ (k5334 + 1 + 1 + 1) (C5334 + 3 + 3 + 3) := by
-    simpa [hawLoad0] using! rd5343₀
-  have rd5347 := evm_run rd5343 with [
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  let awSel := skimSecondBalanceDynamicSelectorWords out1
-  have rd5348 := RD.mstore
-    (Cₘ awSel - Cₘ aw0)
-    (skimSecondBalanceDynamicSelectorMem (UInt256.ofNat ee.codeOwner.val) o
-      toWord value out1)
-    awSel rd5347 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awSel, aw0, fp,
-        skimSecondBalanceDynamicSelectorWords])
-    (by unfold skimSecondBalanceDynamicSelectorMem fp; rfl)
-    (by simp [awSel, aw0, fp, skimSecondBalanceDynamicSelectorWords])
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5353 := evm_run rd5348 with [address, push1 ⟨4⟩, dup3, add]
-  let awCalldata := skimSecondBalanceDynamicCalldataWords out1
-  have rd5354 := RD.mstore
-    (Cₘ awCalldata - Cₘ awSel)
-    (skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o
-      toWord value out1)
-    awCalldata rd5353 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awCalldata, awSel, fp,
-        skimSecondBalanceDynamicCalldataWords])
-    (by unfold skimSecondBalanceDynamicCalldataMem fp; rfl)
-    (by simp [awCalldata, awSel, fp, skimSecondBalanceDynamicCalldataWords])
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  let awLoad1 : UInt256 :=
-    UInt256.ofNat (MachineState.M awCalldata.toNat (⟨64⟩ : UInt256).toNat 32)
-  have hawLoad1 : awLoad1 = awCalldata := by
-    simpa [awLoad1, awCalldata] using
-      skimSecondBalanceDynamicCalldataWords_mload64_same out1 hout1Size
-  have rd5355 := evm_run rd5354 with [swap1]
-  have rd5356₀ := RD.mload
-    (Cₘ awLoad1 - Cₘ awCalldata) fp awLoad1 rd5355 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awLoad1, awCalldata])
-    (by
-      simpa [fp, awCalldata] using
-        skimSecondBalanceDynamicCalldataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
-          toWord value ho32 hoSize hout1Ne hout1Size)
-    (by simpa [awLoad1, awCalldata] using hawLoad1)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5356pre := by
-    simpa [hawLoad1] using rd5356₀
-  have rd5356 := evm_run rd5356pre with [
-    push2 ⟨5433⟩, swap3, dup5, swap3, dup8, swap3, push2 ⟨5325⟩, swap3]
-  have rd5384₀ := evm_run rd5356 with [
-    push1 ⟨1⟩, push1 ⟨112⟩, shl, swap1, div, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, and, swap2]
-  have rd5384 := rd5384₀
-  rw [show UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩ = reserve112Shift from rfl,
-    show UInt256.sub reserve112Shift ⟨1⟩ = reserve112Mask from rfl] at rd5384
-  have rd5395₀ := evm_run rd5384 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup7, and, swap2]
-  have rd5395 := rd5395₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd5395
-  have rd5421₀ := evm_run rd5395 with [
-    push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup3, add,
-    swap3, push1 ⟨32⟩, swap3, swap1, swap2, swap1, dup3, swap1, sub, add,
-    dup2, dup7, dup1]
-  have rd5421 := rd5421₀
-  rw [show UInt256.sub fp fp = ⟨0⟩ from u256_sub_self fp,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd5421
+  have hload0 : memLoad (UInt256.ofNat 64)
+      (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1) = fp :=
+    skimSafeTransferReturnDataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
+      toWord value out1 ho32 hoSize hout1Ne hout1Size
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_5330_5421 (by rd_stack) h
+  simp only [rd_block] at r
+  rw [hload0] at r
+  rw [show ((UInt256.ofNat ee.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1)
+        fp.toNat 32)
+      (fp + UInt256.ofNat 4).toNat 32) =
+        skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1
+      from rfl,
+    show memLoad (UInt256.ofNat 64)
+      (skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1) =
+        fp from
+      skimSecondBalanceDynamicCalldataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
+        toWord value ho32 hoSize hout1Ne hout1Size,
+    show M (skimSafeTransferReturnDataActiveWords out1) (UInt256.ofNat 64) ⟨32⟩ =
+      skimSafeTransferReturnDataActiveWords out1 from
+      skimSafeTransferReturnDataActiveWords_mload64_same out1 hout1Size,
+    show M (M (skimSafeTransferReturnDataActiveWords out1) fp ⟨32⟩) (fp + UInt256.ofNat 4) ⟨32⟩ =
+      skimSecondBalanceDynamicCalldataWords out1 from rfl,
+    show M (skimSecondBalanceDynamicCalldataWords out1) (UInt256.ofNat 64) ⟨32⟩ =
+      skimSecondBalanceDynamicCalldataWords out1 from
+      skimSecondBalanceDynamicCalldataWords_mload64_same out1 hout1Size,
+    u256_sub_self fp, show (⟨0⟩ : UInt256) + UInt256.ofNat 36 = ⟨36⟩ from by decide,
+    show UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160)) (UInt256.ofNat 1) =
+      solcAddrMask from by decide] at r
+  have rd5421 := r
   obtain ⟨gasWord, _, _, rd5272⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨5269⟩) rd5421 htoken1Code
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+      (by skim_nd) (by skim_nd) (by jump_dest)
+      (by skim_nd) (by skim_nd) (by skim_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   obtain ⟨σ', z, out2, A_in, callGas, k', C', hΘ, rd5273, hout2Size⟩ :=
-    RD.solcStaticcall rd5272 (by native_decide) hdepth
+    RD.solcStaticcall rd5272 (by skim_nd) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   refine ⟨σ', z, out2, A_in, callGas, k', C', ?_, ?_, hout2Size⟩
   · simpa [token1Clean, skimSecondBalanceDynamicStaticcallMem, fp] using! hΘ
@@ -1067,10 +1009,10 @@ theorem RD.uniswapSkimSecondBalanceCallFailureReverts_dynamic {g : Sat256} {s0 :
     (hov : R.length + 5 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
   exact RD.solcCallSuccessGuardMissing (okPc := ⟨5289⟩) h hstatus
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) houtSize hov
+    (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd) houtSize hov
 
 theorem RD.uniswapSkimSecondBalanceCallSuccessToDecode_dynamic {g : Sat256} {s0 : State}
     {ee : ExecutionEnv} {k C : ℕ} {mem out : ByteArray} {aw : UInt256}
@@ -1082,8 +1024,8 @@ theorem RD.uniswapSkimSecondBalanceCallSuccessToDecode_dynamic {g : Sat256} {s0 
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5291⟩
       R mem aw out σ k' C' := by
   exact RD.solcCallSuccessGuardOk (okPc := ⟨5289⟩) h hstatus
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by jump_dest) (by native_decide) (by native_decide) hov
+    (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd) (by jump_dest) (by skim_nd) (by skim_nd) hov
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSkimSecondBalanceReturnWordDecodeShortReverts_dynamic
@@ -1105,14 +1047,14 @@ theorem RD.uniswapSkimSecondBalanceReturnWordDecodeShortReverts_dynamic
   have hawLoad64 : awLoad64 = aw0 := by
     simpa [awLoad64, aw0] using
       skimSecondBalanceDynamicStaticcallWords_mload64_same out1 hout1Size
-  have rdPop0 := RD.pop h (by native_decide) (by simp only [List.length_cons]; omega)
-  have rdPop1 := RD.pop rdPop0 (by native_decide)
+  have rdPop0 := RD.pop h (by skim_nd) (by simp only [List.length_cons]; omega)
+  have rdPop1 := RD.pop rdPop0 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPop2 := RD.pop rdPop1 (by native_decide) (by omega)
-  have rdPush64 := RD.push1 rdPop2 ⟨64⟩ (by native_decide) (by omega)
+  have rdPop2 := RD.pop rdPop1 (by skim_nd) (by omega)
+  have rdPush64 := RD.push1 rdPop2 ⟨64⟩ (by skim_nd) (by omega)
   have rdMload64 := RD.mload
     (Cₘ awLoad64 - Cₘ aw0) (skimSafeTransferReturnDataPtr out1) awLoad64
-    rdPush64 (by native_decide)
+    rdPush64 (by skim_nd)
     (by
       simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, Cₘ,
         awLoad64, aw0])
@@ -1122,29 +1064,29 @@ theorem RD.uniswapSkimSecondBalanceReturnWordDecodeShortReverts_dynamic
           ho32 hoSize hout1Ne hout1Size hshort hout2Size)
     (by simpa [awLoad64, aw0] using hawLoad64)
     (by omega)
-  have rdReturndatasize := RD.returndatasize rdMload64 (by native_decide)
+  have rdReturndatasize := RD.returndatasize rdMload64 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPush32 := RD.push1 rdReturndatasize ⟨32⟩ (by native_decide)
+  have rdPush32 := RD.push1 rdReturndatasize ⟨32⟩ (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdDup2 := RD.dup2 rdPush32 (by native_decide)
+  have rdDup2 := RD.dup2 rdPush32 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdLt := RD.lt rdDup2 (by native_decide) (by simp only [List.length_cons]; omega)
+  have rdLt := RD.lt rdDup2 (by skim_nd) (by simp only [List.length_cons]; omega)
   have hlt : UInt256.lt (UInt256.ofNat out2.size) (⟨32⟩ : UInt256) = ⟨1⟩ := by
     apply Reasoning.Theory.ult_one
     rw [show (⟨32⟩ : UInt256).toNat = 32 from by decide, ulit_toNat' out2.size hout2Size]
     exact hshort
-  have rdIszero := RD.iszero rdLt (by native_decide)
+  have rdIszero := RD.iszero rdLt (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPushOk := RD.push2 rdIszero ⟨5311⟩ (by native_decide)
+  have rdPushOk := RD.push2 rdIszero ⟨5311⟩ (by skim_nd)
     (by simp only [List.length_cons]; omega)
   have hcond :
       UInt256.isZero (UInt256.lt (UInt256.ofNat out2.size) (⟨32⟩ : UInt256)) = ⟨0⟩ := by
     rw [hlt]
     decide
-  have rdFallthrough := RD.jumpiNT rdPushOk (by native_decide) hcond
+  have rdFallthrough := RD.jumpiNT rdPushOk (by skim_nd) hcond
     (by simp only [List.length_cons]; omega)
-  exact RD.solcPush1Dup1Revert0 rdFallthrough (by native_decide)
-    (by native_decide) (by native_decide)
+  exact RD.solcPush1Dup1Revert0 rdFallthrough (by skim_nd)
+    (by skim_nd) (by skim_nd)
     (by simp only [List.length_cons]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -1178,13 +1120,13 @@ theorem RD.uniswapSkimSecondBalanceReturnWordDecodeOk_dynamic
   have hawLoad64 : awLoad64 = aw0 := by
     simpa [awLoad64, aw0] using
       skimSecondBalanceDynamicStaticcallWords_mload64_same out1 hout1Size
-  have rdPop0 := RD.pop h (by native_decide) (by simp only [List.length_cons]; omega)
-  have rdPop1 := RD.pop rdPop0 (by native_decide)
+  have rdPop0 := RD.pop h (by skim_nd) (by simp only [List.length_cons]; omega)
+  have rdPop1 := RD.pop rdPop0 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPop2 := RD.pop rdPop1 (by native_decide) (by omega)
-  have rdPush64 := RD.push1 rdPop2 ⟨64⟩ (by native_decide) (by omega)
+  have rdPop2 := RD.pop rdPop1 (by skim_nd) (by omega)
+  have rdPush64 := RD.push1 rdPop2 ⟨64⟩ (by skim_nd) (by omega)
   have rdMload64 := RD.mload
-    (Cₘ awLoad64 - Cₘ aw0) fp awLoad64 rdPush64 (by native_decide)
+    (Cₘ awLoad64 - Cₘ aw0) fp awLoad64 rdPush64 (by skim_nd)
     (by
       simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, Cₘ,
         awLoad64, aw0])
@@ -1194,35 +1136,35 @@ theorem RD.uniswapSkimSecondBalanceReturnWordDecodeOk_dynamic
           ho32 hoSize hout1Ne hout1Size hout2_32 hout2Size)
     (by simpa [awLoad64, aw0] using hawLoad64)
     (by omega)
-  have rdReturndatasize := RD.returndatasize rdMload64 (by native_decide)
+  have rdReturndatasize := RD.returndatasize rdMload64 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPush32 := RD.push1 rdReturndatasize ⟨32⟩ (by native_decide)
+  have rdPush32 := RD.push1 rdReturndatasize ⟨32⟩ (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdDup2 := RD.dup2 rdPush32 (by native_decide)
+  have rdDup2 := RD.dup2 rdPush32 (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdLt := RD.lt rdDup2 (by native_decide) (by simp only [List.length_cons]; omega)
+  have rdLt := RD.lt rdDup2 (by skim_nd) (by simp only [List.length_cons]; omega)
   have hlt : UInt256.lt (UInt256.ofNat out2.size) (⟨32⟩ : UInt256) = ⟨0⟩ := by
     apply Reasoning.Theory.ult_zero
     rw [show (⟨32⟩ : UInt256).toNat = 32 from by decide, ulit_toNat' out2.size hout2Size]
     exact hout2_32
-  have rdIszero := RD.iszero rdLt (by native_decide)
+  have rdIszero := RD.iszero rdLt (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPushOk := RD.push2 rdIszero ⟨5311⟩ (by native_decide)
+  have rdPushOk := RD.push2 rdIszero ⟨5311⟩ (by skim_nd)
     (by simp only [List.length_cons]; omega)
   have hcond :
       UInt256.isZero (UInt256.lt (UInt256.ofNat out2.size) (⟨32⟩ : UInt256)) ≠ ⟨0⟩ := by
     rw [hlt]
     decide
-  have rdJumpi := RD.jumpiT rdPushOk (by native_decide) hcond (by jump_dest)
+  have rdJumpi := RD.jumpiT rdPushOk (by skim_nd) hcond (by jump_dest)
     (by simp only [List.length_cons]; omega)
-  have rdJumpdest := RD.jumpdest rdJumpi (by native_decide)
+  have rdJumpdest := RD.jumpdest rdJumpi (by skim_nd)
     (by simp only [List.length_cons]; omega)
-  have rdPopLen := RD.pop rdJumpdest (by native_decide)
+  have rdPopLen := RD.pop rdJumpdest (by skim_nd)
     (by simp only [List.length_cons]; omega)
   have rdMloadRet := RD.mload
     (Cₘ awLoadRet - Cₘ awLoad64)
     (UInt256.ofNat (fromByteArrayBigEndian (out2.extract 0 32))) awLoadRet
-    rdPopLen (by native_decide)
+    rdPopLen (by skim_nd)
     (by
       simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, Cₘ,
         awLoadRet, awLoad64, aw0, fp])
@@ -1250,97 +1192,41 @@ theorem RD.uniswapSkimSecondBalanceOfNoCodeReverts_dynamic {g : Sat256} {s0 : St
   let token1Clean := UInt256.land token1 solcAddrMask
   let reserve1Word := UInt256.land reserve112Mask (UInt256.div packedWord reserve112Shift)
   let fp := skimSafeTransferReturnDataPtr out1
-  have rd5333 := evm_run h with [jumpdest, push1 ⟨8⟩]
-  obtain ⟨k5334, C5334, rd5334₀⟩ := rd5333.sload (by native_decide) (by evm_ov)
-  have rd5334 : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨5334⟩
-      (packedWord :: token1 :: token0 :: toWord :: ⟨570⟩ :: sel :: [])
-      (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1)
-      (skimSafeTransferReturnDataActiveWords out1) out1 σ k5334 C5334 := by
-    simpa [packedWord, solcSlotWordAt, solcSlotWord] using! rd5334₀
-  let aw0 := skimSafeTransferReturnDataActiveWords out1
-  let awLoad0 : UInt256 := UInt256.ofNat (MachineState.M aw0.toNat (⟨64⟩ : UInt256).toNat 32)
-  have hawLoad0 : awLoad0 = aw0 := by
-    simpa [awLoad0, aw0] using skimSafeTransferReturnDataActiveWords_mload64_same out1 hout1Size
-  have rd5342 := evm_run rd5334 with [push1 ⟨64⟩, dup1]
-  have rd5343₀ := RD.mload
-    (Cₘ awLoad0 - Cₘ aw0) fp awLoad0 rd5342 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awLoad0, aw0])
-    (by
-      simpa [fp, aw0] using
-        skimSafeTransferReturnDataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
-          toWord value out1 ho32 hoSize hout1Ne hout1Size)
-    (by simpa [awLoad0, aw0] using hawLoad0)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5343 := by
-    simpa [hawLoad0] using rd5343₀
-  let awSel := skimSecondBalanceDynamicSelectorWords out1
-  have rd5348 := RD.mstore
-    (Cₘ awSel - Cₘ aw0)
-    (skimSecondBalanceDynamicSelectorMem (UInt256.ofNat ee.codeOwner.val) o
-      toWord value out1)
-    awSel (evm_run rd5343 with [push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2])
-    (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awSel, aw0, fp,
-        skimSecondBalanceDynamicSelectorWords])
-    (by unfold skimSecondBalanceDynamicSelectorMem fp; rfl)
-    (by simp [awSel, aw0, fp, skimSecondBalanceDynamicSelectorWords])
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5353 := evm_run rd5348 with [address, push1 ⟨4⟩, dup3, add]
-  let awCalldata := skimSecondBalanceDynamicCalldataWords out1
-  have rd5354 := RD.mstore
-    (Cₘ awCalldata - Cₘ awSel)
-    (skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o
-      toWord value out1)
-    awCalldata rd5353 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awCalldata, awSel,
-        fp, skimSecondBalanceDynamicCalldataWords])
-    (by unfold skimSecondBalanceDynamicCalldataMem fp; rfl)
-    (by simp [awCalldata, awSel, fp, skimSecondBalanceDynamicCalldataWords])
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  let awLoad1 : UInt256 :=
-    UInt256.ofNat (MachineState.M awCalldata.toNat (⟨64⟩ : UInt256).toNat 32)
-  have hawLoad1 : awLoad1 = awCalldata := by
-    simpa [awLoad1, awCalldata] using
-      skimSecondBalanceDynamicCalldataWords_mload64_same out1 hout1Size
-  have rd5355 := evm_run rd5354 with [swap1]
-  have rd5356₀ := RD.mload
-    (Cₘ awLoad1 - Cₘ awCalldata) fp awLoad1 rd5355 (by native_decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, awLoad1, awCalldata])
-    (by
-      simpa [fp, awCalldata] using
-        skimSecondBalanceDynamicCalldataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
-          toWord value ho32 hoSize hout1Ne hout1Size)
-    (by simpa [awLoad1, awCalldata] using hawLoad1)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd5356 := by
-    simpa [hawLoad1] using rd5356₀
-  have rd5384₀ := evm_run rd5356 with [
-    push2 ⟨5433⟩, swap3, dup5, swap3, dup8, swap3, push2 ⟨5325⟩, swap3,
-    push1 ⟨1⟩, push1 ⟨112⟩, shl, swap1, div, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, and, swap2]
-  have rd5384 := rd5384₀
-  rw [show UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩ = reserve112Shift from rfl,
-    show UInt256.sub reserve112Shift ⟨1⟩ = reserve112Mask from rfl] at rd5384
-  have rd5395₀ := evm_run rd5384 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup7, and, swap2]
-  have rd5395 := rd5395₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd5395
-  have rd5421₀ := evm_run rd5395 with [
-    push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup3, add,
-    swap3, push1 ⟨32⟩, swap3, swap1, swap2, swap1, dup3, swap1, sub, add,
-    dup2, dup7, dup1]
-  have rd5421 := rd5421₀
-  rw [show UInt256.sub fp fp = ⟨0⟩ from u256_sub_self fp,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd5421
+  have hload0 : memLoad (UInt256.ofNat 64)
+      (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1) = fp :=
+    skimSafeTransferReturnDataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
+      toWord value out1 ho32 hoSize hout1Ne hout1Size
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_5330_5421 (by rd_stack) h
+  simp only [rd_block] at r
+  rw [hload0] at r
+  rw [show ((UInt256.ofNat ee.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        (skimSafeTransferReturnDataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1)
+        fp.toNat 32)
+      (fp + UInt256.ofNat 4).toNat 32) =
+        skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1
+      from rfl,
+    show memLoad (UInt256.ofNat 64)
+      (skimSecondBalanceDynamicCalldataMem (UInt256.ofNat ee.codeOwner.val) o toWord value out1) =
+        fp from
+      skimSecondBalanceDynamicCalldataMem_mload64 (UInt256.ofNat ee.codeOwner.val)
+        toWord value ho32 hoSize hout1Ne hout1Size,
+    show M (skimSafeTransferReturnDataActiveWords out1) (UInt256.ofNat 64) ⟨32⟩ =
+      skimSafeTransferReturnDataActiveWords out1 from
+      skimSafeTransferReturnDataActiveWords_mload64_same out1 hout1Size,
+    show M (M (skimSafeTransferReturnDataActiveWords out1) fp ⟨32⟩) (fp + UInt256.ofNat 4) ⟨32⟩ =
+      skimSecondBalanceDynamicCalldataWords out1 from rfl,
+    show M (skimSecondBalanceDynamicCalldataWords out1) (UInt256.ofNat 64) ⟨32⟩ =
+      skimSecondBalanceDynamicCalldataWords out1 from
+      skimSecondBalanceDynamicCalldataWords_mload64_same out1 hout1Size,
+    u256_sub_self fp, show (⟨0⟩ : UInt256) + UInt256.ofNat 36 = ⟨36⟩ from by decide,
+    show UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160)) (UInt256.ofNat 1) =
+      solcAddrMask from by decide] at r
+  have rd5421 := r
   exact RD.solcExtcodesizeGuardMissing (okPc := ⟨5269⟩) rd5421 htoken1NoCode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide)
+    (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd) (by skim_nd) (by skim_nd) (by skim_nd)
+    (by skim_nd)
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -1362,99 +1248,8 @@ theorem RD.uniswapSafeMathSubUnderflow_dynamic {g : Sat256} {s0 : State}
       rw [hsubNat]
       have hb : b.toNat < UInt256.size := b.val.isLt
       omega
-  have rd6886 := evm_run h with [jumpdest, dup1, dup3, sub, dup3, dup2]
-  have rd6887₀ := evm_run rd6886 with [gt]
-  have rd6887 := rd6887₀
-  rw [hgt] at rd6887
-  have rd6888₀ := evm_run rd6887 with [iszero]
-  have rd6888 := rd6888₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd6888
-  have rd6891 := evm_run rd6888 with [
-    push2 ⟨2911⟩, jumpiNT (by decide)]
-  let fp0 : UInt256 :=
-    if (⟨64⟩ : UInt256).toNat ≥ mem.size then
-      ⟨0⟩
-    else UInt256.ofNat (fromByteArrayBigEndian (mem.readWithPadding 64 32))
-  let aw1 : UInt256 := UInt256.ofNat (MachineState.M aw.toNat (⟨64⟩ : UInt256).toNat 32)
-  have rd6895a := evm_run rd6891 with [push1 ⟨64⟩, dup1]
-  have rd6895 := RD.mload
-    (Cₘ aw1 - Cₘ aw) fp0 aw1 rd6895a (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw1])
-    (by rfl)
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6899 := rd6895.pushConst (⟨4594637⟩ : UInt256) (width := 3) (op := .PUSH3)
-    (by decide) (by decide +kernel) (by evm_ov)
-  have rd6918a := evm_run rd6899 with [push1 ⟨229⟩, shl, dup2]
-  let mem0 : ByteArray := (UInt256.toByteArray uniswapErrorStringSelector).write 0 mem fp0.toNat 32
-  let aw2 : UInt256 := UInt256.ofNat (MachineState.M aw1.toNat fp0.toNat 32)
-  have rd6918a' := RD.mstore
-    (Cₘ aw2 - Cₘ aw1) mem0 aw2 rd6918a (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw1, aw2])
-    (by simp [mem0, uniswapErrorStringSelector, solcErrorStringSelector])
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6918b0 := evm_run rd6918a' with [push1 ⟨32⟩, push1 ⟨4⟩, dup3, add]
-  let off1 : UInt256 := fp0 + ⟨4⟩
-  let mem1 : ByteArray := (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0 mem0 off1.toNat 32
-  let aw3 : UInt256 := UInt256.ofNat (MachineState.M aw2.toNat off1.toNat 32)
-  have rd6918b := RD.mstore
-    (Cₘ aw3 - Cₘ aw2) mem1 aw3 rd6918b0 (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw2, aw3, off1])
-    (by simp [mem1, off1])
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6918c0 := evm_run rd6918b with [push1 ⟨21⟩, push1 ⟨36⟩, dup3, add]
-  let off2 : UInt256 := fp0 + ⟨36⟩
-  let mem2 : ByteArray := (UInt256.toByteArray (⟨21⟩ : UInt256)).write 0 mem1 off2.toNat 32
-  let aw4 : UInt256 := UInt256.ofNat (MachineState.M aw3.toNat off2.toNat 32)
-  have rd6918 := RD.mstore
-    (Cₘ aw4 - Cₘ aw3) mem2 aw4 rd6918c0 (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw3, aw4, off2])
-    (by simp [mem2, off2])
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6940 := rd6918.pushConst
-    (⟨146807710733670254765134916515197633279875231805303⟩ : UInt256)
-    (width := 21) (op := .PUSH21) (by decide) (by decide +kernel) (by evm_ov)
-  have rd6944 := evm_run rd6940 with [push1 ⟨88⟩, shl, push1 ⟨68⟩, dup3, add]
-  let off3 : UInt256 := fp0 + ⟨68⟩
-  let mem3 : ByteArray :=
-    (UInt256.toByteArray uniswapSafeMathSubUnderflowStringWord).write 0 mem2 off3.toNat 32
-  let aw5 : UInt256 := UInt256.ofNat (MachineState.M aw4.toNat off3.toNat 32)
-  have rd6944' := RD.mstore
-    (Cₘ aw5 - Cₘ aw4) mem3 aw5 rd6944 (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw4, aw5, off3])
-    (by simp [mem3, off3, uniswapSafeMathSubUnderflowStringWord])
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6945 := evm_run rd6944' with [swap1]
-  let fp1 : UInt256 :=
-    if (⟨64⟩ : UInt256).toNat ≥ mem3.size then
-      ⟨0⟩
-    else UInt256.ofNat (fromByteArrayBigEndian (mem3.readWithPadding 64 32))
-  let aw6 : UInt256 := UInt256.ofNat (MachineState.M aw5.toNat (⟨64⟩ : UInt256).toNat 32)
-  have rd6946 := RD.mload
-    (Cₘ aw6 - Cₘ aw5) fp1 aw6 rd6945 (by decide)
-    (by
-      simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw5, aw6])
-    (by rfl)
-    (by rfl)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6954 := evm_run rd6946 with [
-    swap1, dup2, swap1, sub, push1 ⟨100⟩, add, swap1]
-  exact RD.rev
-    (Cₘ (UInt256.ofNat
-      (MachineState.M aw6.toNat fp1.toNat ((⟨100⟩ : UInt256) + fp0.sub fp1).toNat)) -
-      Cₘ aw6)
-    rd6954 (by decide)
-    (by
-      simp [M])
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  have r1 := uniswapV2Pair_block_6879_fallthrough (x0 := b) (x1 := a)
+    (by rd_stack) (by rw [hgt]; decide) h
+  exact uniswapV2Pair_block_6891 (by simp [rd_block]; omega) r1
 
 end UniswapV2Pair

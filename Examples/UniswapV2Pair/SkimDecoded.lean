@@ -890,7 +890,9 @@ theorem uniswapSkimBodyDecoded
                                     hPostTransferAccounts3
                             exact rdRet.reEquivExecutionGen hcode hdispatch
                               hdecode hbody hAccountsRet
-                              (returnEquiv.fallthrough rfl rfl (by native_decide))
+                              (returnEquiv.fallthrough rfl rfl (by
+                              simp [skimTransition, encodeReturnValues?, encodeABIValues?,
+                                encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
                           by_cases hz3False : z3 = false
                           · have htransfer1False : callViaEVM fork evm2S
                                 (EVM.address
@@ -1628,7 +1630,9 @@ theorem uniswapSkimBodyDecoded
                                           hPostTransferAccounts3
                                   exact rdRet.reEquivExecutionGen hcode hdispatch
                                     hdecode hbody hAccountsRet
-                                    (returnEquiv.fallthrough rfl rfl (by native_decide))
+                                    (returnEquiv.fallthrough rfl rfl (by
+                              simp [skimTransition, encodeReturnValues?, encodeABIValues?,
+                                encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
                                 by_cases hz3False : z3 = false
                                 · have htransfer1False : callViaEVM fork evm2S
                                       (EVM.address

@@ -9,6 +9,15 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
 
+/-- Closed side conditions in the `skim` traces: bytecode decodes at a closed pc, literal
+arithmetic, `USize` bounds, concrete byte extracts. -/
+macro "skim_nd" : tactic =>
+  `(tactic| first
+    | ((with_reducible show decode _ _ = some _); uniswap_decode)
+    | decide +kernel
+    | exact lt_usize _ (by decide +kernel)
+    | (repeat' first | apply And.intro | decide +kernel | exact lt_usize _ (by decide +kernel)))
+
 namespace UniswapV2Pair
 
 /-! ## `skim(address)` source/ABI prefix -/
