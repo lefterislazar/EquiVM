@@ -36,27 +36,32 @@ function is the contract's `runtimeCodeOf`. The runtime proofs work with a valua
 with the immutables `immStore v`; `tinyImmutableContractCorrect` combines it with the
 constructor proof into `contractRefinement`.
 
-## Generated runtime summaries
+## Generated block summaries
 
-`BlocksAuto.lean` contains summaries for every supported block of the template, with
-the immutable words left symbolic. The generator evaluates the Lean layout in
-`ImmutableCode.lean` to identify patched sites, then uses that same layout when
-proving the summaries. The generated module does not define a layout of its own.
-`BlocksProof.lean` composes those summaries for dispatch, the getter and quote
-paths, return encoding, and revert paths. `Correct.lean` uses these composed
-proofs for the runtime equivalence theorem.
+`RuntimeBlocks_001.lean` contains summaries for every supported block
+of the template, with the immutable words left symbolic. The generator evaluates the Lean layout
+in `ImmutableCode.lean` to identify patched sites, then uses that same layout when proving the
+summaries; their instruction decodes come from the disassembly in `Bytecode.lean`.
+`BlocksProof.lean` composes those summaries for dispatch, the getter and quote paths, return
+encoding, and revert paths. `Correct.lean` uses these composed proofs for the runtime
+equivalence theorem.
+
+`CreationBlocks.lean` summarizes the initcode, the first 202 bytes of `creation.hex` (the rest is
+the runtime template, which the initcode copies). `Constructor.lean` chains those summaries for
+the constructor's three paths: `useScale` true, false, and the non-payable revert.
 
 To regenerate them from the repository root:
 
 ```sh
 lake build Examples.TinyImmutable.ImmutableCode
-python3 scripts/generate_rd_blocks.py Examples/TinyImmutable/runtime.hex \
-  --name tinyImmutable \
-  --code-term TinyImmutable.tinyImmutableBytecode \
-  --bytecode-import Examples.TinyImmutable.Bytecode \
-  --import Examples.TinyImmutable.ImmutableCode \
-  --layout-term TinyImmutable.immutableLayout \
-  --output Examples/TinyImmutable/BlocksAuto.lean
+python3 scripts/scaffold.py blocks --dir Examples/TinyImmutable --contract TinyImmutable \
+  --namespace TinyImmutable --no-creation --shard-size 40
+python3 scripts/generate_rd_blocks.py --creation-code --name tinyImmutableCreation \
+  --hex "$(tr -d '\n' < Examples/TinyImmutable/creation.hex | cut -c1-404)" \
+  --code-term TinyImmutable.tinyImmutableCreationBytecode \
+  --bytecode-import Examples.TinyImmutable.CreationBytecode \
+  --disassembly Examples.TinyImmutable.CreationBytecode \
+  --output Examples/TinyImmutable/CreationBlocks.lean
 ```
 
 This example models fixed-width writes into complete `PUSH32` arguments.

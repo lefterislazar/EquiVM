@@ -1,4 +1,5 @@
 import Reasoning.Reach
+import Reasoning.BlockDefs
 import Reasoning.Immutables
 import Examples.TinyImmutable.ImmutableCode
 import Examples.TinyImmutable.Bytecode
@@ -14,11 +15,11 @@ open Reasoning.Immutables
 set_option maxRecDepth 10000
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_0_taken`. -/
-def tinyImmutable_block_0_taken_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_0_taken_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
   (ee.weiValue :: R)
 
 /-- Final memory for bytecode block summary `tinyImmutable_block_0_taken`. -/
-def tinyImmutable_block_0_taken_memory {mem : ByteArray} : ByteArray :=
+@[rd_block] def tinyImmutable_block_0_taken_memory {mem : ByteArray} : ByteArray :=
   ((UInt256.ofNat 128).toByteArray.write 0 mem (UInt256.ofNat 64).toNat 32)
 
 /-- Automatically generated RD summary for bytecode block at pc 0. -/
@@ -56,11 +57,11 @@ theorem tinyImmutable_block_0_taken_packed {immWords : String → UInt256} {ee :
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_0_fallthrough`. -/
-def tinyImmutable_block_0_fallthrough_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_0_fallthrough_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
   (ee.weiValue :: R)
 
 /-- Final memory for bytecode block summary `tinyImmutable_block_0_fallthrough`. -/
-def tinyImmutable_block_0_fallthrough_memory {mem : ByteArray} : ByteArray :=
+@[rd_block] def tinyImmutable_block_0_fallthrough_memory {mem : ByteArray} : ByteArray :=
   ((UInt256.ofNat 128).toByteArray.write 0 mem (UInt256.ofNat 64).toNat 32)
 
 /-- Automatically generated RD summary for bytecode block at pc 0. -/
@@ -111,7 +112,7 @@ theorem tinyImmutable_block_12 {immWords : String → UInt256} {ee : ExecutionEn
   exact RD.genRev r2 d2.head (by evm_ov)
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_15_taken`. -/
-def tinyImmutable_block_15_taken_stack {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_15_taken_stack {R : List UInt256} : List UInt256 :=
   R
 
 /-- Automatically generated RD summary for bytecode block at pc 15. -/
@@ -147,7 +148,7 @@ theorem tinyImmutable_block_15_taken_packed {immWords : String → UInt256} {ee 
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_15_fallthrough`. -/
-def tinyImmutable_block_15_fallthrough_stack {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_15_fallthrough_stack {R : List UInt256} : List UInt256 :=
   R
 
 /-- Automatically generated RD summary for bytecode block at pc 15. -/
@@ -183,7 +184,7 @@ theorem tinyImmutable_block_15_fallthrough_packed {immWords : String → UInt256
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_25_taken`. -/
-def tinyImmutable_block_25_taken_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_25_taken_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
   ((UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 25. -/
@@ -223,7 +224,7 @@ theorem tinyImmutable_block_25_taken_packed {immWords : String → UInt256} {ee 
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_25_fallthrough`. -/
-def tinyImmutable_block_25_fallthrough_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_25_fallthrough_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
   ((UInt256.shiftRight (uInt256OfByteArray (ee.calldata.readBytes (⟨0⟩ : UInt256).toNat 32)) (UInt256.ofNat 224)) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 25. -/
@@ -390,7 +391,7 @@ theorem tinyImmutable_block_63 {immWords : String → UInt256} {ee : ExecutionEn
   exact RD.genRev r3 d3.head (by evm_ov)
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_67`. -/
-def tinyImmutable_block_67_stack {immWords : String → UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_67_stack {immWords : String → UInt256} {R : List UInt256} : List UInt256 :=
   ((immWords "owner") :: (UInt256.ofNat 106) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 67. -/
@@ -420,11 +421,11 @@ theorem tinyImmutable_block_67_packed {immWords : String → UInt256} {ee : Exec
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_106`. -/
-def tinyImmutable_block_106_stack {mem : ByteArray} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_106_stack {mem : ByteArray} {R : List UInt256} : List UInt256 :=
   (((UInt256.ofNat 32) + (memLoad (UInt256.ofNat 64) mem)) :: R)
 
 /-- Final memory for bytecode block summary `tinyImmutable_block_106`. -/
-def tinyImmutable_block_106_memory {mem : ByteArray} {x0 : UInt256} : ByteArray :=
+@[rd_block] def tinyImmutable_block_106_memory {mem : ByteArray} {x0 : UInt256} : ByteArray :=
   ((UInt256.land x0 (UInt256.ofNat 1461501637330902918203684832716283019655932542975)).toByteArray.write 0 mem (memLoad (UInt256.ofNat 64) mem).toNat 32)
 
 /-- Automatically generated RD summary for bytecode block at pc 106. -/
@@ -489,7 +490,7 @@ theorem tinyImmutable_block_139 {immWords : String → UInt256} {ee : ExecutionE
   exact RD.genRet r7 d7.head (by evm_ov)
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_148`. -/
-def tinyImmutable_block_148_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_148_stack {ee : ExecutionEnv} {R : List UInt256} : List UInt256 :=
   ((UInt256.ofNat 4) :: (UInt256.ofNat ee.calldata.size) :: (UInt256.ofNat 162) :: (UInt256.ofNat 167) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 148. -/
@@ -545,11 +546,11 @@ theorem tinyImmutable_block_162_packed {immWords : String → UInt256} {ee : Exe
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_167`. -/
-def tinyImmutable_block_167_stack {mem : ByteArray} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_167_stack {mem : ByteArray} {R : List UInt256} : List UInt256 :=
   (((UInt256.ofNat 32) + (memLoad (UInt256.ofNat 64) mem)) :: R)
 
 /-- Final memory for bytecode block summary `tinyImmutable_block_167`. -/
-def tinyImmutable_block_167_memory {mem : ByteArray} {x0 : UInt256} : ByteArray :=
+@[rd_block] def tinyImmutable_block_167_memory {mem : ByteArray} {x0 : UInt256} : ByteArray :=
   (x0.toByteArray.write 0 mem (memLoad (UInt256.ofNat 64) mem).toNat 32)
 
 /-- Automatically generated RD summary for bytecode block at pc 167. -/
@@ -589,7 +590,7 @@ theorem tinyImmutable_block_167_packed {immWords : String → UInt256} {ee : Exe
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_181`. -/
-def tinyImmutable_block_181_stack {immWords : String → UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_181_stack {immWords : String → UInt256} {R : List UInt256} : List UInt256 :=
   ((immWords "scale") :: (UInt256.ofNat 167) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 181. -/
@@ -619,7 +620,7 @@ theorem tinyImmutable_block_181_packed {immWords : String → UInt256} {ee : Exe
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_220_taken`. -/
-def tinyImmutable_block_220_taken_stack {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_220_taken_stack {R : List UInt256} : List UInt256 :=
   ((⟨0⟩ : UInt256) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 220. -/
@@ -659,7 +660,7 @@ theorem tinyImmutable_block_220_taken_packed {immWords : String → UInt256} {ee
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_220_fallthrough`. -/
-def tinyImmutable_block_220_fallthrough_stack {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_220_fallthrough_stack {R : List UInt256} : List UInt256 :=
   ((⟨0⟩ : UInt256) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 220. -/
@@ -768,7 +769,7 @@ theorem tinyImmutable_block_283 {immWords : String → UInt256} {ee : ExecutionE
   exact RD.genRev r30 d30.head (by evm_ov)
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_358`. -/
-def tinyImmutable_block_358_stack {immWords : String → UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_358_stack {immWords : String → UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
   ((UInt256.mul (immWords "scale") x1) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 358. -/
@@ -802,7 +803,7 @@ theorem tinyImmutable_block_358_packed {immWords : String → UInt256} {ee : Exe
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_396_taken`. -/
-def tinyImmutable_block_396_taken_stack {x0 : UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_396_taken_stack {x0 : UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
   ((⟨0⟩ : UInt256) :: x0 :: x1 :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 396. -/
@@ -844,7 +845,7 @@ theorem tinyImmutable_block_396_taken_packed {immWords : String → UInt256} {ee
   exact ⟨_, k', C', h'⟩
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_396_fallthrough`. -/
-def tinyImmutable_block_396_fallthrough_stack {x0 : UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_396_fallthrough_stack {x0 : UInt256} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
   ((⟨0⟩ : UInt256) :: x0 :: x1 :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 396. -/
@@ -899,7 +900,7 @@ theorem tinyImmutable_block_409 {immWords : String → UInt256} {ee : ExecutionE
   exact RD.genRev r2 d2.head (by evm_ov)
 
 /-- Final stack for bytecode block summary `tinyImmutable_block_412`. -/
-def tinyImmutable_block_412_stack {ee : ExecutionEnv} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
+@[rd_block] def tinyImmutable_block_412_stack {ee : ExecutionEnv} {x1 : UInt256} {R : List UInt256} : List UInt256 :=
   ((uInt256OfByteArray (ee.calldata.readBytes x1.toNat 32)) :: R)
 
 /-- Automatically generated RD summary for bytecode block at pc 412. -/

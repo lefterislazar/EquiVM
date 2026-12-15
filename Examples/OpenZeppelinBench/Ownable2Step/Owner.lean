@@ -9,6 +9,8 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Ownable2Step
 
+open ownable2StepBenchBlocks
+
 /-! ## `owner()` getter -/
 
 def ownerWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
@@ -43,19 +45,13 @@ theorem ownable2StepX_owner {σ A I} {g : Sat256}
     RDret fork ownable2StepBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (ownerReturnWord σ I)) := by
   obtain ⟨_, _, rd107⟩ := hreach
-  have rd108 := evm_run rd107 with [jumpdest, push0]
-  obtain ⟨_, _, rd109⟩ := rd108.sload (by decide) (by evm_ov)
-  have rd119 := evm_run rd109 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and ]
-  have hclean :
-      UInt256.land (UInt256.land solcAddrMask (ownerWord σ I)) solcAddrMask =
-        ownerReturnWord σ I := by
-    rw [Reasoning.Theory.u256_land_comm solcAddrMask (ownerWord σ I)]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (ownerWord σ I))
-  have hret := RD.ownable2StepReturnAddress119
-    (val := UInt256.land solcAddrMask (ownerWord σ I)) (R := [ownable2StepSelWord I])
-    rd119 (by simp only [List.length_singleton]; omega)
-  simpa [ownerReturnWord, hclean] using hret
+  obtain ⟨_, _, rd119⟩ := ownable2StepBench_block_107 (by rd_stack) rd107
+  have hret := ownable2StepReturnAddress119
+    (x := UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1)) (ownerWord σ I)) rd119 (by simp)
+  rw [ownable2StepMask_eq, Reasoning.Theory.u256_land_comm solcAddrMask (ownerWord σ I),
+    solcAddrMask_clean (solcAddrMask_result_canonical (ownerWord σ I))] at hret
+  exact hret
 
 theorem ownable2StepOwnerSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x8d, 0xa5, 0xcb, 0x5b]⟩) :

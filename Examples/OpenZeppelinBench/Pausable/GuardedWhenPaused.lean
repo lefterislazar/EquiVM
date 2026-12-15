@@ -8,6 +8,8 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Pausable
 
+open pausableBenchBlocks
+
 /-! ## `guardedWhenPaused()` source-side facts -/
 
 theorem pausableGuardedWhenPausedBodyReturns (evm : EVM.State) (locals : Store)
@@ -43,18 +45,12 @@ theorem pausableX_guardedWhenPaused {σ A I} {g : Sat256}
     RDret fork pausableBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray ⟨1⟩) := by
   obtain ⟨_, _, rd141⟩ := hreach
-  have rd182 := evm_run rd141 with [
-    jumpdest, push2 ⟨105⟩, push2 ⟨182⟩, jump (by jump_dest)]
-  have rd367 := evm_run rd182 with [
-    jumpdest, push0, push2 ⟨176⟩, push2 ⟨367⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd176⟩ := RD.pausableWhenPausedPass rd367 hnz (by jump_dest) (by
-    simp only [List.length_cons, List.length_nil]
-    omega)
-  have rd105 := evm_run rd176 with [
-    jumpdest, pop, push1 ⟨1⟩, swap1, jump (by jump_dest)]
-  exact RD.pausableReturnBoolTrue105 rd105 (by
-    simp only [List.length_singleton]
-    omega)
+  have rd182 := pausableBench_block_141 (by rd_stack) rd141
+  have rd367 := pausableBench_block_182 (by rd_stack) rd182
+  obtain ⟨_, _, rd176⟩ := pausableWhenPausedPass rd367 hnz (by jump_dest) (by rd_stack)
+  have rd105 := pausableBench_block_176 (by rd_stack) (by jump_dest) rd176
+  have r := pausableReturnBool105 rd105 (by rd_stack)
+  rwa [show UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)) = ⟨1⟩ by decide] at r
 
 theorem pausableX_guardedWhenPaused_revert {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork pausableBenchBytecode I g
@@ -63,13 +59,9 @@ theorem pausableX_guardedWhenPaused_revert {σ A I} {g : Sat256}
     (hzero : pausedWord σ I = ⟨0⟩) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd141⟩ := hreach
-  have rd182 := evm_run rd141 with [
-    jumpdest, push2 ⟨105⟩, push2 ⟨182⟩, jump (by jump_dest)]
-  have rd367 := evm_run rd182 with [
-    jumpdest, push0, push2 ⟨176⟩, push2 ⟨367⟩, jump (by jump_dest)]
-  exact RD.pausableWhenPausedRevert rd367 hzero (by
-    simp only [List.length_cons, List.length_nil]
-    omega)
+  have rd182 := pausableBench_block_141 (by rd_stack) rd141
+  have rd367 := pausableBench_block_182 (by rd_stack) rd182
+  exact pausableWhenPausedRevert rd367 hzero (by rd_stack)
 
 theorem pausableGuardedWhenPausedSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0xdd, 0xf7, 0x03, 0x09]⟩) :

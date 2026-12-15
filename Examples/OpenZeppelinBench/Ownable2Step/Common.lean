@@ -5,12 +5,9 @@ import Reasoning.Memory
 import Reasoning.Solc
 import Reasoning.SteleBody
 import Mathlib.Tactic.IntervalCases
+import Examples.OpenZeppelinBench.Ownable2Step.RuntimeBlocks_001
 
 variable {fork : Ethereum.Fork}
-
--- Concrete decoder facts must reduce the empty padding of a complete PUSH operand.
-set_option allowUnsafeReducibility true in
-attribute [local semireducible] ByteArray.zeroes
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
@@ -24,9 +21,6 @@ namespace OpenZeppelinBench.Ownable2Step
 abbrev ownable2StepSelWord (I : ExecutionEnv) : UInt256 :=
   UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
 
-/-- Ownable2StepBench's five selector arms begin at pc 30 (`renounceOwnership`). -/
-abbrev ownable2StepFirstArmPc : UInt256 := ⟨30⟩
-
 /-- The 4-byte selector of `I`'s calldata equals `sel`. -/
 abbrev selIs (I : ExecutionEnv) (sel : ByteArray) : Prop := (sel == I.calldata.extract 0 4) = true
 
@@ -38,21 +32,26 @@ def ownable2StepSelBytes : ℕ → ByteArray
   | 3 => ⟨#[0xe3, 0x0c, 0x39, 0x78]⟩  -- pendingOwner()
   | _ => ⟨#[0xf2, 0xfd, 0xe3, 0x8b]⟩  -- transferOwnership(address)
 
-/-- All five selector arms decode as `DUP1; PUSH4; EQ; PUSH2; JUMPI`. -/
-theorem ownable2StepArmsWellFormed :
-    ∀ j, j ≤ 4 → armWellFormed ownable2StepBenchBytecode
-      (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc j) := by
-  intro j hj
-  interval_cases j <;>
-    exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
+/-- The selector word of each dispatch arm, in bytecode order. -/
+def ownable2StepSelNat : ℕ → ℕ
+  | 0 => 1901074598
+  | 1 => 2042253463
+  | 2 => 2376452955
+  | 3 => 3809229176
+  | _ => 4076725131
+
+/-- The body entry pc of each dispatch arm. -/
+def ownable2StepBodyPc : ℕ → ℕ
+  | 0 => 89
+  | 1 => 99
+  | 2 => 107
+  | 3 => 147
+  | _ => 164
 
 /-- Arm `j`'s selector equality agrees with the calldata byte comparison. -/
 theorem ownable2StepArmEq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size)
     (j : ℕ) (hj : j < 5) :
-    UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc j))
-        (ownable2StepSelWord I)
+    UInt256.eq (UInt256.ofNat (ownable2StepSelNat j)) (ownable2StepSelWord I)
       = if (ownable2StepSelBytes j == I.calldata.extract 0 4) then ⟨1⟩ else ⟨0⟩ := by
   interval_cases j <;> exact evmSelectorDecode hsz _ _ _ _ _ (by decide)
 
@@ -61,14 +60,8 @@ theorem ownable2StepMatches {I : ExecutionEnv} (i : ℕ) (hi : i < 5)
     (hsz : 4 ≤ I.calldata.size)
     (hsel : (ownable2StepSelBytes i == I.calldata.extract 0 4) = true) :
     (∀ j, j < i →
-      UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc j))
-        (ownable2StepSelWord I) = ⟨0⟩)
-    ∧ UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc i))
-        (ownable2StepSelWord I) ≠ ⟨0⟩ := by
+      UInt256.eq (UInt256.ofNat (ownable2StepSelNat j)) (ownable2StepSelWord I) = ⟨0⟩)
+    ∧ UInt256.eq (UInt256.ofNat (ownable2StepSelNat i)) (ownable2StepSelWord I) ≠ ⟨0⟩ := by
   have hci : I.calldata.extract 0 4 = ownable2StepSelBytes i :=
     (byteArray_eq_of_beq hsel).symm
   refine ⟨fun j hj => ?_, ?_⟩
@@ -77,31 +70,48 @@ theorem ownable2StepMatches {I : ExecutionEnv} (i : ℕ) (hi : i < 5)
   · rw [ownable2StepArmEq I hsz i hi, hci]
     interval_cases i <;> decide
 
-/-- Standard solc prologue/guards/selector-load, then linear dispatch to a body entry. -/
+open ownable2StepBenchBlocks in
+/-- The solc prologue (blocks 0 and 15): free pointer, callvalue and calldata-size guards. -/
+theorem ownable2StepReachSelector {σ A I} {g : Sat256}
+    (hcode : I.code = ownable2StepBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
+    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size) :
+    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) (UInt256.ofNat 25) []
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  have r0 : RD fork ownable2StepBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := ownable2StepBench_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  exact ⟨_, _, ownable2StepBench_block_15_fallthrough (by rd_stack)
+    (lt_four_eq_zero_of_ge hsz hsize) r1⟩
+
+open ownable2StepBenchBlocks in
+/-- The prologue, then the linear dispatcher (blocks 25, 41, 52, 63, 74) to arm `i`'s body. -/
 theorem ownable2StepReachBody {σ A I} {g : Sat256}
-    (i : ℕ) (hi4 : i ≤ 4) (bodyPC : UInt256)
+    (i : ℕ) (hi4 : i ≤ 4)
     (hcode : I.code = ownable2StepBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (heq0 : ∀ j, j < i →
-      UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc j))
-        (ownable2StepSelWord I) = ⟨0⟩)
-    (htake : UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc i))
-        (ownable2StepSelWord I) ≠ ⟨0⟩)
-    (hjd : (D_J ownable2StepBenchBytecode 0).contains bodyPC = true)
-    (hbody : armTgt ownable2StepBenchBytecode
-        (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc i) = bodyPC) :
-    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) bodyPC
-        [ownable2StepSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-        σ k C := by
-  exact solcDispatchReachBody
-    (firstArmPc := ownable2StepFirstArmPc) (bodyPC := bodyPC) (i := i)
-    hcode hwv hsz hsize (by solc_dispatch_prefix) (by jump_dest)
-    (fun j hj => ownable2StepArmsWellFormed j (le_trans hj hi4)) heq0 htake
-    hjd hbody
+      UInt256.eq (UInt256.ofNat (ownable2StepSelNat j)) (ownable2StepSelWord I) = ⟨0⟩)
+    (htake : UInt256.eq (UInt256.ofNat (ownable2StepSelNat i)) (ownable2StepSelWord I) ≠ ⟨0⟩) :
+    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I)
+        (UInt256.ofNat (ownable2StepBodyPc i))
+        [ownable2StepSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  obtain ⟨_, _, r25⟩ := ownable2StepReachSelector (fork := fork) (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  interval_cases i
+  · exact ⟨_, _, ownable2StepBench_block_25_taken (by rd_stack) htake r25⟩
+  · have r41 := ownable2StepBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    exact ⟨_, _, ownable2StepBench_block_41_taken (by rd_stack) htake r41⟩
+  · have r41 := ownable2StepBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := ownable2StepBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    exact ⟨_, _, ownable2StepBench_block_52_taken (by rd_stack) htake r52⟩
+  · have r41 := ownable2StepBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := ownable2StepBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    have r63 := ownable2StepBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+    exact ⟨_, _, ownable2StepBench_block_63_taken (by rd_stack) htake r63⟩
+  · have r41 := ownable2StepBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := ownable2StepBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    have r63 := ownable2StepBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+    have r74 := ownable2StepBench_block_63_fallthrough (by rd_stack) (heq0 3 (by omega)) r63
+    exact ⟨_, _, ownable2StepBench_block_74_taken (by rd_stack) htake r74⟩
 
 /-! ## Shared dispatch and revert traces -/
 
@@ -142,89 +152,44 @@ theorem ownable2StepBodyReverts_nonPayable
   rcases ht with rfl | rfl | rfl | rfl | rfl <;>
     exact bodyReverts_nonPayable h
 
+open ownable2StepBenchBlocks in
 theorem ownable2StepX_callvalue_ne {σ A I} {g : Sat256}
     (hcode : I.code = ownable2StepBenchBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork ownable2StepBenchBytecode g (initState σ g A I) := by
-  exact solcGuardCallvalueNonzeroRevert
-    (ctgt := solcGuardTgt ownable2StepBenchBytecode)
-    (opC := solcGuardTgtOp ownable2StepBenchBytecode)
-    (wC := solcGuardTgtWidth ownable2StepBenchBytecode)
-    (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-      (by decide) (by decide))
-    hwv (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have r0 : RD fork ownable2StepBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := ownable2StepBench_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0
+  exact ownable2StepBench_block_12 (by rd_stack) r1
 
+open ownable2StepBenchBlocks in
 theorem ownable2StepX_short {σ A I} {g : Sat256}
     (hcode : I.code = ownable2StepBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : I.calldata.size < 4) :
     RDrev fork ownable2StepBenchBytecode g (initState σ g A I) := by
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ)     (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt ownable2StepBenchBytecode)
-    (opC := solcGuardTgtOp ownable2StepBenchBytecode)
-    (wC := solcGuardTgtWidth ownable2StepBenchBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  exact solcCalldataShortRevert
-    (bodyPc := solcDispatchBodyPc ownable2StepBenchBytecode)
-    (rtgt := solcCalldataRevertTgt ownable2StepBenchBytecode)
-    (opR := solcCalldataRevertTgtOp ownable2StepBenchBytecode)
-    (wR := solcCalldataRevertTgtWidth ownable2StepBenchBytecode)
-    h1 hsz (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by jump_dest) (by decide) (by decide) (by decide)
+  have r0 : RD fork ownable2StepBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := ownable2StepBench_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  have r2 := ownable2StepBench_block_15_taken (by rd_stack) (lt_four_ne_zero_of_lt hsz) r1
+  exact ownable2StepBench_block_85 (by rd_stack) r2
 
+open ownable2StepBenchBlocks in
 theorem ownable2StepX_noMatch {σ A I} {g : Sat256}
     (hcode : I.code = ownable2StepBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hnm : ∀ i, i < 5 → (ownable2StepSelBytes i == I.calldata.extract 0 4) = false) :
     RDrev fork ownable2StepBenchBytecode g (initState σ g A I) := by
   have heq0 : ∀ j, j < 5 →
-      UInt256.eq
-        (armSelNat ownable2StepBenchBytecode
-          (nthArmPc ownable2StepBenchBytecode ownable2StepFirstArmPc j))
-        (ownable2StepSelWord I) = ⟨0⟩ := by
+      UInt256.eq (UInt256.ofNat (ownable2StepSelNat j)) (ownable2StepSelWord I) = ⟨0⟩ := by
     intro j hj
-    rw [ownable2StepArmEq I hsz j hj]
-    rw [hnm j hj]
+    rw [ownable2StepArmEq I hsz j hj, hnm j hj]
     rfl
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ)     (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt ownable2StepBenchBytecode)
-    (opC := solcGuardTgtOp ownable2StepBenchBytecode)
-    (wC := solcGuardTgtWidth ownable2StepBenchBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  obtain ⟨_, _, h2⟩ := solcCalldataOk
-    (bodyPc := solcDispatchBodyPc ownable2StepBenchBytecode)
-    (selLoadTgt := solcCalldataRevertTgt ownable2StepBenchBytecode)
-    (opR := solcCalldataRevertTgtOp ownable2StepBenchBytecode)
-    (wR := solcCalldataRevertTgtWidth ownable2StepBenchBytecode)
-    h1 hsz hsize (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨k3, C3, h3⟩ :=
-    solcSelectorLoad h2 (by decide) (by decide) (by decide) (by decide) (by simp)
-  have h4 : RD fork ownable2StepBenchBytecode I g (initState σ g A I)
-      ownable2StepFirstArmPc [ownable2StepSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-      ByteArray.empty σ k3 C3 := by
-    simpa [ownable2StepFirstArmPc, ownable2StepSelWord, solcFirstArmPcFromPrefix,
-      solcSelectorWord, solcSelectorLoadPc, solcCalldataJumpiPc, solcCalldataRevertPushPc,
-      solcDispatchBodyPc] using! h3
-  have h5 := h4
-    |>.selectorArmNotTakenAuto (ownable2StepArmsWellFormed 0 (by omega)) (heq0 0 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (ownable2StepArmsWellFormed 1 (by omega)) (heq0 1 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (ownable2StepArmsWellFormed 2 (by omega)) (heq0 2 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (ownable2StepArmsWellFormed 3 (by omega)) (heq0 3 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (ownable2StepArmsWellFormed 4 (by omega)) (heq0 4 (by omega))
-        (by simp)
-  have h85 : ∃ k C, RD fork ownable2StepBenchBytecode I g
-      (initState σ g A I) ⟨85⟩ [ownable2StepSelWord I] solcFreePtrMem
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    refine ⟨k3 + 5 + 5 + 5 + 5 + 5, C3 + 22 + 22 + 22 + 22 + 22, ?_⟩
-    simpa [ownable2StepFirstArmPc, nthArmPc, selArmNextPc, armTgtWidth, armTgt,
-      selArmJumpiPc, selArmPushTgtPc, selArmEqPc, selArmPush4Pc] using! h5
-  obtain ⟨_, _, h85rd⟩ := h85
-  exact evm_run h85rd with [
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r25⟩ := ownable2StepReachSelector (fork := fork) (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have r41 := ownable2StepBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+  have r52 := ownable2StepBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+  have r63 := ownable2StepBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+  have r74 := ownable2StepBench_block_63_fallthrough (by rd_stack) (heq0 3 (by omega)) r63
+  have r85 := ownable2StepBench_block_74_fallthrough (by rd_stack) (heq0 4 (by omega)) r74
+  exact ownable2StepBench_block_85 (by rd_stack) r85
 
 theorem ownable2StepNonPayable {σ A I}
     {g : UInt256}
@@ -316,223 +281,123 @@ theorem ownable2StepWord_eq_of_maskedAddress_eq_source {w : UInt256} {I : Execut
     simpa [EVM.addressModulus, EVM.twoPow, AccountAddress.size] using hcanon)] at hval
   exact hval
 
-abbrev ownable2StepRetEnd : UInt256 := (⟨32⟩ : UInt256) + ⟨128⟩
+open ownable2StepBenchBlocks
 
-theorem ownable2StepSubRet32_toNat :
-    (UInt256.sub ownable2StepRetEnd ⟨128⟩).toNat = 32 := by
-  decide
+/-! ## Ownable2StepBench shared routines -/
 
-/-! ## Shared Ownable unauthorized custom error -/
-
-def ownable2StepUnauthorizedSelector : UInt256 :=
-  UInt256.shiftLeft (⟨0x118cdaa7⟩ : UInt256) ⟨224⟩
-
-def ownable2StepUnauthorizedMem (caller : UInt256) : ByteArray :=
-  (UInt256.toByteArray (UInt256.land solcAddrMask caller)).write 0
-    (solcReturnMem ownable2StepUnauthorizedSelector) 132 32
-
-theorem ownable2StepUnauthorizedMem_size (caller : UInt256) :
-    (ownable2StepUnauthorizedMem caller).size = 164 := by
-  unfold ownable2StepUnauthorizedMem
-  rw [write32_eq _ _ 132 (by rw [toByteArray_size])
-      (by rw [solcReturnMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, solcReturnMem_size, toByteArray_size]
-  rw [show ((solcReturnMem ownable2StepUnauthorizedSelector).extract (132 + 32) 160).size =
-      0 by
-    rw [ByteArray.size_extract, solcReturnMem_size]
-    norm_num]
-  omega
-
-theorem ownable2StepUnauthorizedMem_read64 (caller : UInt256) :
-    (ownable2StepUnauthorizedMem caller).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold ownable2StepUnauthorizedMem
-  rw [write32_read_below _ _ 132 64 (by rw [toByteArray_size])
-      (by rw [solcReturnMem_size]; omega) (by omega)]
-  exact solcReturnMem_read64 ownable2StepUnauthorizedSelector
-
-theorem ownable2StepUnauthorizedMem_mload64 (caller : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (ownable2StepUnauthorizedMem caller).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((ownable2StepUnauthorizedMem caller).readWithPadding
-         (⟨64⟩ : UInt256).toNat 32))) = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [ownable2StepUnauthorizedMem_size]; decide)
-    (ownable2StepUnauthorizedMem_read64 caller)
-
-end OpenZeppelinBench.Ownable2Step
-
-namespace Reasoning.Theory
-
-open Stele ABI Ethereum Ethereum.EVM
-
-end Reasoning.Theory
-
-namespace Reasoning.Reach
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
-
+/-- The owner word (slot 0). -/
 def ownable2StepOnlyOwnerWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
   σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨0⟩ ⟨0⟩)
 
-/-- Ownable2StepBench's direct one-word address return tail at pc 119. -/
-theorem RD.ownable2StepReturnAddress119 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {val : UInt256} {R : List UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ⟨119⟩
-        (val :: R) solcFreePtrMem (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 8 ≤ 1024) :
-    RDret fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode g s0 acc
-      (UInt256.toByteArray (UInt256.land val solcAddrMask)) := by
-  exact evm_run h with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    swap1, swap2, and, dup2,
-    raw mstore 6 (solcReturnMem (UInt256.land val solcAddrMask)) (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost (solcReturnMem_mload64 (UInt256.land val solcAddrMask))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (UInt256.land val solcAddrMask)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSubRet32_toNat]
-        simpa using solcReturnMem_read128 (UInt256.land val solcAddrMask))
-      (by evm_ov) ]
+theorem ownable2StepMask_eq :
+    UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160)) (UInt256.ofNat 1) =
+      solcAddrMask := by
+  decide
 
-set_option maxHeartbeats 1000000 in
-theorem RD.ownable2StepOnlyOwnerPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+/-- Block form of clearing an address slot (offset 0). -/
+theorem ownable2StepClearMask_eq (w : UInt256) :
+    UInt256.land (UInt256.lnot solcAddrMask) w = ownable2StepSetAddressWord w ⟨0⟩ := by
+  rw [ownable2StepSetAddressWord,
+    show UInt256.land (⟨0⟩ : UInt256) solcAddrMask = ⟨0⟩ by decide, u256_lor_zero,
+    Reasoning.Theory.u256_land_comm]
+
+/-- Block form of writing an address into a slot (offset 0). -/
+theorem ownable2StepSetMask_eq (w x : UInt256) :
+    UInt256.lor (UInt256.land solcAddrMask x) (UInt256.land w (UInt256.lnot solcAddrMask)) =
+      ownable2StepSetAddressWord w x := by
+  rw [ownable2StepSetAddressWord, u256_lor_comm, Reasoning.Theory.u256_land_comm solcAddrMask x]
+
+/-- The solc address return epilogue (block 119) over the free-pointer memory returns the
+    address word `x & mask`. -/
+theorem ownable2StepReturnAddress119 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+    {k C : ℕ} {x : UInt256} {R : List UInt256} {aw : UInt256} {rdata : ByteArray}
+    {σ : AccountMap}
+    (h : RD fork ownable2StepBenchBytecode ee g s0 (UInt256.ofNat 119) (x :: R) solcFreePtrMem
+        aw rdata σ k C)
+    (hov : R.length + 5 ≤ 1024) :
+    RDret fork ownable2StepBenchBytecode g s0 σ
+      (UInt256.toByteArray (UInt256.land x solcAddrMask)) := by
+  have r := ownable2StepBench_block_119 hov h
+  have h64 : memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ := solcFreePtrMem_mload64
+  rw [ownable2StepMask_eq] at r
+  have hw : (UInt256.land x solcAddrMask).toByteArray.write 0 solcFreePtrMem
+      (memLoad (UInt256.ofNat 64) solcFreePtrMem).toNat 32 =
+      solcReturnMem (UInt256.land x solcAddrMask) := by
+    rw [h64]; rfl
+  rw [hw, h64, show memLoad (UInt256.ofNat 64) (solcReturnMem (UInt256.land x solcAddrMask))
+      = ⟨128⟩ from solcReturnMem_mload64 _,
+    show (UInt256.sub (UInt256.ofNat 32 + ⟨128⟩) ⟨128⟩).toNat = 32 by decide,
+    show (⟨128⟩ : UInt256).toNat = 128 from rfl, solcReturnMem_read128] at r
+  exact r
+
+/-- `onlyOwner` (block 387) with the caller the owner jumps (block 200) to its return address. -/
+theorem ownable2StepOnlyOwnerPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
     {rdata : ByteArray} {σ : AccountMap}
-    (h : RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ⟨387⟩
-        (ret :: R) mem aw rdata σ k C)
-    (howner :
-      UInt256.land (ownable2StepOnlyOwnerWord σ ee) solcAddrMask =
-        _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee)
-    (hret :
-      (D_J _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode 0).contains ret =
-        true)
-    (hov : R.length + 8 ≤ 1024) :
-    ∃ k' C', RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ret R
-      mem aw rdata σ k' C' := by
-  have rd389 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd390₀⟩ := rd389.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd390⟩ : ∃ k' C',
-      RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ⟨390⟩
-        (ownable2StepOnlyOwnerWord σ ee :: ret :: R) mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [ownable2StepOnlyOwnerWord] using! rd390₀⟩
-  have rd401₀ := evm_run rd390 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq]
-  have hmask :
-      UInt256.land solcAddrMask (ownable2StepOnlyOwnerWord σ ee) =
-        _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee := by
-    rw [Reasoning.Theory.u256_land_comm, howner]
-  have heq :
-      UInt256.eq (UInt256.ofNat ee.source.val)
-        (UInt256.land
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-          (ownable2StepOnlyOwnerWord σ ee)) = ⟨1⟩ := by
-    change UInt256.eq (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee)
-      (UInt256.land solcAddrMask (ownable2StepOnlyOwnerWord σ ee)) = ⟨1⟩
-    rw [hmask, u256_eq_refl]
-  have rd401 := rd401₀
-  rw [heq] at rd401
-  have rd200 := evm_run rd401 with [push2 ⟨200⟩, jumpiT (by decide) (by jump_dest)]
-  exact ⟨_, _, evm_run rd200 with [jumpdest, jump hret]⟩
+    (h : RD fork ownable2StepBenchBytecode ee g s0 (UInt256.ofNat 387) (ret :: R) mem aw rdata
+        σ k C)
+    (howner : UInt256.land (ownable2StepOnlyOwnerWord σ ee) solcAddrMask =
+        ownable2StepSourceWord ee)
+    (hret : (D_J ownable2StepBenchBytecode 0).contains ret = true)
+    (hov : R.length + 5 ≤ 1024) :
+    ∃ k' C', RD fork ownable2StepBenchBytecode ee g s0 ret R mem aw rdata σ k' C' := by
+  obtain ⟨_, _, r200⟩ := ownable2StepBench_block_387_taken (by rd_stack)
+    (by
+      show UInt256.eq (ownable2StepSourceWord ee)
+        (UInt256.land _ (ownable2StepOnlyOwnerWord σ ee)) ≠ _
+      rw [ownable2StepMask_eq, Reasoning.Theory.u256_land_comm, howner, u256_eq_refl]
+      decide) h
+  exact ⟨_, _, ownable2StepBench_block_200 (by rd_stack) hret r200⟩
 
-set_option maxHeartbeats 1000000 in
-theorem RD.ownable2StepOnlyOwnerRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {ret : UInt256} {R : List UInt256} {rdata : ByteArray}
+/-- `onlyOwner` with the caller not the owner reverts with `OwnableUnauthorizedAccount`
+    (blocks 387, 405, 254). -/
+theorem ownable2StepOnlyOwnerRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+    {k C : ℕ} {R : List UInt256} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
     {σ : AccountMap}
-    (h : RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ⟨387⟩
-        (ret :: R) solcFreePtrMem (UInt256.ofNat 3) rdata σ k C)
-    (howner :
-      UInt256.land (ownable2StepOnlyOwnerWord σ ee) solcAddrMask ≠
-        _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee)
-    (hov : R.length + 8 ≤ 1024) :
-    RDrev fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode g s0 := by
-  have rd389 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd390₀⟩ := rd389.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd390⟩ : ∃ k' C',
-      RD fork _root_.OpenZeppelinBench.Ownable2Step.ownable2StepBenchBytecode ee g s0 ⟨390⟩
-        (ownable2StepOnlyOwnerWord σ ee :: ret :: R) solcFreePtrMem (UInt256.ofNat 3) rdata
-        σ k' C' := by
-    exact ⟨_, _, by simpa [ownable2StepOnlyOwnerWord] using! rd390₀⟩
-  have rd401₀ := evm_run rd390 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq]
-  have hmask :
-      UInt256.land solcAddrMask (ownable2StepOnlyOwnerWord σ ee) ≠
-        _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee := by
-    intro hmask
-    exact howner (by
-      rw [Reasoning.Theory.u256_land_comm] at hmask
-      exact hmask)
-  have hneq :
-      UInt256.ofNat ee.source.val ≠
-        UInt256.land
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-          (ownable2StepOnlyOwnerWord σ ee) := by
-    change _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee ≠
-      UInt256.land solcAddrMask (ownable2StepOnlyOwnerWord σ ee)
-    exact fun h => hmask h.symm
-  have heq :
-      UInt256.eq (UInt256.ofNat ee.source.val)
-        (UInt256.land
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-          (ownable2StepOnlyOwnerWord σ ee)) = ⟨0⟩ := by
-    exact u256_eq_of_ne hneq
-  have rd401 := rd401₀
-  rw [heq] at rd401
-  have rd405 := evm_run rd401 with [push2 ⟨200⟩, jumpiNT (by decide)]
-  have rd418 := evm_run rd405 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 ⟨0x118cdaa7⟩, push1 ⟨224⟩, shl, dup2,
-    raw mstore 6
-      (solcReturnMem _root_.OpenZeppelinBench.Ownable2Step.ownable2StepUnauthorizedSelector)
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]
-        rfl)
-      (by decide) (by evm_ov)]
-  have rd423 := evm_run rd418 with [caller, push1 ⟨4⟩, dup3, add]
-  have rd426 := evm_run rd423 with [
-    raw mstore 3
-      (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepUnauthorizedMem
-        (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee))
-      (UInt256.ofNat 6) (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256) + ⟨4⟩ = ⟨132⟩ from by decide]
-        rw [show (⟨132⟩ : UInt256).toNat = 132 from by decide]
-        unfold _root_.OpenZeppelinBench.Ownable2Step.ownable2StepUnauthorizedMem
-          _root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord
-        rw [show UInt256.land solcAddrMask (UInt256.ofNat ee.source.val) =
-            UInt256.ofNat ee.source.val by
-          rw [Reasoning.Theory.u256_land_comm]
-          exact solcAddrMask_clean
-            (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord_canonical ee)])
-      (by decide) (by evm_ov),
-    push1 ⟨36⟩, add]
-  have rd254 := evm_run rd426 with [push2 ⟨254⟩, jump (by jump_dest)]
-  have rd262 := evm_run rd254 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepUnauthorizedMem_mload64
-        (_root_.OpenZeppelinBench.Ownable2Step.ownable2StepSourceWord ee))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  exact rd262.rev 0 (by decide) mem_cost (by evm_ov)
+    (h : RD fork ownable2StepBenchBytecode ee g s0 (UInt256.ofNat 387) R mem aw rdata σ k C)
+    (howner : UInt256.land (ownable2StepOnlyOwnerWord σ ee) solcAddrMask ≠
+        ownable2StepSourceWord ee)
+    (hov : R.length + 4 ≤ 1024) :
+    RDrev fork ownable2StepBenchBytecode g s0 := by
+  obtain ⟨_, _, r405⟩ := ownable2StepBench_block_387_fallthrough (by rd_stack)
+    (by
+      show UInt256.eq (ownable2StepSourceWord ee)
+        (UInt256.land _ (ownable2StepOnlyOwnerWord σ ee)) = _
+      rw [ownable2StepMask_eq, Reasoning.Theory.u256_land_comm]
+      exact u256_eq_of_ne (fun e => howner e.symm)) h
+  exact ownable2StepBench_block_254 (by rd_stack) (ownable2StepBench_block_405 (by rd_stack) r405)
 
-end Reasoning.Reach
+/-- Static mode: `_transferOwnership` (block 431) runs up to its first `SSTORE` and halts there. -/
+theorem ownable2StepTransferStatic431 {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+    (h : RD fork ownable2StepBenchBytecode ee g s0 (UInt256.ofNat 431) R mem aw rdata σ k C)
+    (hperm : ee.perm = false) (hov : R.length + 9 ≤ 1024) :
+    RDstatic fork ownable2StepBenchBytecode g s0 := by
+  have d0 := Examples.OpenZeppelinBench.Ownable2Step.Bytecode.decodes_code (t := 431) rfl
+  have r1 := h.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push1 (UInt256.ofNat 1) d1.head (by evm_ov)
+  have d2 := d1.next 2 rfl
+  have r3 := r2.dup1 d2.head (by evm_ov)
+  have d3 := d2.next 1 rfl
+  obtain ⟨_, _, r4⟩ := RD.sload r3 d3.head (by evm_ov)
+  have d4 := d3.next 1 rfl
+  have r5 := r4.push1 (UInt256.ofNat 1) d4.head (by evm_ov)
+  have d5 := d4.next 2 rfl
+  have r6 := r5.push1 (UInt256.ofNat 1) d5.head (by evm_ov)
+  have d6 := d5.next 2 rfl
+  have r7 := r6.push1 (UInt256.ofNat 160) d6.head (by evm_ov)
+  have d7 := d6.next 2 rfl
+  have r8 := r7.shl d7.head (by evm_ov)
+  have d8 := d7.next 1 rfl
+  have r9 := r8.sub d8.head (by evm_ov)
+  have d9 := d8.next 1 rfl
+  have r10 := r9.not d9.head (by evm_ov)
+  have d10 := d9.next 1 rfl
+  have r11 := r10.and d10.head (by evm_ov)
+  have d11 := d10.next 1 rfl
+  have r12 := r11.swap1 d11.head (by evm_ov)
+  have d12 := d11.next 1 rfl
+  exact RD.sstoreStatic r12 hperm d12.head (by evm_ov)
+
+end OpenZeppelinBench.Ownable2Step

@@ -8,6 +8,8 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Pausable
 
+open pausableBenchBlocks
+
 /-! ## `guardedWhenNotPaused()` -/
 
 theorem pausableGuardedWhenNotPausedBodyReturns (evm : EVM.State) (locals : Store)
@@ -61,17 +63,12 @@ theorem pausableX_guardedWhenNotPaused_success {σ A I} {g : Sat256}
     RDret fork pausableBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray ⟨1⟩) := by
   obtain ⟨_, _, rd133⟩ := hreach
-  have rd167 := evm_run rd133 with [
-    jumpdest, push2 ⟨105⟩, push2 ⟨167⟩, jump (by jump_dest) ]
-  have rd332 := evm_run rd167 with [
-    jumpdest, push0, push2 ⟨176⟩, push2 ⟨332⟩, jump (by jump_dest) ]
-  obtain ⟨_, _, rd176⟩ :=
-    RD.pausableWhenNotPausedPass (ret := ⟨176⟩)
-      (R := [⟨0⟩, ⟨105⟩, pausableSelWord I]) rd332 hzero (by jump_dest)
-      (by simp)
-  have rd105 := evm_run rd176 with [
-    jumpdest, pop, push1 ⟨1⟩, swap1, jump (by jump_dest) ]
-  exact RD.pausableReturnBoolTrue105 (R := [pausableSelWord I]) rd105 (by simp)
+  have rd167 := pausableBench_block_133 (by rd_stack) rd133
+  have rd332 := pausableBench_block_167 (by rd_stack) rd167
+  obtain ⟨_, _, rd176⟩ := pausableWhenNotPausedPass rd332 hzero (by jump_dest) (by rd_stack)
+  have rd105 := pausableBench_block_176 (by rd_stack) (by jump_dest) rd176
+  have r := pausableReturnBool105 rd105 (by rd_stack)
+  rwa [show UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)) = ⟨1⟩ by decide] at r
 
 theorem pausableX_guardedWhenNotPaused_revert {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork pausableBenchBytecode I g
@@ -80,12 +77,9 @@ theorem pausableX_guardedWhenNotPaused_revert {σ A I} {g : Sat256}
     (hnz : pausedWord σ I ≠ ⟨0⟩) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd133⟩ := hreach
-  have rd167 := evm_run rd133 with [
-    jumpdest, push2 ⟨105⟩, push2 ⟨167⟩, jump (by jump_dest) ]
-  have rd332 := evm_run rd167 with [
-    jumpdest, push0, push2 ⟨176⟩, push2 ⟨332⟩, jump (by jump_dest) ]
-  exact RD.pausableWhenNotPausedRevert (ret := ⟨176⟩)
-    (R := [⟨0⟩, ⟨105⟩, pausableSelWord I]) rd332 hnz (by simp)
+  have rd167 := pausableBench_block_133 (by rd_stack) rd133
+  have rd332 := pausableBench_block_167 (by rd_stack) rd167
+  exact pausableWhenNotPausedRevert rd332 hnz (by rd_stack)
 
 theorem pausableGuardedWhenNotPausedBody {σ A I}
     {g : UInt256}

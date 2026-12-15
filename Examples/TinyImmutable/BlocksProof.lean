@@ -1,5 +1,5 @@
 import Examples.TinyImmutable.Common
-import Examples.TinyImmutable.BlocksAuto
+import Examples.TinyImmutable.RuntimeBlocks_001
 
 variable {fork : Ethereum.Fork}
 

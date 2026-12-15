@@ -8,6 +8,8 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Pausable
 
+open pausableBenchBlocks
+
 /-! ## `paused()` -/
 
 abbrev pausedReturnWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
@@ -38,45 +40,10 @@ theorem pausableX_paused {σ A I} {g : Sat256}
     RDret fork pausableBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (pausedReturnWord σ I)) := by
   obtain ⟨_, _, rd99⟩ := hreach
-  have rd101 := evm_run rd99 with [jumpdest, push0]
-  obtain ⟨_, _, rd102₀⟩ := rd101.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd102⟩ :
-      ∃ k C, RD fork pausableBenchBytecode I g (initState σ g A I) ⟨102⟩
-        [pausedRawWord σ I, pausableSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [pausedRawWord, initState] using! rd102₀⟩
-  have rd105₀ := evm_run rd102 with [push1 ⟨255⟩, and]
-  have hmask : UInt256.land ⟨255⟩ (pausedRawWord σ I) = pausedWord σ I := by
-    rw [Reasoning.Theory.u256_land_comm]
-    rfl
-  have rd105 := rd105₀
-  rw [hmask] at rd105
-  exact evm_run rd105 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, iszero, iszero, dup2,
-    raw mstore 6 (solcReturnMem (pausedReturnWord σ I)) (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 (pausedReturnWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (pausedReturnWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide]
-        simpa using solcReturnMem_read128 (pausedReturnWord σ I))
-      (by evm_ov)]
+  obtain ⟨_, _, rd105⟩ := pausableBench_block_99 (by rd_stack) rd99
+  have r := pausableReturnBool105 (x := UInt256.land (UInt256.ofNat 255) (pausedRawWord σ I))
+    rd105 (by simp)
+  rwa [pausableMask] at r
 
 theorem pausablePausedSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x5c, 0x97, 0x5a, 0xbb]⟩) :

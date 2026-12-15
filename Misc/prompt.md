@@ -630,8 +630,7 @@ at most 20.
   decoding, the constructor body, and the final runtime copy and `RETURN`.
 
 Never edit or regenerate the summaries. If one is missing, fails to build, or looks wrong, stop
-and report it. (`Examples/TinyImmutable` has a single unsharded runtime file, `BlocksAuto.lean`,
-only because its bytecode is tiny, and its constructor trace predates the creation summaries.)
+and report it.
 
 - **Summary shape.** `<name>_block_<pc>` runs one block from `pc` over an arbitrary stack tail
   `R`, to the next block's pc, `RDret`, or `RDrev`. A block ending in `JUMPI` gives

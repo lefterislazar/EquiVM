@@ -19,12 +19,12 @@ namespace TinyImmutable
 set_option maxRecDepth 10000
 
 
-@[simp] theorem tinyImmutableBytecode_size : tinyImmutableBytecode.size = 432 := by
-  native_decide +revert
+@[simp] theorem tinyImmutableBytecode_size : tinyImmutableBytecode.size = 432 :=
+  Examples.TinyImmutable.Bytecode.immutableTemplate_size
 
 @[simp] theorem tinyImmutableCreationBytecode_size :
     tinyImmutableCreationBytecode.size = 634 := by
-  native_decide +revert
+  decide +kernel
 
 /-- The immutables a contract deployed with `v` runs with. -/
 def immStore (v : TinyImmutables) : Store :=
@@ -105,7 +105,7 @@ theorem accountAddress_ofNat_val (a : AccountAddress) :
 theorem deployedRuntime_size (v : TinyImmutables) : (deployedRuntime v).size = 432 := by
   unfold deployedRuntime Layout.deployed
   exact writeCascade_size_of_base tinyImmutableBytecode (runtimeWrites v) (base := 432) (out := 432)
-    (by native_decide)
+    tinyImmutableBytecode_size
     (by simp [runtimeWrites, Layout.writes, immutableLayout, immutableReferences, WriteGapsOk])
     (by simp [runtimeWrites, Layout.writes, immutableLayout, immutableReferences,
       writeCascadeSize])

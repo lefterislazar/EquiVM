@@ -8,10 +8,9 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Pausable
 
-/-! ## `unpause()` -/
+open pausableBenchBlocks
 
-def unpausedTopic : UInt256 :=
-  ⟨0x5db9ee0a495bf2e6ff9c91a7834c1ba4fdd244a5e8aa4e537bd38aeae4b073aa⟩
+/-! ## `unpause()` -/
 
 theorem pausableUnpauseSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x3f, 0x4b, 0xa8, 0x3a]⟩) :
@@ -118,6 +117,31 @@ theorem pausableUnpauseBodyReverts_notPaused (evm : EVM.State)
   exact ExecBlock.consRevert
     (ExecStmt.requireFalse (pausableEvalPausedFalse evm ∅ hzeroPaused (by simp)))
 
+/-- Static mode: block 199 runs up to its `SSTORE` and halts there. -/
+theorem pausableUnpauseStatic {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {R : List UInt256}
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 199) R mem aw rdata σ k C)
+    (hperm : ee.perm = false) (hov : R.length + 3 ≤ 1024) :
+    RDstatic fork pausableBenchBytecode g s0 := by
+  have d0 := Examples.OpenZeppelinBench.Pausable.Bytecode.decodes_code (t := 199) rfl
+  have r1 := h.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push0 d1.head (by evm_ov)
+  have d2 := d1.next 1 rfl
+  have r3 := r2.dup1 d2.head (by evm_ov)
+  have d3 := d2.next 1 rfl
+  obtain ⟨_, _, r4⟩ := RD.sload r3 d3.head (by evm_ov)
+  have d4 := d3.next 1 rfl
+  have r5 := r4.push1 (UInt256.ofNat 255) d4.head (by evm_ov)
+  have d5 := d4.next 2 rfl
+  have r6 := r5.not d5.head (by evm_ov)
+  have d6 := d5.next 1 rfl
+  have r7 := r6.and d6.head (by evm_ov)
+  have d7 := d6.next 1 rfl
+  have r8 := r7.swap1 d7.head (by evm_ov)
+  have d8 := d7.next 1 rfl
+  exact RD.sstoreStatic r8 hperm d8.head (by evm_ov)
+
 /-- The `unpause` success path: with write permission the run returns; in static mode it halts
     at the `_paused` `SSTORE`. -/
 theorem pausableX_unpause_success {σ A I} {g : Sat256}
@@ -129,75 +153,27 @@ theorem pausableX_unpause_success {σ A I} {g : Sat256}
       (unpausePostMap σ I) ByteArray.empty)
     ∨ (I.perm = false ∧ RDstatic fork pausableBenchBytecode g (initState σ g A I)) := by
   obtain ⟨_, _, rd89⟩ := hreach
-  have rd149 := evm_run rd89 with [
-    jumpdest, push2 ⟨97⟩, push2 ⟨149⟩, jump (by jump_dest), jumpdest]
-  have rd191 := evm_run rd149 with [push2 ⟨157⟩, push2 ⟨191⟩, jump (by jump_dest)]
-  have rd367 := evm_run rd191 with [jumpdest, push2 ⟨199⟩, push2 ⟨367⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd199⟩ :=
-    RD.pausableWhenPausedPass (ret := ⟨199⟩)
-      (R := [⟨157⟩, ⟨97⟩, pausableSelWord I]) rd367 hnz
-      (by jump_dest) (by simp)
-  have rd202 := evm_run rd199 with [jumpdest, push0, dup1]
-  obtain ⟨_, _, rd203₀⟩ := rd202.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd203⟩ : ∃ k C, RD fork pausableBenchBytecode I g
-      (initState σ g A I) ⟨203⟩
-      [pausedRawWord σ I, ⟨0⟩, ⟨157⟩, ⟨97⟩, pausableSelWord I] solcFreePtrMem
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [pausedRawWord] using! rd203₀⟩
-  have rd207₀ := evm_run rd203 with [push1 ⟨255⟩, not, and]
-  have rd207 := rd207₀
-  have hland : UInt256.land (UInt256.lnot ⟨255⟩) (pausedRawWord σ I) =
-      pausedSetFalseWord (pausedRawWord σ I) := by
-    unfold pausedSetFalseWord
-    exact Reasoning.Theory.u256_land_comm (UInt256.lnot ⟨255⟩) (pausedRawWord σ I)
-  rw [hland] at rd207
-  have rd208 := evm_run rd207 with [swap1]
+  have rd149 := pausableBench_block_89 (by rd_stack) rd89
+  have rd191 := pausableBench_block_149 (by rd_stack) rd149
+  have rd367 := pausableBench_block_191 (by rd_stack) rd191
+  obtain ⟨_, _, rd199⟩ := pausableWhenPausedPass rd367 hnz (by jump_dest) (by rd_stack)
   by_cases hp : I.perm = true
   swap
   · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd208.sstoreStatic hpf (by decide) (by evm_ov)⟩
+    exact Or.inr ⟨hpf, pausableUnpauseStatic rd199 hpf (by rd_stack)⟩
   refine Or.inl ⟨hp, ?_⟩
-  obtain ⟨_, _, rd209₀⟩ := rd208.sstore hp (by decide) (by evm_ov)
-  obtain ⟨_, _, rd209⟩ : ∃ k C, RD fork pausableBenchBytecode I g
-      (initState σ g A I) ⟨209⟩
-      [⟨157⟩, ⟨97⟩, pausableSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty (unpausePostMap σ I) k C := by
-    exact ⟨_, _, by simpa [unpausePostMap] using! rd209₀⟩
-  have rd242 := rd209.pushConst unpausedTopic (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd243 := evm_run rd242 with [caller, jumpdest]
-  have rd247 := evm_run rd243 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov)]
-  have rd258₀ := evm_run rd247 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap1, swap2, and, dup2]
-  have rd258 := rd258₀
-  have haddrMask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  rw [haddrMask] at rd258
-  have hcaller : UInt256.land (UInt256.ofNat I.source.val) solcAddrMask = pausableSenderWord I := by
-    rw [Reasoning.Theory.u256_land_comm]
-    simpa [pausableSenderWord] using solcAddrMask_clean_left (pausableSenderWord_canonical I)
-  rw [hcaller] at rd258
-  have rd260 := evm_run rd258 with [
-    raw mstore 6 (pausableEventMem I) (UInt256.ofNat 5) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov)]
-  have rd270 := evm_run rd260 with [
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost (pausableEventMem_mload64 I) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  have hlen32 : ((⟨32⟩ : UInt256) + ⟨128⟩).sub ⟨128⟩ = ⟨32⟩ := by
-    decide
-  have rd270' := rd270
-  rw [hlen32] at rd270'
-  have rd271 := RD.log1 0 (UInt256.ofNat 5) rd270' (by decide) hp
-    (by simp [M, MachineState.M, u256_ofNat_toNat]; native_decide)
-    (by decide) (by evm_ov)
-  have rd97 := evm_run rd271 with [jump (by jump_dest), jumpdest, jump (by jump_dest), jumpdest]
-  exact rd97.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, rd243⟩ := pausableBench_block_199 (by rd_stack) hp rd199
+  have rd157 := pausableBench_block_243 (by rd_stack) hp (by jump_dest) rd243
+  have rd97 := pausableBench_block_157 (by rd_stack) (by jump_dest) rd157
+  have r := pausableBench_block_97 (by rd_stack) rd97
+  have hset : UInt256.land (UInt256.lnot (UInt256.ofNat 255)) (pausedRawWord σ I) =
+      pausedSetFalseWord (pausedRawWord σ I) := by
+    rw [pausedSetFalseWord, Reasoning.Theory.u256_land_comm]
+    rfl
+  change RDret fork _ g _ (sstoreAccountMap I.codeOwner σ ⟨0⟩
+    (UInt256.land (UInt256.lnot (UInt256.ofNat 255)) (pausedRawWord σ I))) _ at r
+  rw [hset] at r
+  exact r
 
 theorem pausableX_unpause_revert {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork pausableBenchBytecode I g
@@ -206,13 +182,10 @@ theorem pausableX_unpause_revert {σ A I} {g : Sat256}
     (hzero : pausedWord σ I = ⟨0⟩) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd89⟩ := hreach
-  have rd149 := evm_run rd89 with [
-    jumpdest, push2 ⟨97⟩, push2 ⟨149⟩, jump (by jump_dest), jumpdest]
-  have rd191 := evm_run rd149 with [push2 ⟨157⟩, push2 ⟨191⟩, jump (by jump_dest)]
-  have rd367 := evm_run rd191 with [jumpdest, push2 ⟨199⟩, push2 ⟨367⟩, jump (by jump_dest)]
-  exact RD.pausableWhenPausedRevert (ret := ⟨199⟩)
-    (R := [⟨157⟩, ⟨97⟩, pausableSelWord I]) rd367 hzero
-    (by simp)
+  have rd149 := pausableBench_block_89 (by rd_stack) rd89
+  have rd191 := pausableBench_block_149 (by rd_stack) rd149
+  have rd367 := pausableBench_block_191 (by rd_stack) rd191
+  exact pausableWhenPausedRevert rd367 hzero (by rd_stack)
 
 theorem pausableUnpauseBody {σ A I}
     {g : UInt256}
@@ -252,7 +225,9 @@ theorem pausableUnpauseBody {σ A I}
             rw [unpausePostState_accountMap]
             simp [unpausePostMap, initState, pausedRawWord, Stele.EVM.storageLoad,
               State.lookupAccount, Account.lookupStorage])
-          (returnEquiv.fallthrough rfl rfl (by native_decide))
+          (returnEquiv.fallthrough rfl rfl (by
+            simp [unpauseTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+              abiTupleHeadSize?]; rfl))
     · have hpf : I.perm = false := by simpa using hperm
       have hbody := pausableUnpauseBodyStatic (fork := fork)
         (initState σ (Sat256.ofUInt256 g) A I)

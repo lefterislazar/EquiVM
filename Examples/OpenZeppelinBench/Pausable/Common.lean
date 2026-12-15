@@ -5,12 +5,9 @@ import Reasoning.Dispatch
 import Reasoning.Solc
 import Reasoning.SteleBody
 import Mathlib.Tactic.IntervalCases
+import Examples.OpenZeppelinBench.Pausable.RuntimeBlocks_001
 
 variable {fork : Ethereum.Fork}
-
--- Concrete decoder facts must reduce the empty padding of a complete PUSH operand.
-set_option allowUnsafeReducibility true in
-attribute [local semireducible] ByteArray.zeroes
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
@@ -24,9 +21,6 @@ namespace OpenZeppelinBench.Pausable
 abbrev pausableSelWord (I : ExecutionEnv) : UInt256 :=
   UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
 
-/-- PausableBench's five selector arms begin at pc 30 (`unpause`). -/
-abbrev pausableFirstArmPc : UInt256 := ⟨30⟩
-
 /-- The 4-byte selector of `I`'s calldata equals `sel`. -/
 abbrev selIs (I : ExecutionEnv) (sel : ByteArray) : Prop := (sel == I.calldata.extract 0 4) = true
 
@@ -38,47 +32,23 @@ def pausableSelBytes : ℕ → ByteArray
   | 3 => ⟨#[0x9b, 0xb8, 0xbc, 0xec]⟩  -- guardedWhenNotPaused()
   | _ => ⟨#[0xdd, 0xf7, 0x03, 0x09]⟩  -- guardedWhenPaused()
 
-/-- All five selector arms decode as `DUP1; PUSH4; EQ; PUSH2; JUMPI`. -/
-theorem pausableArmsWellFormed :
-    ∀ j, j ≤ 4 → armWellFormed pausableBenchBytecode
-      (nthArmPc pausableBenchBytecode pausableFirstArmPc j) := by
-  intro j hj
-  interval_cases j <;>
-    exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
+/-- The selector word of each dispatch arm, in bytecode order. -/
+def pausableSelNat : ℕ → ℕ
+  | 0 => 1061922874
+  | 1 => 1553423035
+  | 2 => 2220280665
+  | 3 => 2612575468
+  | _ => 3723952905
+
+/-- The body entry pc of each dispatch arm. -/
+def pausableBodyPc : ℕ → ℕ
+  | 0 => 89
+  | 1 => 99
+  | 2 => 125
+  | 3 => 133
+  | _ => 141
 
 /-! ### Shared source-level storage and ABI helpers -/
-
-def pausableSenderWord (I : ExecutionEnv) : UInt256 :=
-  UInt256.ofNat I.source.val
-
-theorem pausableSenderWord_toNat (I : ExecutionEnv) :
-    (pausableSenderWord I).toNat = I.source.val := by
-  unfold pausableSenderWord
-  exact ulit_toNat' _ (lt_of_lt_of_le I.source.isLt
-    (show AccountAddress.size ≤ UInt256.size from by decide))
-
-theorem pausableSenderWord_canonical (I : ExecutionEnv) :
-    (pausableSenderWord I).toNat < EVM.addressModulus := by
-  rw [pausableSenderWord_toNat]
-  exact I.source.isLt
-
-def pausableEventMem (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray (pausableSenderWord I)).write 0 solcFreePtrMem 128 32
-
-theorem pausableEventMem_size (I : ExecutionEnv) : (pausableEventMem I).size = 160 := by
-  simpa [pausableEventMem, solcReturnMem] using solcReturnMem_size (pausableSenderWord I)
-
-theorem pausableEventMem_read64 (I : ExecutionEnv) :
-    (pausableEventMem I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  simpa [pausableEventMem, solcReturnMem] using solcReturnMem_read64 (pausableSenderWord I)
-
-theorem pausableEventMem_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (pausableEventMem I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((pausableEventMem I).readWithPadding (⟨64⟩ : UInt256).toNat 32))) =
-      (⟨128⟩ : UInt256) := by
-  exact mloadFreePtrValue (by rw [pausableEventMem_size]; decide)
-    (pausableEventMem_read64 I)
 
 theorem pausableEvalPausedFalse (evm : EVM.State) (locals : Store)
     (hzero : pausedWord evm.accountMap evm.executionEnv = ⟨0⟩)
@@ -137,10 +107,7 @@ theorem pausableEvalWhenNotPausedFalse (evm : EVM.State) (locals : Store)
 /-- Arm `j`'s selector equality agrees with the calldata byte comparison. -/
 theorem pausableArmEq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size)
     (j : ℕ) (hj : j < 5) :
-    UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc j))
-        (pausableSelWord I)
+    UInt256.eq (UInt256.ofNat (pausableSelNat j)) (pausableSelWord I)
       = if (pausableSelBytes j == I.calldata.extract 0 4) then ⟨1⟩ else ⟨0⟩ := by
   interval_cases j <;> exact evmSelectorDecode hsz _ _ _ _ _ (by decide)
 
@@ -149,14 +116,8 @@ theorem pausableMatches {I : ExecutionEnv} (i : ℕ) (hi : i < 5)
     (hsz : 4 ≤ I.calldata.size)
     (hsel : (pausableSelBytes i == I.calldata.extract 0 4) = true) :
     (∀ j, j < i →
-      UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc j))
-        (pausableSelWord I) = ⟨0⟩)
-    ∧ UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc i))
-        (pausableSelWord I) ≠ ⟨0⟩ := by
+      UInt256.eq (UInt256.ofNat (pausableSelNat j)) (pausableSelWord I) = ⟨0⟩)
+    ∧ UInt256.eq (UInt256.ofNat (pausableSelNat i)) (pausableSelWord I) ≠ ⟨0⟩ := by
   have hci : I.calldata.extract 0 4 = pausableSelBytes i :=
     (byteArray_eq_of_beq hsel).symm
   refine ⟨fun j hj => ?_, ?_⟩
@@ -165,31 +126,48 @@ theorem pausableMatches {I : ExecutionEnv} (i : ℕ) (hi : i < 5)
   · rw [pausableArmEq I hsz i hi, hci]
     interval_cases i <;> decide
 
-/-- Standard solc prologue/guards/selector-load, then linear dispatch to a body entry. -/
+open pausableBenchBlocks in
+/-- The solc prologue (blocks 0 and 15): free pointer, callvalue and calldata-size guards. -/
+theorem pausableReachSelector {σ A I} {g : Sat256}
+    (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
+    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size) :
+    ∃ k C, RD fork pausableBenchBytecode I g (initState σ g A I) (UInt256.ofNat 25) []
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  have r0 : RD fork pausableBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := pausableBench_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  exact ⟨_, _, pausableBench_block_15_fallthrough (by rd_stack)
+    (lt_four_eq_zero_of_ge hsz hsize) r1⟩
+
+open pausableBenchBlocks in
+/-- The prologue, then the linear dispatcher (blocks 25, 41, 52, 63, 74) to arm `i`'s body. -/
 theorem pausableReachBody {σ A I} {g : Sat256}
-    (i : ℕ) (hi4 : i ≤ 4) (bodyPC : UInt256)
+    (i : ℕ) (hi4 : i ≤ 4)
     (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (heq0 : ∀ j, j < i →
-      UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc j))
-        (pausableSelWord I) = ⟨0⟩)
-    (htake : UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc i))
-        (pausableSelWord I) ≠ ⟨0⟩)
-    (hjd : (D_J pausableBenchBytecode 0).contains bodyPC = true)
-    (hbody : armTgt pausableBenchBytecode
-        (nthArmPc pausableBenchBytecode pausableFirstArmPc i) = bodyPC) :
-    ∃ k C, RD fork pausableBenchBytecode I g (initState σ g A I) bodyPC
-        [pausableSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-        σ k C := by
-  exact solcDispatchReachBody
-    (firstArmPc := pausableFirstArmPc) (bodyPC := bodyPC) (i := i)
-    hcode hwv hsz hsize (by solc_dispatch_prefix) (by jump_dest)
-    (fun j hj => pausableArmsWellFormed j (le_trans hj hi4)) heq0 htake
-    hjd hbody
+      UInt256.eq (UInt256.ofNat (pausableSelNat j)) (pausableSelWord I) = ⟨0⟩)
+    (htake : UInt256.eq (UInt256.ofNat (pausableSelNat i)) (pausableSelWord I) ≠ ⟨0⟩) :
+    ∃ k C, RD fork pausableBenchBytecode I g (initState σ g A I)
+        (UInt256.ofNat (pausableBodyPc i))
+        [pausableSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  obtain ⟨_, _, r25⟩ := pausableReachSelector (fork := fork) (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  interval_cases i
+  · exact ⟨_, _, pausableBench_block_25_taken (by rd_stack) htake r25⟩
+  · have r41 := pausableBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    exact ⟨_, _, pausableBench_block_41_taken (by rd_stack) htake r41⟩
+  · have r41 := pausableBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := pausableBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    exact ⟨_, _, pausableBench_block_52_taken (by rd_stack) htake r52⟩
+  · have r41 := pausableBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := pausableBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    have r63 := pausableBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+    exact ⟨_, _, pausableBench_block_63_taken (by rd_stack) htake r63⟩
+  · have r41 := pausableBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+    have r52 := pausableBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+    have r63 := pausableBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+    have r74 := pausableBench_block_63_fallthrough (by rd_stack) (heq0 3 (by omega)) r63
+    exact ⟨_, _, pausableBench_block_74_taken (by rd_stack) htake r74⟩
 
 /-! ## Shared dispatch and revert traces -/
 
@@ -232,89 +210,44 @@ theorem pausableBodyReverts_nonPayable
   rcases ht with rfl | rfl | rfl | rfl | rfl <;>
     exact bodyReverts_nonPayable h
 
+open pausableBenchBlocks in
 theorem pausableX_callvalue_ne {σ A I} {g : Sat256}
     (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
-  exact solcGuardCallvalueNonzeroRevert
-    (ctgt := solcGuardTgt pausableBenchBytecode)
-    (opC := solcGuardTgtOp pausableBenchBytecode)
-    (wC := solcGuardTgtWidth pausableBenchBytecode)
-    (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-      (by decide) (by decide))
-    hwv (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have r0 : RD fork pausableBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := pausableBench_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0
+  exact pausableBench_block_12 (by rd_stack) r1
 
+open pausableBenchBlocks in
 theorem pausableX_short {σ A I} {g : Sat256}
     (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : I.calldata.size < 4) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ)     (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt pausableBenchBytecode)
-    (opC := solcGuardTgtOp pausableBenchBytecode)
-    (wC := solcGuardTgtWidth pausableBenchBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  exact solcCalldataShortRevert
-    (bodyPc := solcDispatchBodyPc pausableBenchBytecode)
-    (rtgt := solcCalldataRevertTgt pausableBenchBytecode)
-    (opR := solcCalldataRevertTgtOp pausableBenchBytecode)
-    (wR := solcCalldataRevertTgtWidth pausableBenchBytecode)
-    h1 hsz (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by jump_dest) (by decide) (by decide) (by decide)
+  have r0 : RD fork pausableBenchBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := pausableBench_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  have r2 := pausableBench_block_15_taken (by rd_stack) (lt_four_ne_zero_of_lt hsz) r1
+  exact pausableBench_block_85 (by rd_stack) r2
 
+open pausableBenchBlocks in
 theorem pausableX_noMatch {σ A I} {g : Sat256}
     (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hnm : ∀ i, i < 5 → (pausableSelBytes i == I.calldata.extract 0 4) = false) :
     RDrev fork pausableBenchBytecode g (initState σ g A I) := by
   have heq0 : ∀ j, j < 5 →
-      UInt256.eq
-        (armSelNat pausableBenchBytecode
-          (nthArmPc pausableBenchBytecode pausableFirstArmPc j))
-        (pausableSelWord I) = ⟨0⟩ := by
+      UInt256.eq (UInt256.ofNat (pausableSelNat j)) (pausableSelWord I) = ⟨0⟩ := by
     intro j hj
-    rw [pausableArmEq I hsz j hj]
-    rw [hnm j hj]
+    rw [pausableArmEq I hsz j hj, hnm j hj]
     rfl
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ)     (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt pausableBenchBytecode)
-    (opC := solcGuardTgtOp pausableBenchBytecode)
-    (wC := solcGuardTgtWidth pausableBenchBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  obtain ⟨_, _, h2⟩ := solcCalldataOk
-    (bodyPc := solcDispatchBodyPc pausableBenchBytecode)
-    (selLoadTgt := solcCalldataRevertTgt pausableBenchBytecode)
-    (opR := solcCalldataRevertTgtOp pausableBenchBytecode)
-    (wR := solcCalldataRevertTgtWidth pausableBenchBytecode)
-    h1 hsz hsize (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨k3, C3, h3⟩ :=
-    solcSelectorLoad h2 (by decide) (by decide) (by decide) (by decide) (by simp)
-  have h4 : RD fork pausableBenchBytecode I g (initState σ g A I)
-      pausableFirstArmPc [pausableSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-      ByteArray.empty σ k3 C3 := by
-    simpa [pausableFirstArmPc, pausableSelWord, solcFirstArmPcFromPrefix,
-      solcSelectorWord, solcSelectorLoadPc, solcCalldataJumpiPc, solcCalldataRevertPushPc,
-      solcDispatchBodyPc] using! h3
-  have h5 := h4
-    |>.selectorArmNotTakenAuto (pausableArmsWellFormed 0 (by omega)) (heq0 0 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (pausableArmsWellFormed 1 (by omega)) (heq0 1 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (pausableArmsWellFormed 2 (by omega)) (heq0 2 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (pausableArmsWellFormed 3 (by omega)) (heq0 3 (by omega))
-        (by simp)
-    |>.selectorArmNotTakenAuto (pausableArmsWellFormed 4 (by omega)) (heq0 4 (by omega))
-        (by simp)
-  have h85 : ∃ k C, RD fork pausableBenchBytecode I g
-      (initState σ g A I) ⟨85⟩ [pausableSelWord I] solcFreePtrMem
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    refine ⟨k3 + 5 + 5 + 5 + 5 + 5, C3 + 22 + 22 + 22 + 22 + 22, ?_⟩
-    simpa [pausableFirstArmPc, nthArmPc, selArmNextPc, armTgtWidth, armTgt,
-      selArmJumpiPc, selArmPushTgtPc, selArmEqPc, selArmPush4Pc] using! h5
-  obtain ⟨_, _, h85rd⟩ := h85
-  exact evm_run h85rd with [
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r25⟩ := pausableReachSelector (fork := fork) (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have r41 := pausableBench_block_25_fallthrough (by rd_stack) (heq0 0 (by omega)) r25
+  have r52 := pausableBench_block_41_fallthrough (by rd_stack) (heq0 1 (by omega)) r41
+  have r63 := pausableBench_block_52_fallthrough (by rd_stack) (heq0 2 (by omega)) r52
+  have r74 := pausableBench_block_63_fallthrough (by rd_stack) (heq0 3 (by omega)) r63
+  have r85 := pausableBench_block_74_fallthrough (by rd_stack) (heq0 4 (by omega)) r74
+  exact pausableBench_block_85 (by rd_stack) r85
 
 theorem pausableNonPayable {σ A I} {g : UInt256}
     (hcode : I.code = pausableBenchBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
@@ -358,167 +291,98 @@ theorem pausableNoDispatch {σ A I} {g : UInt256}
 
 end OpenZeppelinBench.Pausable
 
-namespace Reasoning.Reach
+namespace OpenZeppelinBench.Pausable
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory OpenZeppelinBench.Pausable
+open pausableBenchBlocks
 
-/-! ## PausableBench shared modifier routines -/
+/-! ## PausableBench shared routines -/
 
-set_option maxHeartbeats 1000000 in
-theorem RD.pausableReturnBoolTrue105 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {R : List UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork pausableBenchBytecode ee g s0 ⟨105⟩ (⟨1⟩ :: R) solcFreePtrMem
-        (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 8 ≤ 1024) :
-    RDret fork pausableBenchBytecode g s0 acc (UInt256.toByteArray ⟨1⟩) := by
-  exact evm_run h with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    swap1, iszero, iszero, dup2,
-    raw mstore 6 (solcReturnMem ⟨1⟩) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show UInt256.isZero (UInt256.isZero (⟨1⟩ : UInt256)) = ⟨1⟩ from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost (solcReturnMem_mload64 ⟨1⟩) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray ⟨1⟩) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide,
-          solcReturnMem_read128])
-      (by evm_ov)]
+/-- The masked `_paused` byte as the generated summaries compute it. -/
+theorem pausableMask (σ : AccountMap) (I : ExecutionEnv) :
+    UInt256.land (UInt256.ofNat 255) (pausedRawWord σ I) = pausedWord σ I := by
+  rw [Reasoning.Theory.u256_land_comm]
+  rfl
 
-set_option maxHeartbeats 1000000 in
-theorem RD.pausableWhenNotPausedPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+/-- The solc bool return epilogue (block 105) over the free-pointer memory returns the word
+    `isZero (isZero x)`. -/
+theorem pausableReturnBool105 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+    {k C : ℕ} {x : UInt256} {R : List UInt256} {aw : UInt256} {rdata : ByteArray}
+    {σ : AccountMap}
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 105) (x :: R) solcFreePtrMem
+        aw rdata σ k C)
+    (hov : R.length + 3 ≤ 1024) :
+    RDret fork pausableBenchBytecode g s0 σ
+      (UInt256.toByteArray (UInt256.isZero (UInt256.isZero x))) := by
+  have r := pausableBench_block_105 hov h
+  have h64 : memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ := solcFreePtrMem_mload64
+  have hw : (UInt256.isZero (UInt256.isZero x)).toByteArray.write 0 solcFreePtrMem
+      (memLoad (UInt256.ofNat 64) solcFreePtrMem).toNat 32 =
+      solcReturnMem (UInt256.isZero (UInt256.isZero x)) := by
+    rw [h64]; rfl
+  rw [hw, h64, show memLoad (UInt256.ofNat 64) (solcReturnMem (UInt256.isZero (UInt256.isZero x)))
+      = ⟨128⟩ from solcReturnMem_mload64 _,
+    show (UInt256.sub (UInt256.ofNat 32 + ⟨128⟩) ⟨128⟩).toNat = 32 by decide,
+    show (⟨128⟩ : UInt256).toNat = 128 from rfl, solcReturnMem_read128] at r
+  exact r
+
+/-- The `whenNotPaused` modifier (block 332) with `_paused` clear jumps (block 157) to its
+    return address. -/
+theorem pausableWhenNotPausedPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
     {rdata : ByteArray} {σ : AccountMap}
-    (h : RD fork pausableBenchBytecode ee g s0 ⟨332⟩ (ret :: R) mem aw rdata σ k C)
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 332) (ret :: R) mem aw rdata σ k C)
     (hzero : pausedWord σ ee = ⟨0⟩)
     (hret : (D_J pausableBenchBytecode 0).contains ret = true)
-    (hov : R.length + 4 ≤ 1024) :
+    (hov : R.length + 3 ≤ 1024) :
     ∃ k' C', RD fork pausableBenchBytecode ee g s0 ret R mem aw rdata σ k' C' := by
-  have rd334 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd335₀⟩ := rd334.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd335⟩ : ∃ k' C',
-      RD fork pausableBenchBytecode ee g s0 ⟨335⟩
-        (pausedRawWord σ ee :: ret :: R) mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [pausedRawWord] using! rd335₀⟩
-  have rd339₀ := evm_run rd335 with [push1 ⟨255⟩, and, iszero]
-  have hmask : UInt256.land ⟨255⟩ (pausedRawWord σ ee) = pausedWord σ ee := by
-    rw [Reasoning.Theory.u256_land_comm]
-    rfl
-  have rd339 := rd339₀
-  rw [hmask, hzero] at rd339
-  have rd157 := evm_run rd339 with [push2 ⟨157⟩, jumpiT (by decide) (by jump_dest)]
-  exact ⟨_, _, evm_run rd157 with [jumpdest, jump hret]⟩
+  obtain ⟨_, _, r157⟩ := pausableBench_block_332_taken (by rd_stack)
+    (by
+      show UInt256.isZero (UInt256.land (UInt256.ofNat 255) (pausedRawWord σ ee)) ≠ _
+      rw [pausableMask, hzero]; decide) h
+  exact ⟨_, _, pausableBench_block_157 (by rd_stack) hret r157⟩
 
-set_option maxHeartbeats 1000000 in
-theorem RD.pausableWhenNotPausedRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {ret : UInt256} {R : List UInt256} {rdata : ByteArray}
-    {σ : AccountMap}
-    (h : RD fork pausableBenchBytecode ee g s0 ⟨332⟩ (ret :: R) solcFreePtrMem
-        (UInt256.ofNat 3) rdata σ k C)
-    (hnz : pausedWord σ ee ≠ ⟨0⟩)
-    (hov : R.length + 8 ≤ 1024) :
-    RDrev fork pausableBenchBytecode g s0 := by
-  have rd334 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd335₀⟩ := rd334.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd335⟩ : ∃ k' C',
-      RD fork pausableBenchBytecode ee g s0 ⟨335⟩
-        (pausedRawWord σ ee :: ret :: R) solcFreePtrMem (UInt256.ofNat 3) rdata
-        σ k' C' := by
-    exact ⟨_, _, by simpa [pausedRawWord] using! rd335₀⟩
-  have rd339₀ := evm_run rd335 with [push1 ⟨255⟩, and, iszero]
-  have hmask : UInt256.land ⟨255⟩ (pausedRawWord σ ee) = pausedWord σ ee := by
-    rw [Reasoning.Theory.u256_land_comm]
-    rfl
-  have rd339 := rd339₀
-  rw [hmask, isZero_eq_zero_of_ne hnz] at rd339
-  have rd343 := evm_run rd339 with [push2 ⟨157⟩, jumpiNT (by decide)]
-  let errSel : UInt256 := UInt256.shiftLeft (⟨0xd93c0665⟩ : UInt256) ⟨224⟩
-  have rd356 := evm_run rd343 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 ⟨0xd93c0665⟩, push1 ⟨224⟩, shl, dup2,
-    raw mstore 6 (solcReturnMem errSel) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have rd366 := evm_run rd356 with [
-    push1 ⟨4⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost (solcReturnMem_mload64 errSel) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  exact rd366.rev 0 (by decide) mem_cost (by evm_ov)
-
-set_option maxHeartbeats 1000000 in
-theorem RD.pausableWhenPausedPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+/-- The `whenPaused` modifier (block 367) with `_paused` set jumps (block 157) to its return
+    address. -/
+theorem pausableWhenPausedPass {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
     {rdata : ByteArray} {σ : AccountMap}
-    (h : RD fork pausableBenchBytecode ee g s0 ⟨367⟩ (ret :: R) mem aw rdata σ k C)
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 367) (ret :: R) mem aw rdata σ k C)
     (hnz : pausedWord σ ee ≠ ⟨0⟩)
     (hret : (D_J pausableBenchBytecode 0).contains ret = true)
-    (hov : R.length + 4 ≤ 1024) :
+    (hov : R.length + 3 ≤ 1024) :
     ∃ k' C', RD fork pausableBenchBytecode ee g s0 ret R mem aw rdata σ k' C' := by
-  have rd369 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd370₀⟩ := rd369.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd370⟩ : ∃ k' C',
-      RD fork pausableBenchBytecode ee g s0 ⟨370⟩
-        (pausedRawWord σ ee :: ret :: R) mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [pausedRawWord] using! rd370₀⟩
-  have rd373₀ := evm_run rd370 with [push1 ⟨255⟩, and]
-  have hmask : UInt256.land ⟨255⟩ (pausedRawWord σ ee) = pausedWord σ ee := by
-    rw [Reasoning.Theory.u256_land_comm]
-    rfl
-  have rd373 := rd373₀
-  rw [hmask] at rd373
-  have rd157 := evm_run rd373 with [push2 ⟨157⟩, jumpiT hnz (by jump_dest)]
-  exact ⟨_, _, evm_run rd157 with [jumpdest, jump hret]⟩
+  obtain ⟨_, _, r157⟩ := pausableBench_block_367_taken (by rd_stack)
+    (by
+      show UInt256.land (UInt256.ofNat 255) (pausedRawWord σ ee) ≠ _
+      rw [pausableMask]; exact hnz) h
+  exact ⟨_, _, pausableBench_block_157 (by rd_stack) hret r157⟩
 
-set_option maxHeartbeats 1000000 in
-theorem RD.pausableWhenPausedRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {ret : UInt256} {R : List UInt256} {rdata : ByteArray}
+/-- The `whenNotPaused` modifier with `_paused` set reverts (blocks 332, 343). -/
+theorem pausableWhenNotPausedRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+    {k C : ℕ} {R : List UInt256} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
     {σ : AccountMap}
-    (h : RD fork pausableBenchBytecode ee g s0 ⟨367⟩ (ret :: R) solcFreePtrMem
-        (UInt256.ofNat 3) rdata σ k C)
-    (hzero : pausedWord σ ee = ⟨0⟩)
-    (hov : R.length + 8 ≤ 1024) :
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 332) R mem aw rdata σ k C)
+    (hnz : pausedWord σ ee ≠ ⟨0⟩)
+    (hov : R.length + 3 ≤ 1024) :
     RDrev fork pausableBenchBytecode g s0 := by
-  have rd369 := evm_run h with [jumpdest, push0]
-  obtain ⟨_, _, rd370₀⟩ := rd369.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd370⟩ : ∃ k' C',
-      RD fork pausableBenchBytecode ee g s0 ⟨370⟩
-        (pausedRawWord σ ee :: ret :: R) solcFreePtrMem (UInt256.ofNat 3) rdata
-        σ k' C' := by
-    exact ⟨_, _, by simpa [pausedRawWord] using! rd370₀⟩
-  have rd373₀ := evm_run rd370 with [push1 ⟨255⟩, and]
-  have hmask : UInt256.land ⟨255⟩ (pausedRawWord σ ee) = pausedWord σ ee := by
-    rw [Reasoning.Theory.u256_land_comm]
-    rfl
-  have rd373 := rd373₀
-  rw [hmask, hzero] at rd373
-  have rd377 := evm_run rd373 with [push2 ⟨157⟩, jumpiNT (by decide)]
-  let errSel : UInt256 := UInt256.shiftLeft (⟨0x8dfc202b⟩ : UInt256) ⟨224⟩
-  have rd390 := evm_run rd377 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 ⟨0x8dfc202b⟩, push1 ⟨224⟩, shl, dup2,
-    raw mstore 6 (solcReturnMem errSel) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have rd400 := evm_run rd390 with [
-    push1 ⟨4⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost (solcReturnMem_mload64 errSel) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  exact rd400.rev 0 (by decide) mem_cost (by evm_ov)
+  obtain ⟨_, _, r343⟩ := pausableBench_block_332_fallthrough (by rd_stack)
+    (by
+      show UInt256.isZero (UInt256.land (UInt256.ofNat 255) (pausedRawWord σ ee)) = _
+      rw [pausableMask]; exact isZero_eq_zero_of_ne hnz) h
+  exact pausableBench_block_343 hov r343
 
-end Reasoning.Reach
+/-- The `whenPaused` modifier with `_paused` clear reverts (blocks 367, 377). -/
+theorem pausableWhenPausedRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv}
+    {k C : ℕ} {R : List UInt256} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
+    {σ : AccountMap}
+    (h : RD fork pausableBenchBytecode ee g s0 (UInt256.ofNat 367) R mem aw rdata σ k C)
+    (hzero : pausedWord σ ee = ⟨0⟩)
+    (hov : R.length + 3 ≤ 1024) :
+    RDrev fork pausableBenchBytecode g s0 := by
+  obtain ⟨_, _, r377⟩ := pausableBench_block_367_fallthrough (by rd_stack)
+    (by
+      show UInt256.land (UInt256.ofNat 255) (pausedRawWord σ ee) = _
+      rw [pausableMask]; exact hzero) h
+  exact pausableBench_block_377 hov r377
+
+end OpenZeppelinBench.Pausable

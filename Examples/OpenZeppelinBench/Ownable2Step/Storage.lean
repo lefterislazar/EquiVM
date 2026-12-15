@@ -26,12 +26,5 @@ theorem ownable2StepSetAddressWord_eq (old addr : UInt256)
   simpa [ownable2StepSetAddressWord, setAddressOffset0Word] using
     setAddressOffset0Word_eq old addr hcanon
 
-theorem ownable2StepSetAddressWord_toNat (old addr : UInt256)
-    (hcanon : addr.toNat < EVM.addressModulus) :
-    (ownable2StepSetAddressWord old addr).toNat =
-      addr.toNat + (old.toNat / 2 ^ 160) * 2 ^ 160 := by
-  simpa [ownable2StepSetAddressWord, setAddressOffset0Word] using
-    setAddressOffset0Word_toNat old addr hcanon
-
 
 end OpenZeppelinBench.Ownable2Step

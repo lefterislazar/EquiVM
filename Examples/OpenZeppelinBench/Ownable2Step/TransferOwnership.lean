@@ -9,6 +9,8 @@ set_option maxRecDepth 2000000
 
 namespace OpenZeppelinBench.Ownable2Step
 
+open ownable2StepBenchBlocks
+
 /-! ## `transferOwnership(address)` -/
 
 abbrev transferOwnershipNewOwnerWord (I : ExecutionEnv) : UInt256 :=
@@ -29,10 +31,6 @@ def transferOwnershipSetPendingWord (σ : AccountMap) (I : ExecutionEnv) : UInt2
 
 def transferOwnershipAfterPendingMap (σ : AccountMap) (I : ExecutionEnv) : AccountMap :=
   sstoreAccountMap I.codeOwner σ ⟨1⟩ (transferOwnershipSetPendingWord σ I)
-
-def transferOwnershipOwnerWordAfterPending (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
-  transferOwnershipAfterPendingMap σ I |>.get? I.codeOwner |>.option ⟨0⟩
-    (fun acc => acc.storage.getD ⟨0⟩ ⟨0⟩)
 
 def transferOwnershipStore (I : ExecutionEnv) : Store :=
   (∅ : Store).insert "newOwner" (transferOwnershipNewOwnerValue I)
@@ -62,12 +60,12 @@ theorem transferOwnershipStore_newOwner (I : ExecutionEnv) :
 theorem transferOwnershipStore_owner (I : ExecutionEnv) :
     (transferOwnershipStore I).get? "_owner" = none := by
   rw [transferOwnershipStore, store_get_ne _ _ (by decide)]
-  native_decide
+  simp
 
 theorem transferOwnershipStore_pendingOwner (I : ExecutionEnv) :
     (transferOwnershipStore I).get? "_pendingOwner" = none := by
   rw [transferOwnershipStore, store_get_ne _ _ (by decide)]
-  native_decide
+  simp
 
 theorem evalExpr_transferOwnership_owner (evm : EVM.State) (I : ExecutionEnv) :
     evalExpr? config { contract := contract, locals := transferOwnershipStore I } evm
@@ -266,91 +264,87 @@ theorem ownable2StepDecode_transferOwnership_none_huge {I : ExecutionEnv}
   simpa [addr] using
     decodeCalldata_address_none_huge (cd := I.calldata) (x := "newOwner") hbig
 
-set_option maxHeartbeats 500000 in
-theorem ownable2StepDecodeAddressOk530 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork ownable2StepBenchBytecode ee g s0 ⟨530⟩
-        (⟨4⟩ :: UInt256.ofNat ee.calldata.size :: ret :: R) mem aw rdata acc k C)
-    (hsltval : UInt256.slt (UInt256.sub (UInt256.ofNat ee.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨0⟩)
-    (hcanon : (calldataWord ee.calldata 4).toNat < EVM.addressModulus)
-    (hret : (D_J ownable2StepBenchBytecode 0).contains ret = true)
-    (hov : R.length + 12 ≤ 1024) :
-    ∃ k' C', RD fork ownable2StepBenchBytecode ee g s0 ret (calldataWord ee.calldata 4 :: R)
-      mem aw rdata acc k' C' := by
-  have hclean : UInt256.eq (calldataWord ee.calldata 4)
-      (UInt256.land (calldataWord ee.calldata 4) solcAddrMask) = ⟨1⟩ :=
-    solcAddrCanon_eq hcanon
-  have hclean' : UInt256.eq
-        (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-        (UInt256.land
-          (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨1⟩ := by
-    simpa [calldataWord, solcAddrMask] using! hclean
-  exact ⟨_, _, evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨546⟩,
-    jumpiT (by rw [hsltval]; decide) (by jump_dest),
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨568⟩, jumpiT (by rw [hclean']; decide) (by jump_dest),
-    jumpdest, swap4, swap3, pop, pop, pop, jump hret ]⟩
+/-- Static mode: block 283 runs up to the `_pendingOwner` `SSTORE` and halts there. -/
+theorem ownable2StepSetPendingStatic283 {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 : UInt256}
+    {R : List UInt256}
+    (h : RD fork ownable2StepBenchBytecode ee g s0 (UInt256.ofNat 283) (x0 :: R) mem aw rdata σ
+      k C)
+    (hperm : ee.perm = false) (hov : R.length + 7 ≤ 1024) :
+    RDstatic fork ownable2StepBenchBytecode g s0 := by
+  have d0 := Examples.OpenZeppelinBench.Ownable2Step.Bytecode.decodes_code (t := 283) rfl
+  have r1 := h.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push1 (UInt256.ofNat 1) d1.head (by evm_ov)
+  have d2 := d1.next 2 rfl
+  have r3 := r2.dup1 d2.head (by evm_ov)
+  have d3 := d2.next 1 rfl
+  obtain ⟨_, _, r4⟩ := RD.sload r3 d3.head (by evm_ov)
+  have d4 := d3.next 1 rfl
+  have r5 := r4.push1 (UInt256.ofNat 1) d4.head (by evm_ov)
+  have d5 := d4.next 2 rfl
+  have r6 := r5.push1 (UInt256.ofNat 1) d5.head (by evm_ov)
+  have d6 := d5.next 2 rfl
+  have r7 := r6.push1 (UInt256.ofNat 160) d6.head (by evm_ov)
+  have d7 := d6.next 2 rfl
+  have r8 := r7.shl d7.head (by evm_ov)
+  have d8 := d7.next 1 rfl
+  have r9 := r8.sub d8.head (by evm_ov)
+  have d9 := d8.next 1 rfl
+  have r10 := r9.dup4 d9.head (by evm_ov)
+  have d10 := d9.next 1 rfl
+  have r11 := r10.and d10.head (by evm_ov)
+  have d11 := d10.next 1 rfl
+  have r12 := r11.push1 (UInt256.ofNat 1) d11.head (by evm_ov)
+  have d12 := d11.next 2 rfl
+  have r13 := r12.push1 (UInt256.ofNat 1) d12.head (by evm_ov)
+  have d13 := d12.next 2 rfl
+  have r14 := r13.push1 (UInt256.ofNat 160) d13.head (by evm_ov)
+  have d14 := d13.next 2 rfl
+  have r15 := r14.shl d14.head (by evm_ov)
+  have d15 := d14.next 1 rfl
+  have r16 := r15.sub d15.head (by evm_ov)
+  have d16 := d15.next 1 rfl
+  have r17 := r16.not d16.head (by evm_ov)
+  have d17 := d16.next 1 rfl
+  have r18 := r17.swap1 d17.head (by evm_ov)
+  have d18 := d17.next 1 rfl
+  have r19 := r18.swap2 d18.head (by evm_ov)
+  have d19 := d18.next 1 rfl
+  have r20 := r19.and d19.head (by evm_ov)
+  have d20 := d19.next 1 rfl
+  have r21 := r20.dup2 d20.head (by evm_ov)
+  have d21 := d20.next 1 rfl
+  have r22 := r21.or d21.head (by evm_ov)
+  have d22 := d21.next 1 rfl
+  have r23 := r22.swap1 d22.head (by evm_ov)
+  have d23 := d22.next 1 rfl
+  have r24 := r23.swap2 d23.head (by evm_ov)
+  have d24 := d23.next 1 rfl
+  exact RD.sstoreStatic r24 hperm d24.head (by evm_ov)
 
-theorem ownable2StepDecodeAddressLenRevert530 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {ret : UInt256} {R : List UInt256}
-    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork ownable2StepBenchBytecode ee g s0 ⟨530⟩
-        (⟨4⟩ :: UInt256.ofNat ee.calldata.size :: ret :: R) mem aw rdata acc k C)
-    (hsltval : UInt256.slt (UInt256.sub (UInt256.ofNat ee.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨1⟩)
-    (hov : R.length + 10 ≤ 1024) :
-    RDrev fork ownable2StepBenchBytecode g s0 :=
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨546⟩,
-    jumpiNT (by rw [hsltval]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by
-      have hR : R.length ≤ 1024 - 10 := Nat.le_sub_of_add_le hov
-      simp only [List.length_cons]
-      omega) ]
-
-set_option maxHeartbeats 300000 in
-theorem ownable2StepDecodeAddressNoncanonRevert530 {g : Sat256} {s0 : State}
-    {ee : ExecutionEnv} {k C : ℕ} {ret : UInt256} {R : List UInt256}
-    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork ownable2StepBenchBytecode ee g s0 ⟨530⟩
-        (⟨4⟩ :: UInt256.ofNat ee.calldata.size :: ret :: R) mem aw rdata acc k C)
-    (hsltval : UInt256.slt (UInt256.sub (UInt256.ofNat ee.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨0⟩)
-    (hnc : UInt256.eq (calldataWord ee.calldata 4)
-        (UInt256.land (calldataWord ee.calldata 4) solcAddrMask) = ⟨0⟩)
-    (hov : R.length + 12 ≤ 1024) :
-    RDrev fork ownable2StepBenchBytecode g s0 :=
-  have hnc' : UInt256.eq
-        (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-        (UInt256.land
-          (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨0⟩ := by
-    simpa [calldataWord, solcAddrMask] using! hnc
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨546⟩,
-    jumpiT (by rw [hsltval]; decide) (by jump_dest),
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨568⟩, jumpiNT (by rw [hnc']),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-theorem ownable2StepTransferOwnershipX_toDecoder {σ A I} {g : Sat256}
+/-- The address decoder (blocks 164, 530, 546) on calldata that is long enough. -/
+theorem ownable2StepTransferOwnershipX_toCheck {σ A I} {g : Sat256}
     {sel : UInt256}
+    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hreach : ∃ k C, RD fork ownable2StepBenchBytecode I g
       (initState σ g A I) ⟨164⟩ [sel] solcFreePtrMem (UInt256.ofNat 3)
       ByteArray.empty σ k C) :
-    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) ⟨530⟩
-      [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨178⟩, ⟨97⟩, sel]
+    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) (UInt256.ofNat 546)
+      [⟨0⟩, UInt256.ofNat 4, UInt256.ofNat I.calldata.size, UInt256.ofNat 178,
+        UInt256.ofNat 97, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
+      ⟨0⟩ :=
+    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
   obtain ⟨_, _, rd164⟩ := hreach
-  exact ⟨_, _, evm_run rd164 with [
-    jumpdest, push2 ⟨97⟩, push2 ⟨178⟩, calldatasize, push1 ⟨4⟩, push2 ⟨530⟩,
-    jump (by jump_dest) ]⟩
+  have r530 := ownable2StepBench_block_164 (by rd_stack) rd164
+  exact ⟨_, _, ownable2StepBench_block_530_taken (by rd_stack)
+    (by
+      show UInt256.isZero (UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩)
+        ⟨32⟩) ≠ _
+      rw [hslt]; decide) r530⟩
 
 theorem ownable2StepTransferOwnershipX_decoded {σ A I} {g : Sat256}
     {sel : UInt256}
@@ -360,18 +354,17 @@ theorem ownable2StepTransferOwnershipX_decoded {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork ownable2StepBenchBytecode I g
       (initState σ g A I) ⟨164⟩ [sel] solcFreePtrMem (UInt256.ofNat 3)
       ByteArray.empty σ k C) :
-    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) ⟨178⟩
-      [transferOwnershipNewOwnerWord I, ⟨97⟩, sel]
+    ∃ k C, RD fork ownable2StepBenchBytecode I g (initState σ g A I) (UInt256.ofNat 178)
+      [transferOwnershipNewOwnerWord I, UInt256.ofNat 97, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
-  obtain ⟨_, _, rd530⟩ := ownable2StepTransferOwnershipX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hreach
-  simpa [transferOwnershipNewOwnerWord, calldataWord] using
-    ownable2StepDecodeAddressOk530 (R := [⟨97⟩, sel]) rd530 hslt hcanon
-      (by jump_dest) (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r546⟩ := ownable2StepTransferOwnershipX_toCheck hsz36 hsize hszhi hreach
+  have r568 := ownable2StepBench_block_546_taken (by rd_stack)
+    (by
+      rw [ownable2StepMask_eq]
+      show UInt256.eq (transferOwnershipNewOwnerWord I)
+        (UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask) ≠ _
+      rw [solcAddrCanon_eq hcanon]; decide) r546
+  exact ⟨_, _, ownable2StepBench_block_568 (by rd_stack) (by jump_dest) r568⟩
 
 theorem ownable2StepTransferOwnershipX_decodeRevert_short {σ A I}
     {g : Sat256} {sel : UInt256}
@@ -384,11 +377,14 @@ theorem ownable2StepTransferOwnershipX_decodeRevert_short {σ A I}
   have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
       ⟨1⟩ :=
     solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
-  obtain ⟨_, _, rd530⟩ := ownable2StepTransferOwnershipX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hreach
-  exact ownable2StepDecodeAddressLenRevert530 (R := [⟨97⟩, sel]) rd530 hslt
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, rd164⟩ := hreach
+  have r530 := ownable2StepBench_block_164 (by rd_stack) rd164
+  have r543 := ownable2StepBench_block_530_fallthrough (by rd_stack)
+    (by
+      show UInt256.isZero (UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩)
+        ⟨32⟩) = _
+      rw [hslt]; decide) r530
+  exact ownable2StepBench_block_543 (by rd_stack) r543
 
 theorem ownable2StepTransferOwnershipX_decodeRevert_huge {σ A I}
     {g : Sat256} {sel : UInt256}
@@ -400,11 +396,14 @@ theorem ownable2StepTransferOwnershipX_decodeRevert_huge {σ A I}
   have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
       ⟨1⟩ :=
     solcDecodeLenCheckHuge_4_32 hbig hsize
-  obtain ⟨_, _, rd530⟩ := ownable2StepTransferOwnershipX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hreach
-  exact ownable2StepDecodeAddressLenRevert530 (R := [⟨97⟩, sel]) rd530 hslt
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, rd164⟩ := hreach
+  have r530 := ownable2StepBench_block_164 (by rd_stack) rd164
+  have r543 := ownable2StepBench_block_530_fallthrough (by rd_stack)
+    (by
+      show UInt256.isZero (UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩)
+        ⟨32⟩) = _
+      rw [hslt]; decide) r530
+  exact ownable2StepBench_block_543 (by rd_stack) r543
 
 theorem ownable2StepTransferOwnershipX_decodeRevert_noncanon {σ A I}
     {g : Sat256} {sel : UInt256}
@@ -416,17 +415,17 @@ theorem ownable2StepTransferOwnershipX_decodeRevert_noncanon {σ A I}
       (initState σ g A I) ⟨164⟩ [sel] solcFreePtrMem (UInt256.ofNat 3)
       ByteArray.empty σ k C) :
     RDrev fork ownable2StepBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ =
-      ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
-  obtain ⟨_, _, rd530⟩ := ownable2StepTransferOwnershipX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hreach
-  exact ownable2StepDecodeAddressNoncanonRevert530 (R := [⟨97⟩, sel]) rd530 hslt
-    (by simpa [transferOwnershipNewOwnerWord] using hnc)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r546⟩ := ownable2StepTransferOwnershipX_toCheck hsz36 hsize hszhi hreach
+  have r565 := ownable2StepBench_block_546_fallthrough (by rd_stack)
+    (by
+      rw [ownable2StepMask_eq]
+      show UInt256.eq (transferOwnershipNewOwnerWord I)
+        (UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask) = _
+      rw [hnc]; rfl) r546
+  exact ownable2StepBench_block_565 (by rd_stack) r565
 
-set_option maxHeartbeats 1000000 in
+/-- The `transferOwnership` success path: with write permission the run returns; in static mode
+    it halts at the `_pendingOwner` `SSTORE`. -/
 theorem ownable2StepX_transferOwnership_success {σ A I} {g : Sat256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -442,86 +441,26 @@ theorem ownable2StepX_transferOwnership_success {σ A I} {g : Sat256}
   obtain ⟨_, _, rd178⟩ := ownable2StepTransferOwnershipX_decoded
     (σ := σ) (A := A) (g := g)
     (sel := ownable2StepSelWord I) hsz36 hsize hszhi hcanon hreach
-  have rd275 := evm_run rd178 with [jumpdest, push2 ⟨275⟩, jump (by jump_dest)]
-  have rd387 := evm_run rd275 with [jumpdest, push2 ⟨283⟩, push2 ⟨387⟩,
-    jump (by jump_dest)]
-  obtain ⟨_, _, rd283⟩ := RD.ownable2StepOnlyOwnerPass
-    (ret := ⟨283⟩) (R := [transferOwnershipNewOwnerWord I, ⟨97⟩, ownable2StepSelWord I])
-    rd387 (by simpa [ownable2StepOnlyOwnerWord, transferOwnershipOwnerWord] using howner)
-    (by jump_dest) (by evm_ov)
-  have rd287 := evm_run rd283 with [jumpdest, push1 ⟨1⟩, dup1]
-  obtain ⟨_, _, rd288₀⟩ := rd287.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd288⟩ : ∃ k C, RD fork ownable2StepBenchBytecode I g
-      (initState σ g A I) ⟨288⟩
-      [transferOwnershipPendingOwnerWord σ I, ⟨1⟩, transferOwnershipNewOwnerWord I, ⟨97⟩,
-        ownable2StepSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [transferOwnershipPendingOwnerWord] using! rd288₀⟩
-  have rd311₀ := evm_run rd288 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and, push1 ⟨1⟩,
-    push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, not, swap1, swap2, and, dup2]
-  have rd312₀ := RD.or rd311₀ (by decide) (by evm_ov)
-  have hset :
-      UInt256.lor
-          (UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask)
-          (UInt256.land (transferOwnershipPendingOwnerWord σ I) (UInt256.lnot solcAddrMask)) =
-        transferOwnershipSetPendingWord σ I := by
-    unfold transferOwnershipSetPendingWord ownable2StepSetAddressWord
-    exact u256_lor_comm
-      (UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask)
-      (UInt256.land (transferOwnershipPendingOwnerWord σ I) (UInt256.lnot solcAddrMask))
-  have rd312 := rd312₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask by decide] at rd312
-  rw [hset] at rd312
-  have rd314 := evm_run rd312 with [swap1, swap2]
+  have rd275 := ownable2StepBench_block_178 (by rd_stack) rd178
+  have rd387 := ownable2StepBench_block_275 (by rd_stack) rd275
+  obtain ⟨_, _, rd283⟩ := ownable2StepOnlyOwnerPass rd387 howner (by jump_dest) (by rd_stack)
   by_cases hp : I.perm = true
   swap
   · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd314.sstoreStatic hpf (by decide) (by evm_ov)⟩
+    exact Or.inr ⟨hpf, ownable2StepSetPendingStatic283 rd283 hpf (by rd_stack)⟩
   refine Or.inl ⟨hp, ?_⟩
-  obtain ⟨_, _, rd315₀⟩ := rd314.sstore hp (by decide) (by evm_ov)
-  obtain ⟨_, _, rd315⟩ : ∃ k C, RD fork ownable2StepBenchBytecode I g
-      (initState σ g A I) ⟨315⟩
-      [UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask,
-        transferOwnershipNewOwnerWord I, ⟨97⟩, ownable2StepSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-      (transferOwnershipAfterPendingMap σ I) k C := by
-    exact ⟨_, _, by simpa [transferOwnershipAfterPendingMap] using! rd315₀⟩
-  let σp := transferOwnershipAfterPendingMap σ I
-  have rd319 := evm_run rd315 with [push2 ⟨331⟩, push0]
-  obtain ⟨_, _, rd320₀⟩ := rd319.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd320⟩ : ∃ k C, RD fork ownable2StepBenchBytecode I g
-      (initState σ g A I) ⟨320⟩
-      [transferOwnershipOwnerWordAfterPending σ I, ⟨331⟩,
-        UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask,
-        transferOwnershipNewOwnerWord I, ⟨97⟩, ownable2StepSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty (σp) k C := by
-    exact ⟨_, _, by simpa [σp, transferOwnershipOwnerWordAfterPending] using! rd320₀⟩
-  have rd331 := evm_run rd320 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, swap1,
-    jump (by jump_dest)]
-  have rd341 := evm_run rd331 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and]
-  have rd374 := rd341.pushConst
-    (⟨0x38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700⟩ :
-      UInt256)
-    (width := 32) (op := .PUSH32) (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd383₀ := evm_run rd374 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  have rd383 := rd383₀
-  rw [show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ by decide] at rd383
-  have rd385 := rd383.log3 0 (UInt256.ofNat 3) (by decide) hp mem_cost
-    (by decide) (by evm_ov)
-  have rd97 := evm_run rd385 with [pop, jump (by jump_dest)]
-  have rd98 := evm_run rd97 with [jumpdest]
-  exact rd98.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, rd331⟩ := ownable2StepBench_block_283 (by rd_stack) hp rd283
+  have rd97 := ownable2StepBench_block_331 (by rd_stack) hp (by jump_dest) rd331
+  have r := ownable2StepBench_block_97 (by rd_stack) rd97
+  rw [ownable2StepMask_eq] at r
+  have hmap : transferOwnershipAfterPendingMap σ I = sstoreAccountMap I.codeOwner σ
+      (UInt256.ofNat 1) (UInt256.lor (UInt256.land (transferOwnershipNewOwnerWord I) solcAddrMask)
+        (UInt256.land (transferOwnershipPendingOwnerWord σ I) (UInt256.lnot solcAddrMask))) := by
+    unfold transferOwnershipAfterPendingMap transferOwnershipSetPendingWord
+      ownable2StepSetAddressWord
+    rw [u256_lor_comm]; rfl
+  rw [hmap]
+  exact r
 
 theorem ownable2StepX_transferOwnership_revert_owner {σ A I} {g : Sat256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -536,13 +475,9 @@ theorem ownable2StepX_transferOwnership_revert_owner {σ A I} {g : Sat256}
   obtain ⟨_, _, rd178⟩ := ownable2StepTransferOwnershipX_decoded
     (σ := σ) (A := A) (g := g)
     (sel := ownable2StepSelWord I) hsz36 hsize hszhi hcanon hreach
-  have rd275 := evm_run rd178 with [jumpdest, push2 ⟨275⟩, jump (by jump_dest)]
-  have rd387 := evm_run rd275 with [jumpdest, push2 ⟨283⟩, push2 ⟨387⟩,
-    jump (by jump_dest)]
-  exact RD.ownable2StepOnlyOwnerRevert
-    (ret := ⟨283⟩) (R := [transferOwnershipNewOwnerWord I, ⟨97⟩, ownable2StepSelWord I])
-    rd387 (by simpa [ownable2StepOnlyOwnerWord, transferOwnershipOwnerWord] using howner)
-    (by evm_ov)
+  have rd275 := ownable2StepBench_block_178 (by rd_stack) rd178
+  have rd387 := ownable2StepBench_block_275 (by rd_stack) rd275
+  exact ownable2StepOnlyOwnerRevert rd387 howner (by rd_stack)
 
 theorem ownable2StepTransferOwnershipBody {σ A I}
     {g : UInt256}
@@ -582,7 +517,9 @@ theorem ownable2StepTransferOwnershipBody {σ A I}
                   simp [evmS, initState, transferOwnershipAfterPendingMap,
                     transferOwnershipSetPendingWord, transferOwnershipPendingOwnerWord,
                     Stele.EVM.storageLoad, State.lookupAccount, Account.lookupStorage])
-                (returnEquiv.fallthrough rfl rfl (by native_decide))
+                (returnEquiv.fallthrough rfl rfl (by
+                  simp [transferOwnershipTransition, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+                    abiTupleHeadSize?]; rfl))
           · have hpf : I.perm = false := by simpa using hperm
             have hbody := ownable2StepTransferOwnershipBodyStatic (fork := fork) evmS I
               (by simp only [evmS, initState]; exact hwv) hownerStele hcanon
