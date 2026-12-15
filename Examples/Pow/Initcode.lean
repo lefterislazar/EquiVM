@@ -2,12 +2,14 @@ import Examples.Pow.Spec
 import Stele.Semantics
 import Ethereum.Semantics
 import Examples.Pow.Bytecode
+import Examples.Pow.CreationBytecode
 
 /-! The hand-assembled initcode and its facts. -/
 
 open Stele Ethereum Ethereum.EVM
 
-/-- Minimal empty-constructor initcode that copies and returns `powBytecode`. -/
+/-- Minimal empty-constructor initcode that copies and returns `powBytecode`: the bytes of
+    `creation.hex`, listed with their disassembly in `CreationBytecode.lean`, followed by the
+    runtime. -/
 def powInitcode : ByteArray :=
-  ⟨#[0x61, 0x01, 0x22, 0x60, 0x0c, 0x5f, 0x39, 0x61, 0x01, 0x22, 0x5f, 0xf3]⟩
-    ++ powBytecode
+  powCreationBytecode ++ powBytecode
