@@ -1,6 +1,8 @@
 import Reasoning.Storage
 import Examples.CtorStore.Bytecode
 import Examples.CtorStore.Initcode
+import Examples.CtorStore.RuntimeBlocks
+import Examples.CtorStore.CreationBlocks
 import Reasoning.Memory
 import Reasoning.Solc
 import Reasoning.Dispatch
@@ -28,25 +30,14 @@ theorem ctorStoreDispatch_none (cd : ByteArray) :
   rw [dispatchMsg_eq_dispatchList CtorStore.contract cd (by rfl)]
   rfl
 
-set_option maxHeartbeats 400000 in
+open ctorStoreBlocks in
+/-- The runtime is one block: store the free pointer and revert. -/
 theorem ctorStoreRuntimeRevert {σ A I} {g : Sat256}
     (hcode : I.code = ctorStoreRuntimeBytecode) :
     RDrev fork ctorStoreRuntimeBytecode g (initState σ g A I) := by
-  set s0 := initState σ g A I with hs0
-  have rd0 :
-      RD fork ctorStoreRuntimeBytecode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0)
-        ByteArray.empty σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    push1 ⟨128⟩,
-    push1 ⟨64⟩,
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push0,
-    push0,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
+  have r0 : RD fork ctorStoreRuntimeBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  exact ctorStore_block_0 (by rd_stack) r0
 
 theorem ctorStoreRuntimeCorrect :
     runtimeRefinement ctorStoreConfig ctorStoreRuntimeBytecode CtorStore.contract := by
@@ -158,20 +149,20 @@ theorem ctorStoreDeployment_shape {args : List Value} {deployedInitcode : ByteAr
                 CtorStore.uint256, staticABIEncodedSize?, isDynamicABIType, encodeABIValue?, encodeABIWord?] at h
 
 theorem ctorStoreInitcode_size : ctorStoreInitcode.size = 28 := by
-  native_decide
+  decide +kernel
 
 theorem ctorStoreRuntime_size : ctorStoreRuntimeBytecode.size = 8 := by
-  native_decide
+  decide +kernel
 
 theorem ctorStoreRuntime_extract_all :
     ctorStoreRuntimeBytecode.extract 0 8 = ctorStoreRuntimeBytecode := by
   apply ByteArray.ext
   rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by native_decide)
+  exact Array.extract_eq_self_of_le (by decide +kernel)
 
 theorem ctorStoreInitcode_runtime_window :
     ctorStoreInitcode.extract 20 (20 + 8) = ctorStoreRuntimeBytecode := by
-  native_decide
+  decide +kernel
 
 theorem ctorStoreArgTail_extract (w : UInt256) :
     (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray).extract 28 (28 + 32)
@@ -240,7 +231,9 @@ theorem ctorStoreFinal_read (w : UInt256) :
     rw [extract_append_left _ _ _ _ (by rw [ctorStoreInitcode_size]),
       ctorStoreInitcode_runtime_window]]
 
-set_option maxHeartbeats 400000 in
+open ctorStoreCreationBlocks in
+/-- The initcode is one block: copy the argument word to memory, `SSTORE` it to slot 0, then
+    `CODECOPY` the runtime to memory 0 and `RETURN` it. -/
 theorem ctorStoreInitcodeRun {σ A I} {g : Sat256}
     (w : UInt256)
     (hcode : I.code = ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray)
@@ -249,51 +242,14 @@ theorem ctorStoreInitcodeRun {σ A I} {g : Sat256}
       (initState σ g A I)
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ w)
       ctorStoreRuntimeBytecode := by
-  set code := ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray with hcodeDef
-  set s0 := initState σ g A I with hs0
-  have rd0 :
-      RD fork code I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  have rdBeforeStore : RD fork code I g s0 ⟨9⟩ [⟨0⟩, w] (ctorStoreArgMem w) (UInt256.ofNat 1)
-      ByteArray.empty σ 7 24 := by
-    subst code
-    exact evm_run rd0 with [
-      raw push1 ⟨32⟩ (ctorStoreDecode0 _) (by evm_ov),
-      raw push1 ⟨28⟩ (by simpa using! ctorStoreDecode2 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw push0 (by simpa using! ctorStoreDecode4 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw codecopy 3 (ctorStoreArgMem w) (UInt256.ofNat 1)
-        (by simpa using! ctorStoreDecode5 ((EVM.Word.toBytesBE w).toByteArray))
-        mem_cost
-        rfl
-        (by decide) (by evm_ov),
-      raw push0 (by simpa using! ctorStoreDecode6 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-      raw mload 0 w (UInt256.ofNat 1)
-        (by simpa using! ctorStoreDecode7 ((EVM.Word.toBytesBE w).toByteArray))
-        mem_cost
-        (ctorStoreArgMem_mload w)
-        (by decide) (by evm_ov),
-      raw push0 (by simpa using! ctorStoreDecode8 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov)]
-  obtain ⟨k', C', rdAfterStore⟩ :=
-    rdBeforeStore.sstore hperm
-      (by simpa using ctorStoreDecode9 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov)
-  subst code
-  exact evm_run rdAfterStore with [
-    raw push1 ⟨8⟩ (by simpa using! ctorStoreDecode10 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push1 ⟨20⟩ (by simpa using! ctorStoreDecode12 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push0 (by simpa using! ctorStoreDecode14 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw codecopy 0 (ctorStoreReturnMem w) (UInt256.ofNat 1)
-      (by simpa using! ctorStoreDecode15 ((EVM.Word.toBytesBE w).toByteArray))
-      mem_cost
-      (ctorStoreRuntime_codecopy_mem w)
-      (by decide) (by evm_ov),
-    raw push1 ⟨8⟩ (by simpa using! ctorStoreDecode16 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw push0 (by simpa using! ctorStoreDecode18 ((EVM.Word.toBytesBE w).toByteArray)) (by evm_ov),
-    raw ret 0 ctorStoreRuntimeBytecode
-      (by simpa using! ctorStoreDecode19 ((EVM.Word.toBytesBE w).toByteArray))
-      mem_cost
-      (ctorStoreFinal_read w)
-      (by evm_ov)]
+  have r0 : RD fork (ctorStoreInitcode ++ (EVM.Word.toBytesBE w).toByteArray) I g
+      (initState σ g A I) ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
+    RD.initState hcode
+  have r := ctorStoreCreation_block_0 (by rd_stack) hperm r0
+  change RDret fork _ g _ (sstoreAccountMap I.codeOwner σ ⟨0⟩ (memLoad ⟨0⟩ (ctorStoreArgMem w)))
+    ((ctorStoreReturnMem w).readWithPadding 0 8) at r
+  rwa [show memLoad ⟨0⟩ (ctorStoreArgMem w) = w from ctorStoreArgMem_mload w,
+    ctorStoreFinal_read] at r
 
 /-! ## Constructor equivalence -/
 
