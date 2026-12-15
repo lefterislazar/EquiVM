@@ -14,8 +14,8 @@ namespace OpenZeppelinBench.AccessControl
 /-!
 # AccessControl `hasRole(bytes32,address)` proof
 
-Phase-1 worker file for the external wrapper at pc 254 and the nested `_roles` mapping read at
-pc 451.
+The external wrapper at pc 254, the shared decoder at pc 922 and the nested `_roles` mapping
+read at pc 451.
 -/
 
 abbrev hasRoleRoleWord (I : ExecutionEnv) : UInt256 :=
@@ -212,202 +212,22 @@ theorem hasRoleRoleKeyValueToWord {I : ExecutionEnv} (hsz68 : 68 ≤ I.calldata.
     readBytes_at_toList I.calldata 4 (by omega) (by decide), ← byteArray_toList_eq I.calldata]
 
 
-def hasRoleBaseHashMem (role : UInt256) : ByteArray :=
-  twoWordHashMem role ⟨0⟩ solcFreePtrMem
+/-! ## EVM traces over the block summaries -/
 
-def hasRoleBaseSlot (role : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((hasRoleBaseHashMem role).readWithPadding 0 64)))
-
-def hasRoleAccountMem (role account : UInt256) : ByteArray :=
-  wordAt0Mem account (hasRoleBaseHashMem role)
-
-def hasRoleSlotHashMem (role account : UInt256) : ByteArray :=
-  wordAt32Mem (hasRoleBaseSlot role) (hasRoleAccountMem role account)
-
-def hasRoleReturnMem (role account val : UInt256) : ByteArray :=
-  (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))).write 0
-    (hasRoleSlotHashMem role account) 128 32
-
-theorem hasRoleBaseHashMem_size (role : UInt256) :
-    (hasRoleBaseHashMem role).size = 96 := by
-  unfold hasRoleBaseHashMem
-  exact twoWordHashMem_size_96 role ⟨0⟩ solcFreePtrMem_size
-
-theorem hasRoleSlotHashMem_size (role account : UInt256) :
-    (hasRoleSlotHashMem role account).size = 96 := by
-  unfold hasRoleSlotHashMem
-  apply wordAt32Mem_size_96
-  unfold hasRoleAccountMem
-  exact wordAt0Mem_size_96 account (hasRoleBaseHashMem_size role)
-
-theorem hasRoleBaseHashMem_read0_64 (role : UInt256) :
-    (hasRoleBaseHashMem role).readWithPadding 0 64 =
-      UInt256.toByteArray role ++ UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold hasRoleBaseHashMem
-  exact twoWordHashMem_read0_64 role ⟨0⟩ solcFreePtrMem_size
-
-theorem hasRoleSlotHashMem_read0_64 (role account : UInt256) :
-    (hasRoleSlotHashMem role account).readWithPadding 0 64 =
-      UInt256.toByteArray account ++ UInt256.toByteArray (hasRoleBaseSlot role) := by
-  change (twoWordHashMem account (hasRoleBaseSlot role)
-      (hasRoleBaseHashMem role)).readWithPadding 0 64 =
-    UInt256.toByteArray account ++ UInt256.toByteArray (hasRoleBaseSlot role)
-  exact twoWordHashMem_read0_64 account (hasRoleBaseSlot role)
-    (hasRoleBaseHashMem_size role)
-
-theorem hasRoleSlotHashMem_read64 (role account : UInt256) :
-    (hasRoleSlotHashMem role account).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  change (twoWordHashMem account (hasRoleBaseSlot role)
-      (hasRoleBaseHashMem role)).readWithPadding 64 32 =
-    UInt256.toByteArray ⟨128⟩
-  apply twoWordHashMem_read64
-  · exact hasRoleBaseHashMem_size role
-  · unfold hasRoleBaseHashMem
-    exact twoWordHashMem_read64 role ⟨0⟩ solcFreePtrMem_size
-      solcFreePtrMem_read64
-
-theorem hasRoleSlotHashMem_mload64 (role account : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (hasRoleSlotHashMem role account).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((hasRoleSlotHashMem role account).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [hasRoleSlotHashMem_size]; decide)
-    (hasRoleSlotHashMem_read64 role account)
-
-theorem hasRoleReturnMem_size (role account val : UInt256) :
-    (hasRoleReturnMem role account val).size = 160 := by
-  unfold hasRoleReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [hasRoleSlotHashMem_size]; omega)
-      (by rw [hasRoleSlotHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, hasRoleSlotHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem hasRoleReturnMem_read64 (role account val : UInt256) :
-    (hasRoleReturnMem role account val).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold hasRoleReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [hasRoleSlotHashMem_size]; omega)
-      (by rw [hasRoleSlotHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, hasRoleSlotHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, hasRoleSlotHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [hasRoleSlotHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [hasRoleSlotHashMem_size]),
-    hasRoleSlotHashMem_read64]
-
-theorem hasRoleReturnMem_mload64 (role account val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (hasRoleReturnMem role account val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((hasRoleReturnMem role account val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [hasRoleReturnMem_size]; decide)
-    (hasRoleReturnMem_read64 role account val)
-
-theorem hasRoleReturnMem_read128 (role account val : UInt256) :
-    (hasRoleReturnMem role account val).readWithPadding 128 32 =
-      UInt256.toByteArray (UInt256.isZero (UInt256.isZero val)) := by
-  unfold hasRoleReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [hasRoleSlotHashMem_size]; omega)
-      (by rw [hasRoleSlotHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, hasRoleSlotHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size])]
-  rw [extract_append_right_window
-      (hasRoleSlotHashMem role account ++
-        ByteArray.zeroes (128 - (hasRoleSlotHashMem role account).size))
-      (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))) 128 160 (by
-        rw [ByteArray.size_append, hasRoleSlotHashMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num])]
-  rw [ByteArray.size_append, hasRoleSlotHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))).size ≤ 32
-    rw [toByteArray_size])
-
-theorem hasRoleBaseKeccakSlot (I : ExecutionEnv) (hsz68 : 68 ≤ I.calldata.size) :
-    hasRoleBaseSlot (hasRoleRoleWord I) =
-      roleDataSlot (hasRoleRoleKey I) := by
-  unfold hasRoleBaseSlot roleDataSlot mapSlot
-  rw [hasRoleBaseHashMem_read0_64, hasRoleRoleKeyValueToWord hsz68]
-  exact mappingSlot_single (hasRoleRoleWord I) ⟨0⟩
-
-theorem hasRoleOuterKeccakSlot (I : ExecutionEnv)
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hcanonAccount : (hasRoleAccountWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((hasRoleSlotHashMem (hasRoleRoleWord I) (hasRoleAccountWord I))
-          |>.readWithPadding 0 64)))
-      = hasRoleSlot I := by
-  rw [hasRoleSlotHashMem_read0_64, hasRoleBaseKeccakSlot I hsz68]
-  unfold hasRoleSlot roleHasRoleSlot mapSlot
-  rw [keyValueToWord_address_of_canonical _ hcanonAccount]
-  exact mappingSlot_single (hasRoleAccountWord I)
-    (roleDataSlot (hasRoleRoleKey I))
-
+open accessControlBenchBlocks in
+/-- The external wrapper (block 254) enters the shared `(bytes32, address)` decoder. -/
 theorem accessControlHasRoleX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨254⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨922⟩
-        [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨268⟩, ⟨145⟩, sel]
+    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) (UInt256.ofNat 922)
+        [UInt256.ofNat 4, UInt256.ofNat I.calldata.size, UInt256.ofNat 268, UInt256.ofNat 145,
+          sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd⟩ := hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push2 ⟨145⟩, push2 ⟨268⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨922⟩, jump (by jump_dest) ]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  exact ⟨_, _, accessControlBench_block_254 (by rd_stack) r⟩
 
-theorem accessControlHasRoleX_decoded {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonAccount : (hasRoleAccountWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨254⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨451⟩
-        [hasRoleAccountWord I, hasRoleRoleWord I, ⟨145⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
-  have hclean : UInt256.eq (hasRoleAccountWord I)
-      (UInt256.land (hasRoleAccountWord I) solcAddrMask) = ⟨1⟩ :=
-    solcAddrCanon_eq hcanonAccount
-  obtain ⟨_, _, rd922⟩ := accessControlHasRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  exact ⟨_, _, evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, dup3, calldataload, swap2, pop, push1 ⟨32⟩, dup4, add,
-    calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    dup2, eq, push2 ⟨968⟩,
-    jumpiT (by
-      change UInt256.eq (hasRoleAccountWord I)
-          (UInt256.land (hasRoleAccountWord I)
-            (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) ≠ ⟨0⟩
-      rw [hmask, hclean]
-      decide) (by jump_dest),
-    jumpdest, dup1, swap2, pop, pop, swap3, pop, swap3, swap1, pop, jump (by jump_dest),
-    jumpdest, push2 ⟨451⟩, jump (by jump_dest) ]⟩
-
+open accessControlBenchBlocks in
 theorem accessControlX_hasRole {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -417,79 +237,21 @@ theorem accessControlX_hasRole {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork accessControlBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (hasRoleReturnWord σ I)) := by
-  obtain ⟨_, _, rd451⟩ := accessControlHasRoleX_decoded
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonAccount hreach
-  have hslot := hasRoleOuterKeccakSlot I hsz68 hcanonAccount
-  have rd465 := evm_run rd451 with [
-    jumpdest, push0, swap2, dup3,
-    raw mstore 0 (wordAt0Mem (hasRoleRoleWord I) solcFreePtrMem)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup3, dup2,
-    raw mstore 0 (hasRoleBaseHashMem (hasRoleRoleWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup5,
-    raw keccak256 0 (hasRoleBaseSlot (hasRoleRoleWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd485 := evm_run rd465 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap4, swap1, swap4, and, dup5,
-    raw mstore 0 (hasRoleAccountMem (hasRoleRoleWord I) (hasRoleAccountWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [solcAddrMask_clean_left hcanonAccount]
-        rfl)
-      (by decide) (by evm_ov),
-    swap2, swap1,
-    raw mstore 0 (hasRoleSlotHashMem (hasRoleRoleWord I) (hasRoleAccountWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    swap1,
-    raw keccak256 0 (hasRoleSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
-  obtain ⟨_, _, rd486⟩ := rd485.sload (by decide) (by evm_ov)
-  have hmaskComm : UInt256.land ⟨255⟩ (hasRoleStorageWord σ I) =
-      UInt256.land (hasRoleStorageWord σ I) ⟨255⟩ := by
-    exact u256_land_comm ⟨255⟩ (hasRoleStorageWord σ I)
-  have rd145 := evm_run rd486 with [
-    push1 ⟨255⟩, and, swap1, jump (by jump_dest) ]
-  have rd157 := evm_run rd145 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (hasRoleSlotHashMem_mload64 (hasRoleRoleWord I) (hasRoleAccountWord I))
-      (by decide) (by evm_ov),
-    swap1, iszero, iszero, dup2,
-    raw mstore 6 (hasRoleReturnMem (hasRoleRoleWord I) (hasRoleAccountWord I)
-        (hasRoleMaskedWord σ I))
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by
-        unfold hasRoleReturnMem hasRoleMaskedWord
-        rw [← hmaskComm]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add ]
-  simpa [hasRoleReturnWord, hasRoleMaskedWord, hmaskComm] using
-    (evm_run rd157 with [
-      jumpdest, push1 ⟨64⟩,
-      raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-        mem_cost
-        (hasRoleReturnMem_mload64 (hasRoleRoleWord I) (hasRoleAccountWord I)
-          (hasRoleMaskedWord σ I))
-        (by decide) (by evm_ov),
-      dup1, swap2, sub, swap1,
-      raw ret 0 (UInt256.toByteArray (hasRoleReturnWord σ I)) (by decide)
-        mem_cost
-        (by
-          rw [show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32
-            from by decide]
-          change (hasRoleReturnMem (hasRoleRoleWord I) (hasRoleAccountWord I)
-              (hasRoleMaskedWord σ I)).readWithPadding 128 32 =
-            UInt256.toByteArray (hasRoleReturnWord σ I)
-          rw [hasRoleReturnWord]
-          exact hasRoleReturnMem_read128 (hasRoleRoleWord I) (hasRoleAccountWord I)
-            (hasRoleMaskedWord σ I))
-        (by evm_ov) ])
+  obtain ⟨_, _, r922⟩ := accessControlHasRoleX_toDecoder (σ := σ) (A := A) (g := g) (sel := sel)
+    hreach
+  obtain ⟨_, _, r268⟩ := acDecode922 r922 (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize)
+    hcanonAccount (by jump_dest) (by rd_stack)
+  have r451 := accessControlBench_block_268 (by rd_stack) r268
+  obtain ⟨_, _, _, _, hm, r145⟩ := acHasRole451 r451 acMem_free hcanonAccount (by jump_dest)
+    (by rd_stack)
+  have hw : hasRoleStorageWord σ I =
+      acStore σ I.codeOwner (acRoleSlot (hasRoleRoleWord I) (hasRoleAccountWord I)) := by
+    rw [hasRoleStorageWord, hasRoleSlot, acRoleSlot_eq (hasRoleRoleKeyValueToWord hsz68)
+      (keyValueToWord_address_of_canonical _ hcanonAccount)]
+    rfl
+  rw [show hasRoleReturnWord σ I = UInt256.isZero (UInt256.isZero
+      (UInt256.land (hasRoleStorageWord σ I) ⟨255⟩)) from rfl, hw]
+  exact acReturnBool145 r145 hm (by rd_stack)
 
 theorem accessControlHasRoleX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -498,30 +260,20 @@ theorem accessControlHasRoleX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨254⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
-  obtain ⟨_, _, rd922⟩ := accessControlHasRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r922⟩ := accessControlHasRoleX_toDecoder (σ := σ) (A := A) (g := g) (sel := sel)
+    hreach
+  exact acDecode922Len r922 (solcDecodeLenCheckShort_4_64 hsz4 hshort hsize) (by rd_stack)
 
 theorem accessControlHasRoleX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (_hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨254⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_64 hbig hsize
-  obtain ⟨_, _, rd922⟩ := accessControlHasRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r922⟩ := accessControlHasRoleX_toDecoder (σ := σ) (A := A) (g := g) (sel := sel)
+    hreach
+  exact acDecode922Len r922 (solcDecodeLenCheckHuge_4_64 hbig hsize) (by rd_stack)
 
 theorem accessControlHasRoleX_noncanon_account {σ A I} {g : Sat256}
     {sel : UInt256}
@@ -533,25 +285,9 @@ theorem accessControlHasRoleX_noncanon_account {σ A I} {g : Sat256}
       (initState σ g A I) ⟨254⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
-  obtain ⟨_, _, rd922⟩ := accessControlHasRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, dup3, calldataload, swap2, pop, push1 ⟨32⟩, dup4, add,
-    calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    dup2, eq, push2 ⟨968⟩,
-    jumpiNT (by
-      change UInt256.eq (hasRoleAccountWord I)
-          (UInt256.land (hasRoleAccountWord I)
-            (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨0⟩
-      rw [hmask, hnc]),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r922⟩ := accessControlHasRoleX_toDecoder (σ := σ) (A := A) (g := g) (sel := sel)
+    hreach
+  exact acDecode922Noncanon r922 (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hnc (by rd_stack)
 
 theorem accessControlHasRoleBody {σ A I}
     {g : UInt256}

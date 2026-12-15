@@ -136,12 +136,6 @@ def transferFromAllowanceSlot (evm : EVM.State) (I : ExecutionEnv) : UInt256 :=
   allowanceSlot (.address (AccountAddress.ofNat (transferFromSenderWord I).toNat))
     (.address evm.executionEnv.source) (.int (Int.ofNat (transferFromIdWord I).toNat))
 
-def transferFromInvalidSenderSelectorWord : UInt256 :=
-  UInt256.shiftLeft ⟨0x01486a41⟩ ⟨231⟩
-
-def transferFromInvalidReceiverSelectorWord : UInt256 :=
-  UInt256.shiftLeft ⟨0x0b8bbd61⟩ ⟨228⟩
-
 def transferFromSenderBalanceSlot (I : ExecutionEnv) : UInt256 :=
   balanceSlot (.address (AccountAddress.ofNat (transferFromSenderWord I).toNat))
     (.int (Int.ofNat (transferFromIdWord I).toNat))
@@ -149,20 +143,6 @@ def transferFromSenderBalanceSlot (I : ExecutionEnv) : UInt256 :=
 def transferFromReceiverBalanceSlot (I : ExecutionEnv) : UInt256 :=
   balanceSlot (.address (AccountAddress.ofNat (transferFromReceiverWord I).toNat))
     (.int (Int.ofNat (transferFromIdWord I).toNat))
-
-theorem transferFromSenderBalanceKeccakSlot (I : ExecutionEnv)
-    (hcanonSender : (transferFromSenderWord I).toNat < EVM.addressModulus) :
-    transferOuterSlot (transferFromSenderWord I) (transferFromIdWord I) =
-      transferFromSenderBalanceSlot I := by
-  rw [transferOuterKeccakSlot _ _ hcanonSender]
-  rfl
-
-theorem transferFromReceiverBalanceKeccakSlot (I : ExecutionEnv)
-    (hcanonReceiver : (transferFromReceiverWord I).toNat < EVM.addressModulus) :
-    transferOuterSlot (transferFromReceiverWord I) (transferFromIdWord I) =
-      transferFromReceiverBalanceSlot I := by
-  rw [transferOuterKeccakSlot _ _ hcanonReceiver]
-  rfl
 
 abbrev transferFromCallerWord (I : ExecutionEnv) : UInt256 :=
   approveOwnerWord I
@@ -186,59 +166,6 @@ def transferFromOperatorSlotI (I : ExecutionEnv) : UInt256 :=
 def transferFromAllowanceSlotI (I : ExecutionEnv) : UInt256 :=
   allowanceSlot (.address (AccountAddress.ofNat (transferFromSenderWord I).toNat))
     (.address I.source) (.int (Int.ofNat (transferFromIdWord I).toNat))
-
-theorem transferFromOperatorKeccakSlot (I : ExecutionEnv)
-    (hcanonSender : (transferFromSenderWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        ((KEC ((isOperatorOuterHashMem (transferFromSenderWord I)
-          (transferFromCallerWord I)).readWithPadding 0 64)))) =
-      transferFromOperatorSlotI I := by
-  have hcallerKey : keyValueToWord (.address I.source) = transferFromCallerWord I := by
-    rw [← transferFromCaller_ofNat I]
-    exact keyValueToWord_address_of_canonical _
-      (transferFromCallerWord_canonical I)
-  have hinner :
-      isOperatorInnerSlot (transferFromSenderWord I) =
-        mapSlot (transferFromSenderWord I) ⟨1⟩ := by
-    unfold isOperatorInnerSlot mapSlot
-    rw [isOperatorInnerHashMem_read0_64]
-    exact mappingSlot_single (transferFromSenderWord I) ⟨1⟩
-  unfold transferFromOperatorSlotI operatorApprovalSlot mapSlot
-  rw [isOperatorOuterHashMem_read0_64, hinner,
-    keyValueToWord_address_of_canonical _ hcanonSender, hcallerKey]
-  exact mappingSlot_single (transferFromCallerWord I)
-    (mapSlot (transferFromSenderWord I) ⟨1⟩)
-
-theorem transferFromAllowanceKeccakSlot (I : ExecutionEnv)
-    (hcanonSender : (transferFromSenderWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        ((KEC ((approveIdHashMem (transferFromSenderWord I)
-          (transferFromCallerWord I) (transferFromIdWord I)).readWithPadding 0 64)))) =
-      transferFromAllowanceSlotI I := by
-  have hcallerKey : keyValueToWord (.address I.source) = transferFromCallerWord I := by
-    rw [← transferFromCaller_ofNat I]
-    exact keyValueToWord_address_of_canonical _
-      (transferFromCallerWord_canonical I)
-  have hownerSlot :
-      approveOwnerSlot (transferFromSenderWord I) =
-        mapSlot (transferFromSenderWord I) ⟨2⟩ := by
-    unfold approveOwnerSlot mapSlot
-    rw [approveOwnerHashMem_read0_64]
-    exact mappingSlot_single (transferFromSenderWord I) ⟨2⟩
-  have hspenderSlot :
-      approveSpenderSlot (transferFromSenderWord I) (transferFromCallerWord I) =
-        mapSlot (transferFromCallerWord I) (mapSlot (transferFromSenderWord I) ⟨2⟩) := by
-    unfold approveSpenderSlot mapSlot
-    rw [approveSpenderHashMem_read0_64, hownerSlot]
-    exact mappingSlot_single (transferFromCallerWord I)
-      (mapSlot (transferFromSenderWord I) ⟨2⟩)
-  unfold transferFromAllowanceSlotI allowanceSlot mapSlot
-  rw [approveIdHashMem_read0_64, hspenderSlot,
-    keyValueToWord_address_of_canonical _ hcanonSender, hcallerKey]
-  rw [keyValueToWord_uint256 (transferFromIdWord I)]
-  exact mappingSlot_single (transferFromIdWord I)
-    (mapSlot (transferFromCallerWord I) (mapSlot (transferFromSenderWord I) ⟨2⟩))
-
 
 theorem transferFromOperatorSlot_init {σ A I} {g : Sat256} :
     transferFromOperatorSlot (initState σ g A I) I =

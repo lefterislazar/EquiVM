@@ -23,7 +23,7 @@ abbrev defaultAdminRoleValue : Value :=
 
 theorem defaultAdminRole_zeroBytes :
     (List.replicate 32 0 : List UInt8) = EVM.Word.toBytesBE defaultAdminRoleWord := by
-  native_decide
+  decide +kernel
 
 theorem accessControlDefaultAdminRoleSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0xa2, 0x17, 0xfd, 0xdf]⟩) :
@@ -58,13 +58,8 @@ theorem accessControlDefaultAdminRoleBodyReturns (evm : EVM.State)
       rw [defaultAdminRoleValue, defaultAdminRole, defaultAdminRole_zeroBytes]
       simp [evalExpr?, pure])
 
-abbrev accessControlDefaultAdminRoleRetEnd : UInt256 :=
-  (⟨32⟩ : UInt256) + ⟨128⟩
-
-theorem accessControlDefaultAdminRoleSubRet32_toNat :
-    (UInt256.sub accessControlDefaultAdminRoleRetEnd ⟨128⟩).toNat = 32 := by
-  decide
-
+open accessControlBenchBlocks in
+/-- The getter (block 273) pushes the zero word and enters the `bytes32` return epilogue. -/
 theorem accessControlX_defaultAdminRole {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨273⟩ [accessControlSelWord I]
@@ -72,34 +67,8 @@ theorem accessControlX_defaultAdminRole {σ A I} {g : Sat256}
     RDret fork accessControlBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray defaultAdminRoleWord) := by
   obtain ⟨_, _, rd273⟩ := hreach
-  have rd200 := evm_run rd273 with [
-    jumpdest, push2 ⟨200⟩, push0, dup2, jump (by jump_dest) ]
-  have rd157 := evm_run rd200 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2,
-    raw mstore 6 (solcReturnMem defaultAdminRoleWord) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨157⟩, jump (by jump_dest) ]
-  exact evm_run rd157 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 defaultAdminRoleWord)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray defaultAdminRoleWord) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          accessControlDefaultAdminRoleSubRet32_toNat]
-        simpa using solcReturnMem_read128 defaultAdminRoleWord)
-      (by evm_ov) ]
+  exact acReturnWord200 (accessControlBench_block_273 (by rd_stack) rd273) acMem_free
+    (by rd_stack)
 
 theorem accessControlDefaultAdminRoleBody {σ A I}
     {g : UInt256}

@@ -1,6 +1,13 @@
 import Examples.OpenZeppelinBench.ERC6909.TransferFrom.Cases
 import Examples.OpenZeppelinBench.ERC6909.TransferFrom.Traces
 
+/-!
+# `transferFrom`: the body refinement
+
+Combines the source-level cases (`TransferFrom/Cases.lean`) with the EVM traces
+(`TransferFrom/Traces.lean`).
+-/
+
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
@@ -89,25 +96,26 @@ theorem erc6909TransferFromBodyCore
             intro hnz hz
             exact hnz ((accountAddress_ofNat_zero_iff hcanonReceiver).mp
               (by simpa [zeroAccountAddress] using hz))
+          obtain ⟨_, _, r556⟩ := erc6909TransferFromX_to556 hsz132 hsize hbig hcanonSender
+            hcanonReceiver hreach
           by_cases hsenderCaller : transferFromSenderWord I = transferFromCallerWord I
           · have hgate :=
               evalExpr_transferFrom_allowance_gate_false_sender evmS I
                 (by simp [evmS, initState]) hsenderCaller
+            obtain ⟨_, _, r637⟩ := erc6909TransferFromX_skipCaller_to637 hcanonSender
+              hsenderCaller r556
             by_cases hsenderZero : transferFromSenderWord I = ⟨0⟩
             · have hbody := erc6909TransferFromBodyRevertsNoAllowance_sender_zero (fork := fork) evmS I
                 (by simp only [evmS, initState]; exact hwv) hgate
                 (hsenderZeroAddr hsenderZero)
-              exact (erc6909TransferFromX_skipCaller_revert_sender_zero
-                  (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                  hcanonReceiver hsenderCaller hsenderZero hreach)
+              exact (erc6909TransferFrom637_senderZero r637 hsenderZero)
                 |>.reEquivExecutionRevert hcode hd hdec hbody
             · by_cases hreceiverZero : transferFromReceiverWord I = ⟨0⟩
               · have hbody := erc6909TransferFromBodyRevertsNoAllowance_receiver_zero (fork := fork) evmS I
                   (by simp only [evmS, initState]; exact hwv) hgate
                   (hsenderNZAddr hsenderZero) (hreceiverZeroAddr hreceiverZero)
-                exact (erc6909TransferFromX_skipCaller_revert_receiver_zero
-                    (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                    hcanonReceiver hsenderCaller hsenderZero hreceiverZero hreach)
+                exact (erc6909TransferFrom637_receiverZero r637 hcanonSender hsenderZero
+                    hreceiverZero)
                   |>.reEquivExecutionRevert hcode hd hdec hbody
               · by_cases henough :
                   (transferFromAmountWord I).toNat ≤
@@ -126,9 +134,8 @@ theorem erc6909TransferFromBodyCore
                         (hreceiverNZAddr hreceiverZero))
                       (by simpa [hTailSenderBalance] using henough)
                       (by simp only [evmS, initState]; exact hpf)
-                    exact (permSplit_false hpf (erc6909TransferFromX_skipCaller_afterDebit
-                        (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                        hcanonReceiver hsenderCaller hsenderZero hreceiverZero henough hreach))
+                    exact (erc6909TransferFrom637_static r637 erc6909Mem_free hcanonSender
+                        hcanonReceiver hsenderZero hreceiverZero henough hpf)
                       |>.reEquivStaticHalt hcode hd hdec hbody
                   by_cases hfit : transferFromTailReceiverCreditNat evmE I < UInt256.size
                   · have henoughS :
@@ -146,10 +153,8 @@ theorem erc6909TransferFromBodyCore
                         (transferFromStore I) I (transferFromStore_receiver I)
                         (hreceiverNZAddr hreceiverZero))
                       henoughS hfitS
-                    exact (erc6909TransferFromX_skipCaller_success
-                        (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm hcanonSender
-                        hcanonReceiver hsenderCaller hsenderZero hreceiverZero henough
-                        hfit hreach)
+                    exact (erc6909TransferFrom637_success r637 erc6909Mem_free hcanonSender
+                        hcanonReceiver hsenderZero hreceiverZero henough hfit hperm)
                       |>.reEquivExecutionGen hcode hd hdec hbody
                         (by simp [evmS, initState, transferFromTailPostState,
                           transferFromTailAfterSenderBalanceState, storageStore_accountMap])
@@ -168,10 +173,8 @@ theorem erc6909TransferFromBodyCore
                       (by simp only [evmS, initState]; exact hwv) hgate
                       (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero)
                       henoughS hoverS
-                    exact (erc6909TransferFromX_skipCaller_overflow
-                        (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm hcanonSender
-                        hcanonReceiver hsenderCaller hsenderZero hreceiverZero henough hover
-                        hreach)
+                    exact (erc6909TransferFrom637_overflow r637 erc6909Mem_free hcanonSender
+                        hcanonReceiver hsenderZero hreceiverZero henough hover hperm)
                       |>.reEquivExecutionRevert hcode hd hdec hbody
                 · have hlt :
                       (transferFromSenderBalanceWord evmE I).toNat <
@@ -184,9 +187,8 @@ theorem erc6909TransferFromBodyCore
                   have hbody := erc6909TransferFromBodyRevertsNoAllowance_insufficient (fork := fork) evmS I
                     (by simp only [evmS, initState]; exact hwv) hgate
                     (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero) hltS
-                  exact (erc6909TransferFromX_skipCaller_insufficient
-                      (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                      hcanonReceiver hsenderCaller hsenderZero hreceiverZero hlt hreach)
+                  exact (erc6909TransferFrom637_insufficient r637 hcanonSender hcanonReceiver
+                      hsenderZero hreceiverZero hlt)
                     |>.reEquivExecutionRevert hcode hd hdec hbody
           · have hsenderNeSource :
                 AccountAddress.ofNat (transferFromSenderWord I).toNat ≠ I.source := by
@@ -218,14 +220,14 @@ theorem erc6909TransferFromBodyCore
                   simpa [hAllowance] using hallowanceMax
                 have hallowanceMaxExpr :=
                   evalExpr_transferFrom_allowance_lt_max_false evmS I hallowanceMaxS
+                obtain ⟨_, _, _, _, hm, r637⟩ := erc6909TransferFromX_allowanceMax_to637
+                  hcanonSender hsenderCaller hopZero hallowanceMax r556
                 by_cases hsenderZero : transferFromSenderWord I = ⟨0⟩
                 · have hbody :=
                     erc6909TransferFromBodyRevertsAllowanceMax_sender_zero (fork := fork) evmS I
                       (by simp only [evmS, initState]; exact hwv) hgate
                       hallowanceMaxExpr (hsenderZeroAddr hsenderZero)
-                  exact (erc6909TransferFromX_operatorFalse_allowanceMax_revert_sender_zero
-                      (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                      hcanonReceiver hsenderCaller hopZero hallowanceMax hsenderZero hreach)
+                  exact (erc6909TransferFrom637_senderZero r637 hsenderZero)
                     |>.reEquivExecutionRevert hcode hd hdec hbody
                 · by_cases hreceiverZero : transferFromReceiverWord I = ⟨0⟩
                   · have hbody :=
@@ -233,10 +235,8 @@ theorem erc6909TransferFromBodyCore
                         (by simp only [evmS, initState]; exact hwv) hgate
                         hallowanceMaxExpr (hsenderNZAddr hsenderZero)
                         (hreceiverZeroAddr hreceiverZero)
-                    exact (erc6909TransferFromX_operatorFalse_allowanceMax_revert_receiver_zero
-                        (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                        hcanonReceiver hsenderCaller hopZero hallowanceMax hsenderZero
-                        hreceiverZero hreach)
+                    exact (erc6909TransferFrom637_receiverZero r637 hcanonSender hsenderZero
+                        hreceiverZero)
                       |>.reEquivExecutionRevert hcode hd hdec hbody
                   · by_cases henough :
                       (transferFromAmountWord I).toNat ≤
@@ -257,10 +257,8 @@ theorem erc6909TransferFromBodyCore
                             (hreceiverNZAddr hreceiverZero))
                           (by simpa [hTailSenderBalance] using henough)
                           (by simp only [evmS, initState]; exact hpf)
-                        exact (erc6909TransferFromX_operatorFalse_allowanceMax_static
-                            (g := Sat256.ofUInt256 g) hsz132 hsize hbig hpf
-                            hcanonSender hcanonReceiver hsenderCaller hopZero hallowanceMax
-                            hsenderZero hreceiverZero henough hreach)
+                        exact (erc6909TransferFrom637_static r637 hm hcanonSender hcanonReceiver
+                            hsenderZero hreceiverZero henough hpf)
                           |>.reEquivStaticHalt hcode hd hdec hbody
                       by_cases hfit :
                         transferFromTailReceiverCreditNat evmE I < UInt256.size
@@ -283,10 +281,8 @@ theorem erc6909TransferFromBodyCore
                             (transferFromStoreCurrentAllowance_receiver evmS I)
                             (hreceiverNZAddr hreceiverZero))
                           henoughS hfitS with ⟨cs, hbody⟩
-                        exact (erc6909TransferFromX_operatorFalse_allowanceMax_success
-                            (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm
-                            hcanonSender hcanonReceiver hsenderCaller hopZero hallowanceMax
-                            hsenderZero hreceiverZero henough hfit hreach)
+                        exact (erc6909TransferFrom637_success r637 hm hcanonSender hcanonReceiver
+                            hsenderZero hreceiverZero henough hfit hperm)
                           |>.reEquivExecutionGen hcode hd hdec hbody
                             (by simp [evmS, initState, transferFromTailPostState,
                               transferFromTailAfterSenderBalanceState, storageStore_accountMap])
@@ -307,10 +303,8 @@ theorem erc6909TransferFromBodyCore
                             (by simp only [evmS, initState]; exact hwv) hgate
                             hallowanceMaxExpr (hsenderNZAddr hsenderZero)
                             (hreceiverNZAddr hreceiverZero) henoughS hoverS
-                        exact (erc6909TransferFromX_operatorFalse_allowanceMax_overflow
-                            (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm
-                            hcanonSender hcanonReceiver hsenderCaller hopZero hallowanceMax
-                            hsenderZero hreceiverZero henough hover hreach)
+                        exact (erc6909TransferFrom637_overflow r637 hm hcanonSender hcanonReceiver
+                            hsenderZero hreceiverZero henough hover hperm)
                           |>.reEquivExecutionRevert hcode hd hdec hbody
                     · have hlt :
                           (transferFromSenderBalanceWord evmE I).toNat <
@@ -325,10 +319,8 @@ theorem erc6909TransferFromBodyCore
                           (by simp only [evmS, initState]; exact hwv) hgate
                           hallowanceMaxExpr (hsenderNZAddr hsenderZero)
                           (hreceiverNZAddr hreceiverZero) hltS
-                      exact (erc6909TransferFromX_operatorFalse_allowanceMax_insufficient
-                          (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                          hcanonReceiver hsenderCaller hopZero hallowanceMax hsenderZero
-                          hreceiverZero hlt hreach)
+                      exact (erc6909TransferFrom637_insufficient r637 hcanonSender
+                          hcanonReceiver hsenderZero hreceiverZero hlt)
                         |>.reEquivExecutionRevert hcode hd hdec hbody
               · have hallowanceNotMax :
                     (transferFromCurrentAllowanceWord evmE I).toNat < UInt256.size - 1 := by
@@ -353,19 +345,8 @@ theorem erc6909TransferFromBodyCore
                       (by simp only [evmS, initState]; exact hwv) hgate
                       hallowanceNotMaxExpr hallowanceEnoughS
                       (by simp only [evmS, initState]; exact hpf)
-                    obtain ⟨_, _, rd1193⟩ :=
-                      erc6909TransferFromX_operatorFalse_afterAllowanceLoad
-                        (σ := σ)
-                        (A := A) (g := Sat256.ofUInt256 g)
-                        (sel := erc6909SelWord I) hsz132 hsize hbig hcanonSender
-                        hcanonReceiver hsenderCaller hopZero hreach
-                    exact (permSplit_false hpf
-                        (erc6909TransferFromX_from1193_allowanceDebit_to661_base
-                          (σ := σ) (A := A) (g := Sat256.ofUInt256 g)
-                          (sel := erc6909SelWord I)
-                          (base := transferFromOperatorAllowanceScratchMem I)
-                          (transferFromOperatorAllowanceScratchMem_size I) hcanonSender
-                          hallowanceNotMax hallowanceEnough rd1193))
+                    exact (erc6909TransferFromX_allowanceDebit_static hcanonSender hsenderCaller
+                        hopZero hallowanceNotMax hallowanceEnough hpf r556)
                       |>.reEquivStaticHalt hcode hd hdec hbody
                   let σAllowance := sstoreAccountMap I.codeOwner σ
                     (transferFromAllowanceSlotI I) (transferFromAllowanceDebitWord evmE I)
@@ -396,37 +377,15 @@ theorem erc6909TransferFromBodyCore
                       transferFromReceiverCreditNat, transferFromTailReceiverCreditNat,
                       transferFromReceiverBalanceWord, transferFromTailReceiverBalanceWord,
                       transferFromAfterAllowance_codeOwner]
-                  have hbase := transferFromOperatorAllowanceScratchMem_size I
-                  have hread64 := transferFromOperatorAllowanceScratchMem_read64 I
-                  obtain ⟨_, _, rd1193⟩ :=
-                    erc6909TransferFromX_operatorFalse_afterAllowanceLoad
-                      (σ := σ)
-                      (A := A) (g := Sat256.ofUInt256 g)
-                      (sel := erc6909SelWord I) hsz132 hsize hbig hcanonSender
-                      hcanonReceiver hsenderCaller hopZero hreach
-                  obtain ⟨_, _, rd661⟩ := permSplit_true hperm <|
-                    erc6909TransferFromX_from1193_allowanceDebit_to661_base
-                      (σ := σ)
-                      (A := A) (g := Sat256.ofUInt256 g)
-                      (sel := erc6909SelWord I)
-                      (base := transferFromOperatorAllowanceScratchMem I)
-                      hbase hcanonSender hallowanceNotMax hallowanceEnough rd1193
+                  obtain ⟨_, _, _, _, hm, r637⟩ := erc6909TransferFromX_allowanceDebit_to637
+                    hcanonSender hsenderCaller hopZero hallowanceNotMax hallowanceEnough hperm r556
                   by_cases hsenderZero : transferFromSenderWord I = ⟨0⟩
                   · have hbody :=
                       erc6909TransferFromBodyRevertsAllowance_sender_zero (fork := fork) (hperm := by assumption) evmS I
                         (by simp only [evmS, initState]; exact hwv) hgate
                         hallowanceNotMaxExpr hallowanceEnoughS
                         (hsenderZeroAddr hsenderZero)
-                    exact (erc6909TransferFromX_from661_revert_sender_zero_base
-                        (σ := σ)
-                        (σcur := σAllowance) (A := A)
-                        (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                        (base := transferFromAllowanceScratchMem
-                          (transferFromOperatorAllowanceScratchMem I) I)
-                        (transferFromAllowanceScratchMem_size I hbase)
-                        (transferFromAllowanceScratchMem_read64 I hbase hread64)
-                        hsenderZero
-                        (by simpa [evmE, σAllowance] using rd661))
+                    exact (erc6909TransferFrom637_senderZero r637 hsenderZero)
                       |>.reEquivExecutionRevert hcode hd hdec hbody
                   · by_cases hreceiverZero : transferFromReceiverWord I = ⟨0⟩
                     · have hbody :=
@@ -434,26 +393,10 @@ theorem erc6909TransferFromBodyCore
                           (by simp only [evmS, initState]; exact hwv) hgate
                           hallowanceNotMaxExpr hallowanceEnoughS
                           (hsenderNZAddr hsenderZero) (hreceiverZeroAddr hreceiverZero)
-                      exact (erc6909TransferFromX_from661_revert_receiver_zero_base
-                          (σ := σ)
-                          (σcur := σAllowance) (A := A)
-                          (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                          (base := transferFromAllowanceScratchMem
-                            (transferFromOperatorAllowanceScratchMem I) I)
-                          (transferFromAllowanceScratchMem_size I hbase)
-                          (transferFromAllowanceScratchMem_read64 I hbase hread64)
-                          hcanonSender hsenderZero hreceiverZero
-                          (by simpa [evmE, σAllowance] using rd661))
+                      exact (erc6909TransferFrom637_receiverZero r637 hcanonSender hsenderZero
+                          hreceiverZero)
                         |>.reEquivExecutionRevert hcode hd hdec hbody
-                    · obtain ⟨_, _, rd1323⟩ := erc6909TransferFromX_from661_toUpdateHelper_base
-                        (σ := σ)
-                        (σcur := σAllowance) (A := A)
-                        (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                        (base := transferFromAllowanceScratchMem
-                          (transferFromOperatorAllowanceScratchMem I) I)
-                        hcanonSender hcanonReceiver hsenderZero hreceiverZero
-                        (by simpa [evmE, σAllowance] using rd661)
-                      by_cases hbalanceEnough :
+                    · by_cases hbalanceEnough :
                           (transferFromAmountWord I).toNat ≤
                             (transferFromSenderBalanceWord
                               (transferFromAfterAllowanceState evmE I) I).toNat
@@ -479,15 +422,8 @@ theorem erc6909TransferFromBodyCore
                               (transferFromStoreCurrentAllowance_receiver evmS I)
                               (hreceiverNZAddr hreceiverZero))
                             hbalanceEnoughS hfitS
-                          exact (erc6909TransferFromX_from1323_successCaller_base
-                              (σ := σ)
-                              (σcur := σAllowance) (A := A)
-                              (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                              (base := transferFromAllowanceScratchMem
-                                (transferFromOperatorAllowanceScratchMem I) I)
-                              (transferFromAllowanceScratchMem_size I hbase)
-                              (transferFromAllowanceScratchMem_read64 I hbase hread64)
-                              hperm hcanonSender hcanonReceiver hsenderZero hreceiverZero
+                          exact (erc6909TransferFrom637_success (σ' := σAllowance) r637 hm
+                              hcanonSender hcanonReceiver hsenderZero hreceiverZero
                               (by simpa [← hAfterAllowanceInit] using hbalanceEnough)
                               (by
                                 simpa [← hAfterAllowanceInit, transferFromReceiverCreditNat,
@@ -499,7 +435,7 @@ theorem erc6909TransferFromBodyCore
                                   transferFromTailAfterSenderBalanceState,
                                   transferFromSenderDebitWord,
                                   transferFromTailSenderDebitWord] using hfit)
-                              rd1323)
+                              hperm)
                             |>.reEquivExecutionGen hcode hd hdec hbody
                               (by
                                 rw [hPostAsTail]
@@ -524,15 +460,8 @@ theorem erc6909TransferFromBodyCore
                               hallowanceNotMaxExpr hallowanceEnoughS
                               (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero)
                               hbalanceEnoughS hoverS
-                          exact (erc6909TransferFromX_from1323_overflow_base
-                              (σ := σ)
-                              (σcur := σAllowance) (A := A)
-                              (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                              (base := transferFromAllowanceScratchMem
-                                (transferFromOperatorAllowanceScratchMem I) I)
-                              (transferFromAllowanceScratchMem_size I hbase)
-                              (transferFromAllowanceScratchMem_read64 I hbase hread64)
-                              hperm hcanonSender hcanonReceiver hsenderZero hreceiverZero
+                          exact (erc6909TransferFrom637_overflow (σ' := σAllowance) r637 hm
+                              hcanonSender hcanonReceiver hsenderZero hreceiverZero
                               (by simpa [← hAfterAllowanceInit] using hbalanceEnough)
                               (by
                                 simpa [← hAfterAllowanceInit, transferFromReceiverCreditNat,
@@ -544,7 +473,7 @@ theorem erc6909TransferFromBodyCore
                                   transferFromTailAfterSenderBalanceState,
                                   transferFromSenderDebitWord,
                                   transferFromTailSenderDebitWord] using hover)
-                              rd1323)
+                              hperm)
                             |>.reEquivExecutionRevert hcode hd hdec hbody
                       · have hlt :
                             (transferFromSenderBalanceWord
@@ -562,17 +491,9 @@ theorem erc6909TransferFromBodyCore
                             hallowanceNotMaxExpr hallowanceEnoughS
                             (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero)
                             hltS
-                        exact (erc6909TransferFromX_from1323_insufficient_base
-                            (σ := σ)
-                            (σcur := σAllowance) (A := A)
-                            (g := Sat256.ofUInt256 g) (sel := erc6909SelWord I)
-                            (base := transferFromAllowanceScratchMem
-                              (transferFromOperatorAllowanceScratchMem I) I)
-                            (transferFromAllowanceScratchMem_size I hbase)
-                            (transferFromAllowanceScratchMem_read64 I hbase hread64)
-                            hcanonSender hsenderZero
-                            (by simpa [← hAfterAllowanceInit] using hlt)
-                            rd1323)
+                        exact (erc6909TransferFrom637_insufficient (σ' := σAllowance) r637
+                            hcanonSender hcanonReceiver hsenderZero hreceiverZero
+                            (by simpa [← hAfterAllowanceInit] using hlt))
                           |>.reEquivExecutionRevert hcode hd hdec hbody
                 · have hltAllowance :
                       (transferFromCurrentAllowanceWord evmE I).toNat <
@@ -585,30 +506,27 @@ theorem erc6909TransferFromBodyCore
                   have hbody := erc6909TransferFromBodyRevertsAllowance_insufficient (fork := fork) evmS I
                     (by simp only [evmS, initState]; exact hwv) hgate
                     hallowanceNotMaxExpr hltAllowanceS
-                  exact (erc6909TransferFromX_operatorFalse_insufficientAllowance
-                      (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                      hcanonReceiver hsenderCaller hopZero hallowanceNotMax hltAllowance
-                      hreach)
+                  exact (erc6909TransferFromX_insufficientAllowance hcanonSender hsenderCaller
+                      hopZero hallowanceNotMax hltAllowance r556)
                     |>.reEquivExecutionRevert hcode hd hdec hbody
             · have hgate :=
                 evalExpr_transferFrom_allowance_gate_false_operator evmS I
                   (by simp [evmS, initState]) hsenderNeSource
                   (by simpa [hOperator] using hopZero)
+              obtain ⟨_, _, _, _, hm, r637⟩ := erc6909TransferFromX_operator_to637 hcanonSender
+                hsenderCaller hopZero r556
               by_cases hsenderZero : transferFromSenderWord I = ⟨0⟩
               · have hbody := erc6909TransferFromBodyRevertsNoAllowance_sender_zero (fork := fork) evmS I
                   (by simp only [evmS, initState]; exact hwv) hgate
                   (hsenderZeroAddr hsenderZero)
-                exact (erc6909TransferFromX_operatorApproved_revert_sender_zero
-                    (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                    hcanonReceiver hsenderCaller hopZero hsenderZero hreach)
+                exact (erc6909TransferFrom637_senderZero r637 hsenderZero)
                   |>.reEquivExecutionRevert hcode hd hdec hbody
               · by_cases hreceiverZero : transferFromReceiverWord I = ⟨0⟩
                 · have hbody := erc6909TransferFromBodyRevertsNoAllowance_receiver_zero (fork := fork) evmS I
                     (by simp only [evmS, initState]; exact hwv) hgate
                     (hsenderNZAddr hsenderZero) (hreceiverZeroAddr hreceiverZero)
-                  exact (erc6909TransferFromX_operatorApproved_revert_receiver_zero
-                      (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                      hcanonReceiver hsenderCaller hopZero hsenderZero hreceiverZero hreach)
+                  exact (erc6909TransferFrom637_receiverZero r637 hcanonSender hsenderZero
+                      hreceiverZero)
                     |>.reEquivExecutionRevert hcode hd hdec hbody
                 · by_cases henough :
                     (transferFromAmountWord I).toNat ≤
@@ -627,10 +545,8 @@ theorem erc6909TransferFromBodyCore
                           (hreceiverNZAddr hreceiverZero))
                         (by simpa [hTailSenderBalance] using henough)
                         (by simp only [evmS, initState]; exact hpf)
-                      exact (erc6909TransferFromX_operatorApproved_static
-                          (g := Sat256.ofUInt256 g) hsz132 hsize hbig hpf
-                          hcanonSender hcanonReceiver hsenderCaller hopZero hsenderZero
-                          hreceiverZero henough hreach)
+                      exact (erc6909TransferFrom637_static r637 hm hcanonSender hcanonReceiver
+                          hsenderZero hreceiverZero henough hpf)
                         |>.reEquivStaticHalt hcode hd hdec hbody
                     by_cases hfit : transferFromTailReceiverCreditNat evmE I < UInt256.size
                     · have henoughS :
@@ -648,10 +564,8 @@ theorem erc6909TransferFromBodyCore
                           (transferFromStore I) I (transferFromStore_receiver I)
                           (hreceiverNZAddr hreceiverZero))
                         henoughS hfitS
-                      exact (erc6909TransferFromX_operatorApproved_success
-                          (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm
-                          hcanonSender hcanonReceiver hsenderCaller hopZero hsenderZero
-                          hreceiverZero henough hfit hreach)
+                      exact (erc6909TransferFrom637_success r637 hm hcanonSender hcanonReceiver
+                          hsenderZero hreceiverZero henough hfit hperm)
                         |>.reEquivExecutionGen hcode hd hdec hbody
                           (by simp [evmS, initState, transferFromTailPostState,
                             transferFromTailAfterSenderBalanceState, storageStore_accountMap])
@@ -671,10 +585,8 @@ theorem erc6909TransferFromBodyCore
                         (by simp only [evmS, initState]; exact hwv) hgate
                         (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero)
                         henoughS hoverS
-                      exact (erc6909TransferFromX_operatorApproved_overflow
-                          (g := Sat256.ofUInt256 g) hsz132 hsize hbig hperm
-                          hcanonSender hcanonReceiver hsenderCaller hopZero hsenderZero
-                          hreceiverZero henough hover hreach)
+                      exact (erc6909TransferFrom637_overflow r637 hm hcanonSender hcanonReceiver
+                          hsenderZero hreceiverZero henough hover hperm)
                         |>.reEquivExecutionRevert hcode hd hdec hbody
                   · have hlt :
                         (transferFromSenderBalanceWord evmE I).toNat <
@@ -687,10 +599,8 @@ theorem erc6909TransferFromBodyCore
                     have hbody := erc6909TransferFromBodyRevertsNoAllowance_insufficient (fork := fork) evmS I
                       (by simp only [evmS, initState]; exact hwv) hgate
                       (hsenderNZAddr hsenderZero) (hreceiverNZAddr hreceiverZero) hltS
-                    exact (erc6909TransferFromX_operatorApproved_insufficient
-                        (g := Sat256.ofUInt256 g) hsz132 hsize hbig hcanonSender
-                        hcanonReceiver hsenderCaller hopZero hsenderZero hreceiverZero hlt
-                        hreach)
+                    exact (erc6909TransferFrom637_insufficient r637 hcanonSender hcanonReceiver
+                        hsenderZero hreceiverZero hlt)
                       |>.reEquivExecutionRevert hcode hd hdec hbody
         · have hdec := erc6909Decode_transferFrom_none_noncanon_receiver (I := I)
             hsz132 hbig hcanonSender hcanonReceiver

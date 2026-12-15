@@ -1,5 +1,5 @@
 import Reasoning.Memory
-import Examples.OpenZeppelinBench.AccessControl.RevokeRole
+import Examples.OpenZeppelinBench.AccessControl.Storage
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -14,7 +14,8 @@ namespace OpenZeppelinBench.AccessControl
 /-!
 # AccessControl `renounceRole(bytes32,address)` proof
 
-Phase-1 worker file for the external wrapper at pc 235 and the shared guarded revoke routine.
+The external wrapper is at pc 235; after the caller check (pc 395) it runs the shared
+`_revokeRole` routine (pc 683, `Common`'s `acRevoke*`).
 -/
 
 abbrev renounceRoleRoleWord (I : ExecutionEnv) : UInt256 :=
@@ -142,11 +143,6 @@ theorem renounceRoleSourceWord_toNat (I : ExecutionEnv) :
   exact ulit_toNat' _ (lt_of_lt_of_le I.source.isLt
     (show AccountAddress.size ≤ UInt256.size from by decide))
 
-theorem renounceRoleSourceWord_canonical (I : ExecutionEnv) :
-    (renounceRoleSourceWord I).toNat < EVM.addressModulus := by
-  rw [renounceRoleSourceWord_toNat]
-  exact I.source.isLt
-
 theorem renounceRoleSource_ofNat (I : ExecutionEnv) :
     AccountAddress.ofNat (renounceRoleSourceWord I).toNat = I.source := by
   apply Fin.ext
@@ -172,68 +168,6 @@ theorem renounceRoleCallerAddress_eq_source_of_word {I : ExecutionEnv}
   rw [hword, renounceRoleSource_ofNat]
 
 
-def renounceRoleBaseHashMem (role : UInt256) : ByteArray :=
-  twoWordHashMem role ⟨0⟩ solcFreePtrMem
-
-def renounceRoleBaseSlotFromWord (role : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((renounceRoleBaseHashMem role).readWithPadding 0 64)))
-
-def renounceRoleAccountMem (role account : UInt256) : ByteArray :=
-  wordAt0Mem account (renounceRoleBaseHashMem role)
-
-def renounceRoleSlotHashMem (role account : UInt256) : ByteArray :=
-  wordAt32Mem (renounceRoleBaseSlotFromWord role)
-    (renounceRoleAccountMem role account)
-
-theorem renounceRoleBaseHashMem_size (role : UInt256) :
-    (renounceRoleBaseHashMem role).size = 96 := by
-  unfold renounceRoleBaseHashMem
-  exact twoWordHashMem_size_96 role ⟨0⟩ solcFreePtrMem_size
-
-theorem renounceRoleSlotHashMem_size (role account : UInt256) :
-    (renounceRoleSlotHashMem role account).size = 96 := by
-  unfold renounceRoleSlotHashMem
-  apply wordAt32Mem_size_96
-  unfold renounceRoleAccountMem
-  exact wordAt0Mem_size_96 account (renounceRoleBaseHashMem_size role)
-
-theorem renounceRoleBaseHashMem_read0_64 (role : UInt256) :
-    (renounceRoleBaseHashMem role).readWithPadding 0 64 =
-      UInt256.toByteArray role ++ UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold renounceRoleBaseHashMem
-  exact twoWordHashMem_read0_64 role ⟨0⟩ solcFreePtrMem_size
-
-theorem renounceRoleSlotHashMem_read0_64 (role account : UInt256) :
-    (renounceRoleSlotHashMem role account).readWithPadding 0 64 =
-      UInt256.toByteArray account ++ UInt256.toByteArray (renounceRoleBaseSlotFromWord role) := by
-  change (twoWordHashMem account (renounceRoleBaseSlotFromWord role)
-      (renounceRoleBaseHashMem role)).readWithPadding 0 64 =
-    UInt256.toByteArray account ++ UInt256.toByteArray (renounceRoleBaseSlotFromWord role)
-  exact twoWordHashMem_read0_64 account (renounceRoleBaseSlotFromWord role)
-    (renounceRoleBaseHashMem_size role)
-
-theorem renounceRoleSlotHashMem_read64 (role account : UInt256) :
-    (renounceRoleSlotHashMem role account).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  change (twoWordHashMem account (renounceRoleBaseSlotFromWord role)
-      (renounceRoleBaseHashMem role)).readWithPadding 64 32 =
-    UInt256.toByteArray ⟨128⟩
-  apply twoWordHashMem_read64
-  · exact renounceRoleBaseHashMem_size role
-  · unfold renounceRoleBaseHashMem
-    exact twoWordHashMem_read64 role ⟨0⟩ solcFreePtrMem_size
-      solcFreePtrMem_read64
-
-theorem renounceRoleSlotHashMem_mload64 (role account : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (renounceRoleSlotHashMem role account).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((renounceRoleSlotHashMem role account).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [renounceRoleSlotHashMem_size]; decide)
-    (renounceRoleSlotHashMem_read64 role account)
-
 theorem renounceRoleRoleKeyValueToWord {I : ExecutionEnv} (hsz68 : 68 ≤ I.calldata.size) :
     keyValueToWord (.fixedBytes bytes32Width ((I.calldata.toList.drop 4).take 32)) =
       renounceRoleRoleWord I := by
@@ -252,50 +186,34 @@ theorem renounceRoleRoleKeyValueToWord {I : ExecutionEnv} (hsz68 : 68 ≤ I.call
     readBytes_at_toList I.calldata 4 (by omega) (by decide)]
   rw [byteArray_toList_eq]
 
-theorem renounceRoleBaseKeccakSlot (I : ExecutionEnv) (hsz68 : 68 ≤ I.calldata.size) :
-    renounceRoleBaseSlotFromWord (renounceRoleRoleWord I) =
-      roleDataSlot (.fixedBytes bytes32Width ((I.calldata.toList.drop 4).take 32)) := by
-  unfold renounceRoleBaseSlotFromWord roleDataSlot mapSlot
-  rw [renounceRoleBaseHashMem_read0_64, renounceRoleRoleKeyValueToWord hsz68]
-  exact mappingSlot_single (renounceRoleRoleWord I) ⟨0⟩
+theorem renounceRoleTargetSlot_eq {I : ExecutionEnv} (hsz68 : 68 ≤ I.calldata.size)
+    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus) :
+    renounceRoleTargetSlot I = acRoleSlot (renounceRoleRoleWord I) (renounceRoleCallerWord I) := by
+  unfold renounceRoleTargetSlot renounceRoleCallerKey
+  exact acRoleSlot_eq (renounceRoleRoleKeyValueToWord hsz68)
+    (keyValueToWord_address_of_canonical _ hcanon)
 
-theorem renounceRoleOuterKeccakSlot (I : ExecutionEnv)
+theorem renounceRoleStorageWord_eq {σ : AccountMap} {I : ExecutionEnv}
     (hsz68 : 68 ≤ I.calldata.size)
     (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((renounceRoleSlotHashMem (renounceRoleRoleWord I) (renounceRoleCallerWord I))
-          |>.readWithPadding 0 64))) =
-      renounceRoleTargetSlot I := by
-  rw [renounceRoleSlotHashMem_read0_64, renounceRoleBaseKeccakSlot I hsz68]
-  unfold renounceRoleTargetSlot roleHasRoleSlot mapSlot renounceRoleCallerKey
-  rw [keyValueToWord_address_of_canonical _ hcanon]
-  exact mappingSlot_single (renounceRoleCallerWord I)
-    (roleDataSlot (.fixedBytes bytes32Width ((I.calldata.toList.drop 4).take 32)))
+    renounceRoleStorageWord σ I =
+      acStore σ I.codeOwner (acRoleSlot (renounceRoleRoleWord I) (renounceRoleCallerWord I)) := by
+  unfold renounceRoleStorageWord
+  rw [renounceRoleTargetSlot_eq hsz68 hcanon]
+  rfl
 
-theorem renounceRoleTargetSlot_fixedBytes32 (I : ExecutionEnv)
+theorem renounceRolePostMap_eq {σ : AccountMap} {I : ExecutionEnv}
     (hsz68 : 68 ≤ I.calldata.size)
     (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus) :
-  renounceRoleTargetSlot I =
-      roleHasRoleSlot (.fixedBytes bytes32Width (EVM.Word.toBytesBE (renounceRoleRoleWord I)))
-        (.address (AccountAddress.ofNat (renounceRoleCallerWord I).toNat)) := by
-  unfold renounceRoleTargetSlot roleHasRoleSlot roleDataSlot mapSlot renounceRoleCallerKey
-  rw [renounceRoleRoleKeyValueToWord hsz68]
-  have hrole :
-      keyValueToWord (.fixedBytes bytes32Width (EVM.Word.toBytesBE (renounceRoleRoleWord I))) =
-        renounceRoleRoleWord I := by
-    simpa [bytes32Width] using keyValueToWord_fixedBytes32 (renounceRoleRoleWord I)
-  rw [hrole]
-
-theorem renounceRolePostState_accountMap (evm : EVM.State) (I : ExecutionEnv) :
-    (renounceRolePostState evm I).accountMap =
-      sstoreAccountMap evm.executionEnv.codeOwner evm.accountMap (renounceRoleTargetSlot I)
-        (renounceRoleClearLowByteWord
-          (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner (renounceRoleTargetSlot I))) := by
-  simp [renounceRolePostState, storageStore_accountMap]
-
-theorem renounceRolePostState_executionEnv (evm : EVM.State) (I : ExecutionEnv) :
-    (renounceRolePostState evm I).executionEnv = evm.executionEnv := by
-  simp [renounceRolePostState, storageStore_executionEnv]
+    renounceRolePostMap σ I =
+      sstoreAccountMap I.codeOwner σ
+        (acRoleSlot (renounceRoleRoleWord I) (renounceRoleCallerWord I))
+        (acClearWord (acStore σ I.codeOwner
+          (acRoleSlot (renounceRoleRoleWord I) (renounceRoleCallerWord I)))) := by
+  unfold renounceRolePostMap
+  rw [renounceRoleStorageWord_eq hsz68 hcanon, renounceRoleTargetSlot_eq hsz68 hcanon,
+    renounceRoleClearLowByteWord, acClearWord, u256_land_comm]
+  rfl
 
 theorem renounceRoleStore_role (I : ExecutionEnv) :
     (renounceRoleStore I).get? "role" = some (renounceRoleRoleValue I) := by
@@ -309,7 +227,7 @@ theorem renounceRoleStore_callerConfirmation (I : ExecutionEnv) :
 theorem renounceRoleStore_roles (I : ExecutionEnv) :
     (renounceRoleStore I).get? "_roles" = none := by
   rw [renounceRoleStore, store_get_ne _ _ (by decide), store_get_ne _ _ (by decide)]
-  native_decide
+  exact Std.HashMap.getElem?_empty
 
 theorem evalExpr_renounceRole_role (evm : EVM.State) (I : ExecutionEnv) :
     evalExpr? config { contract := contract, locals := renounceRoleStore I } evm
@@ -515,97 +433,150 @@ theorem accessControlRenounceRoleBodyReverts_caller (evm : EVM.State) (I : Execu
   exact ExecBlock.consRevert
     (ExecStmt.requireFalse (evalExpr_renounceRole_callerConfirmation_eq_false evm I hcaller))
 
-def renounceRoleBadConfirmationSelector : UInt256 :=
-  UInt256.shiftLeft (⟨860608793⟩ : UInt256) ⟨225⟩
+/-! ## EVM traces over the block summaries -/
 
-theorem accessControlRenounceRoleX_toDecoder {σ A I} {g : Sat256}
-    {sel : UInt256}
+open accessControlBenchBlocks in
+/-- The external wrapper (block 235) enters the `(bytes32, address)` decoder at pc 922. -/
+theorem accessControlRenounceRoleX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨235⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨922⟩
-      [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨249⟩, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) (UInt256.ofNat 922)
+        [UInt256.ofNat 4, UInt256.ofNat I.calldata.size, UInt256.ofNat 249, UInt256.ofNat 233,
+          sel]
+        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd⟩ := hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push2 ⟨233⟩, push2 ⟨249⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨922⟩, jump (by jump_dest) ]⟩
+  exact ⟨_, _, accessControlBench_block_235 (by rd_stack) rd⟩
 
-theorem accessControlRenounceRoleX_decoded {σ A I} {g : Sat256}
-    {sel : UInt256}
+open accessControlBenchBlocks in
+/-- The decoder and the wrapper (block 249) reach the caller check at 395. -/
+theorem accessControlRenounceRoleX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨235⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨395⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
+    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) (UInt256.ofNat 395)
+      [renounceRoleCallerWord I, renounceRoleRoleWord I, UInt256.ofNat 233, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
-  have hclean : UInt256.eq (renounceRoleCallerWord I)
-      (UInt256.land (renounceRoleCallerWord I) solcAddrMask) = ⟨1⟩ :=
-    solcAddrCanon_eq hcanon
-  obtain ⟨_, _, rd922⟩ := accessControlRenounceRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  exact ⟨_, _, evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, dup3, calldataload, swap2, pop, push1 ⟨32⟩, dup4, add,
-    calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    dup2, eq, push2 ⟨968⟩, jumpiT (by
-      rw [hmask]
-      have hc : UInt256.eq
-          (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨32⟩).toNat 32))
-          (UInt256.land
-            (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨32⟩).toNat 32))
-            solcAddrMask) = ⟨1⟩ := by
-        simpa [renounceRoleCallerWord, calldataWord] using! hclean
-      rw [hc]
-      decide) (by jump_dest),
-    jumpdest, dup1, swap2, pop, pop, swap3, pop, swap3, swap1, pop, jump (by jump_dest),
-    jumpdest, push2 ⟨395⟩, jump (by jump_dest) ]⟩
+  obtain ⟨_, _, r922⟩ := accessControlRenounceRoleX_toDecoder (σ := σ) (A := A) (g := g)
+    (sel := sel) hreach
+  obtain ⟨_, _, r249⟩ := acDecode922 r922 (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize)
+    hcanon (by jump_dest) (by rd_stack)
+  exact ⟨_, _, accessControlBench_block_249 (by rd_stack) r249⟩
 
-theorem accessControlRenounceRoleX_shortarg {σ A I} {g : Sat256}
-    {sel : UInt256}
+open accessControlBenchBlocks in
+/-- `callerConfirmation == msg.sender`: `_revokeRole` is entered at 683 (block 436). -/
+theorem accessControlRenounceRoleX_caller_ok {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
+    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat = I.source)
+    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
+      (initState σ g A I) ⟨235⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) (UInt256.ofNat 683)
+      [renounceRoleCallerWord I, renounceRoleRoleWord I, UInt256.ofNat 446,
+        renounceRoleCallerWord I, renounceRoleRoleWord I, UInt256.ofNat 233, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  obtain ⟨_, _, r395⟩ := accessControlRenounceRoleX_decoded hsz68 hsize hszhi hcanon hreach
+  have hword := renounceRoleCallerWord_eq_sourceWord_of_address hcanon hcaller
+  have r436 := accessControlBench_block_395_taken (by rd_stack) (by
+    rw [acAddrMask_right hcanon, hword]
+    change UInt256.eq (renounceRoleSourceWord I) (renounceRoleSourceWord I) ≠ ⟨0⟩
+    rw [u256_eq_refl]
+    decide) r395
+  exact ⟨_, _, accessControlBench_block_436 (by rd_stack) r436⟩
+
+open accessControlBenchBlocks in
+/-- `callerConfirmation != msg.sender`: `AccessControlBadConfirmation` revert (block 412). -/
+theorem accessControlRenounceRoleX_caller_revert {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
+    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat ≠ I.source)
+    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
+      (initState σ g A I) ⟨235⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
+  obtain ⟨_, _, r395⟩ := accessControlRenounceRoleX_decoded hsz68 hsize hszhi hcanon hreach
+  exact accessControlBench_block_412 (by rd_stack)
+    (accessControlBench_block_395_fallthrough (by rd_stack) (by
+      rw [acAddrMask_right hcanon]
+      change UInt256.eq (renounceRoleSourceWord I) (renounceRoleCallerWord I) = ⟨0⟩
+      apply u256_eq_of_ne
+      intro hsrc
+      exact hcaller (renounceRoleCallerAddress_eq_source_of_word hsrc.symm)) r395)
+
+open accessControlBenchBlocks in
+/-- The caller does not hold `role`: nothing is written and the call returns empty. -/
+theorem accessControlRenounceRoleX_noop {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
+    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat = I.source)
+    (htarget : renounceRoleMaskedWord σ I = ⟨0⟩)
+    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
+      (initState σ g A I) ⟨235⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    RDret fork accessControlBenchBytecode g (initState σ g A I) σ ByteArray.empty := by
+  obtain ⟨_, _, r683⟩ := accessControlRenounceRoleX_caller_ok hsz68 hsize hszhi hcanon hcaller
+    hreach
+  rw [renounceRoleMaskedWord, renounceRoleStorageWord_eq hsz68 hcanon] at htarget
+  obtain ⟨_, _, _, _, _, r446⟩ := acRevokeNoop r683 acMem_free hcanon htarget (by jump_dest)
+    (by rd_stack)
+  exact accessControlBench_block_233 (by rd_stack)
+    (accessControlBench_block_446 (by rd_stack) (by jump_dest) r446)
+
+open accessControlBenchBlocks in
+/-- The caller holds `role`: the flag is cleared (live) or the `SSTORE` halts (static). -/
+theorem accessControlRenounceRoleX_write {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
+    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat = I.source)
+    (htarget : renounceRoleMaskedWord σ I ≠ ⟨0⟩)
+    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
+      (initState σ g A I) ⟨235⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    (I.perm = true ∧ RDret fork accessControlBenchBytecode g (initState σ g A I)
+      (renounceRolePostMap σ I) ByteArray.empty)
+    ∨ (I.perm = false ∧ RDstatic fork accessControlBenchBytecode g (initState σ g A I)) := by
+  obtain ⟨_, _, r683⟩ := accessControlRenounceRoleX_caller_ok hsz68 hsize hszhi hcanon hcaller
+    hreach
+  rw [renounceRoleMaskedWord, renounceRoleStorageWord_eq hsz68 hcanon] at htarget
+  cases hperm : I.perm
+  · exact Or.inr ⟨rfl, acRevokeStatic r683 acMem_free hcanon htarget hperm (by rd_stack)⟩
+  · obtain ⟨_, _, _, _, r446⟩ := acRevokeWrite r683 acMem_free hcanon htarget hperm
+      (by jump_dest) (by rd_stack)
+    rw [renounceRolePostMap_eq hsz68 hcanon]
+    exact Or.inl ⟨rfl, accessControlBench_block_233 (by rd_stack)
+      (accessControlBench_block_446 (by rd_stack) (by jump_dest) r446)⟩
+
+theorem accessControlRenounceRoleX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hshort : I.calldata.size < 68)
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨235⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
-  obtain ⟨_, _, rd922⟩ := accessControlRenounceRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r922⟩ := accessControlRenounceRoleX_toDecoder (σ := σ) (A := A) (g := g)
+    (sel := sel) hreach
+  exact acDecode922Len r922 (solcDecodeLenCheckShort_4_64 hsz4 hshort hsize) (by rd_stack)
 
-theorem accessControlRenounceRoleX_hugearg {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+theorem accessControlRenounceRoleX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
+    (_hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨235⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_64 hbig hsize
-  obtain ⟨_, _, rd922⟩ := accessControlRenounceRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r922⟩ := accessControlRenounceRoleX_toDecoder (σ := σ) (A := A) (g := g)
+    (sel := sel) hreach
+  exact acDecode922Len r922 (solcDecodeLenCheckHuge_4_64 hbig hsize) (by rd_stack)
 
-theorem accessControlRenounceRoleX_noncanon_caller {σ A I} {g : Sat256}
-    {sel : UInt256}
+theorem accessControlRenounceRoleX_noncanon_caller {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hnc : UInt256.eq (renounceRoleCallerWord I)
@@ -614,328 +585,9 @@ theorem accessControlRenounceRoleX_noncanon_caller {σ A I} {g : Sat256}
       (initState σ g A I) ⟨235⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
-  obtain ⟨_, _, rd922⟩ := accessControlRenounceRoleX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  exact evm_run rd922 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨939⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, dup3, calldataload, swap2, pop, push1 ⟨32⟩, dup4, add,
-    calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    dup2, eq, push2 ⟨968⟩, jumpiNT (by
-      rw [hmask]
-      simpa [renounceRoleCallerWord, calldataWord] using! hnc),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-theorem accessControlRenounceRoleX_caller_ok {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
-    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat = I.source)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨395⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨436⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd395⟩ := hreach
-  have haddrMask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  have hcleanRight :
-      UInt256.land (renounceRoleCallerWord I) solcAddrMask = renounceRoleCallerWord I := by
-    rw [u256_land_comm]
-    exact solcAddrMask_clean_left hcanon
-  have hword := renounceRoleCallerWord_eq_sourceWord_of_address hcanon hcaller
-  exact ⟨_, _, evm_run rd395 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and, caller,
-    eq, push2 ⟨436⟩, jumpiT (by
-      rw [haddrMask, hcleanRight, hword]
-      change UInt256.eq (renounceRoleSourceWord I) (renounceRoleSourceWord I) ≠ ⟨0⟩
-      rw [u256_eq_refl]
-      decide) (by jump_dest) ]⟩
-
-theorem accessControlRenounceRoleX_caller_revert {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
-    (hcaller : AccountAddress.ofNat (renounceRoleCallerWord I).toNat ≠ I.source)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨395⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd395⟩ := hreach
-  have haddrMask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  have hcleanRight :
-      UInt256.land (renounceRoleCallerWord I) solcAddrMask = renounceRoleCallerWord I := by
-    rw [u256_land_comm]
-    exact solcAddrMask_clean_left hcanon
-  have heqZero :
-      UInt256.eq (UInt256.ofNat I.source.val)
-          (UInt256.land (renounceRoleCallerWord I) solcAddrMask) =
-        ⟨0⟩ := by
-    change UInt256.eq (renounceRoleSourceWord I)
-        (UInt256.land (renounceRoleCallerWord I) solcAddrMask) = ⟨0⟩
-    rw [hcleanRight]
-    apply u256_eq_of_ne
-    intro hsrc
-    apply hcaller
-    exact renounceRoleCallerAddress_eq_source_of_word hsrc.symm
-  have rd412 := evm_run rd395 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and, caller,
-    eq, push2 ⟨436⟩, jumpiNT (by rw [haddrMask, heqZero]) ]
-  have rd424 := evm_run rd412 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide) mem_cost
-      (solcFreePtrMem_mload64) (by decide) (by evm_ov),
-    push4 ⟨860608793⟩, push1 ⟨225⟩, shl, dup2,
-    raw mstore 6 (solcReturnMem renounceRoleBadConfirmationSelector)
-      (UInt256.ofNat 5) (by decide) mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd435 := evm_run rd424 with [
-    push1 ⟨4⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide) mem_cost
-      (solcReturnMem_mload64 renounceRoleBadConfirmationSelector)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1 ]
-  have hlen4 : ((⟨4⟩ : UInt256) + ⟨128⟩).sub ⟨128⟩ = ⟨4⟩ := by
-    decide
-  have rd435' := rd435
-  rw [hlen4] at rd435'
-  exact rd435'.rev 0 (by decide)
-    (by
-      simp [M]
-      native_decide)
-    (by simp)
-
-theorem accessControlRenounceRoleX_revoke_noop {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
-    (htarget : renounceRoleMaskedWord σ I = ⟨0⟩)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨436⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    RDret fork accessControlBenchBytecode g (initState σ g A I)
-      σ ByteArray.empty := by
-  obtain ⟨_, _, rd436⟩ := hreach
-  have rd683 := evm_run rd436 with [
-    jumpdest, push2 ⟨446⟩, dup3, dup3, push2 ⟨683⟩, jump (by jump_dest) ]
-  have rd451 := evm_run rd683 with [
-    jumpdest, push0, push2 ⟨694⟩, dup4, dup4, push2 ⟨451⟩, jump (by jump_dest) ]
-  have rd451' :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨451⟩
-        [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨694⟩, ⟨0⟩,
-          renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨446⟩,
-          renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, rd451⟩
-  have hslot := revokeRoleAdminHasRoleKeccakSlotFrom (renounceRoleRoleWord I)
-    (renounceRoleCallerWord I) solcFreePtrMem solcFreePtrMem_size hcanon
-  obtain ⟨_, _, rd694₀⟩ := accessControlX_hasRole_internal
-    (σ := σ) (A := A) (I := I)
-    (g := g) (role := renounceRoleRoleWord I) (account := renounceRoleCallerWord I)
-    (ret := ⟨694⟩) (mem0 := solcFreePtrMem)
-    (R := [⟨0⟩, renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨446⟩,
-      renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel])
-    solcFreePtrMem_size solcFreePtrMem_read64 hcanon (by jump_dest) (by simp) hslot rd451'
-  have htargetSlotEq := renounceRoleTargetSlot_fixedBytes32 I hsz68 hcanon
-  have rd694 :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨694⟩
-        (renounceRoleMaskedWord σ I :: ⟨0⟩ :: renounceRoleCallerWord I ::
-          renounceRoleRoleWord I :: ⟨446⟩ :: renounceRoleCallerWord I ::
-          renounceRoleRoleWord I :: ⟨233⟩ :: sel :: [])
-        (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-          solcFreePtrMem)
-        (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [renounceRoleMaskedWord, renounceRoleStorageWord, revokeRoleStorageWordAt,
-        ← htargetSlotEq] using rd694₀⟩
-  obtain ⟨_, _, rd694⟩ := rd694
-  have rd233 := evm_run rd694 with [
-    jumpdest, iszero, push2 ⟨676⟩, jumpiT (by rw [htarget]; decide) (by jump_dest),
-    jumpdest, pop, push0, push2 ⟨347⟩, jump (by jump_dest),
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest),
-    jumpdest, pop, pop, pop, jump (by jump_dest),
-    jumpdest]
-  exact rd233.stop (by decide) (by evm_ov)
-
-theorem accessControlRenounceRoleX_revoke_write {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size)
-    (hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus)
-    (htarget : renounceRoleMaskedWord σ I ≠ ⟨0⟩)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨436⟩
-      [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ RDret fork accessControlBenchBytecode g (initState σ g A I)
-      (renounceRolePostMap σ I) ByteArray.empty)
-    ∨ (I.perm = false ∧ RDstatic fork accessControlBenchBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd436⟩ := hreach
-  have rd683 := evm_run rd436 with [
-    jumpdest, push2 ⟨446⟩, dup3, dup3, push2 ⟨683⟩, jump (by jump_dest) ]
-  have rd451 := evm_run rd683 with [
-    jumpdest, push0, push2 ⟨694⟩, dup4, dup4, push2 ⟨451⟩, jump (by jump_dest) ]
-  have rd451' :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨451⟩
-        [renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨694⟩, ⟨0⟩,
-          renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨446⟩,
-          renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, rd451⟩
-  have hslot := revokeRoleAdminHasRoleKeccakSlotFrom (renounceRoleRoleWord I)
-    (renounceRoleCallerWord I) solcFreePtrMem solcFreePtrMem_size hcanon
-  obtain ⟨_, _, rd694₀⟩ := accessControlX_hasRole_internal
-    (σ := σ) (A := A) (I := I)
-    (g := g) (role := renounceRoleRoleWord I) (account := renounceRoleCallerWord I)
-    (ret := ⟨694⟩) (mem0 := solcFreePtrMem)
-    (R := [⟨0⟩, renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨446⟩,
-      renounceRoleCallerWord I, renounceRoleRoleWord I, ⟨233⟩, sel])
-    solcFreePtrMem_size solcFreePtrMem_read64 hcanon (by jump_dest) (by simp) hslot rd451'
-  let memTarget :=
-    revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-      solcFreePtrMem
-  have htargetSlotEq := renounceRoleTargetSlot_fixedBytes32 I hsz68 hcanon
-  have rd694 :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨694⟩
-        (renounceRoleMaskedWord σ I :: ⟨0⟩ :: renounceRoleCallerWord I ::
-          renounceRoleRoleWord I :: ⟨446⟩ :: renounceRoleCallerWord I ::
-          renounceRoleRoleWord I :: ⟨233⟩ :: sel :: [])
-        memTarget (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [memTarget, renounceRoleMaskedWord, renounceRoleStorageWord,
-        revokeRoleStorageWordAt, ← htargetSlotEq] using rd694₀⟩
-  obtain ⟨_, _, rd694⟩ := rd694
-  have hmemTarget : memTarget.size = 96 := by
-    exact revokeRoleHasRoleSlotHashMemFrom_size _ _ solcFreePtrMem_size
-  have hreadTarget : memTarget.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-    exact revokeRoleHasRoleSlotHashMemFrom_read64 _ _ solcFreePtrMem_size solcFreePtrMem_read64
-  have rd700 := evm_run rd694 with [
-    jumpdest, iszero, push2 ⟨676⟩, jumpiNT (isZero_eq_zero_of_ne htarget) ]
-  have rd713pre := evm_run rd700 with [
-    push0, dup4, dup2,
-    raw mstore 0 (wordAt0Mem (renounceRoleRoleWord I) memTarget)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup2, dup2,
-    raw mstore 0 (revokeRoleBaseHashMemFrom (renounceRoleRoleWord I) memTarget)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup4]
-  have hbaseSlotRaw :
-      UInt256.ofNat (fromByteArrayBigEndian
-          (KEC ((revokeRoleBaseHashMemFrom (renounceRoleRoleWord I) memTarget)
-            |>.readWithPadding 0 64))) =
-        revokeRoleBaseSlot (renounceRoleRoleWord I) := by
-    unfold revokeRoleBaseSlot
-    rw [revokeRoleBaseHashMemFrom_read0_64 _ hmemTarget, revokeRoleBaseHashMem_read0_64]
-  have rd723pre := evm_run rd713pre with [
-    raw keccak256 0 (revokeRoleBaseSlot (renounceRoleRoleWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost hbaseSlotRaw (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup7, and]
-  have haddrMask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask := by
-    decide
-  have hcallerClean :
-      UInt256.land solcAddrMask (renounceRoleCallerWord I) = renounceRoleCallerWord I :=
-    solcAddrMask_clean_left hcanon
-  have hcallerCleanRight :
-      UInt256.land (renounceRoleCallerWord I) solcAddrMask = renounceRoleCallerWord I := by
-    rw [u256_land_comm]
-    exact hcallerClean
-  rw [haddrMask, hcallerCleanRight] at rd723pre
-  have rd731pre := evm_run rd723pre with [
-    dup1, dup6,
-    raw mstore 0
-      (revokeRoleHasRoleAccountMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-        memTarget)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    swap3,
-    raw mstore 0
-      (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-        memTarget)
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    dup1, dup4]
-  have hslotWrite :
-      UInt256.ofNat (fromByteArrayBigEndian
-          (KEC ((revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I)
-            (renounceRoleCallerWord I) memTarget).readWithPadding 0 64))) =
-        renounceRoleTargetSlot I := by
-    rw [revokeRoleAdminHasRoleKeccakSlotFrom (renounceRoleRoleWord I)
-      (renounceRoleCallerWord I) memTarget hmemTarget hcanon, ← htargetSlotEq]
-  have rd732 := evm_run rd731pre with [
-    raw keccak256 0 (renounceRoleTargetSlot I) (UInt256.ofNat 3)
-      (by decide) mem_cost hslotWrite (by decide) (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd733₀⟩ := rd732.sload (by decide) (by evm_ov)
-  have rd733 :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨734⟩
-        [renounceRoleStorageWord σ I, renounceRoleTargetSlot I, ⟨64⟩,
-          renounceRoleCallerWord I, ⟨0⟩, ⟨0⟩, renounceRoleCallerWord I,
-          renounceRoleRoleWord I, ⟨446⟩, renounceRoleCallerWord I,
-          renounceRoleRoleWord I, ⟨233⟩, sel]
-        (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-          memTarget)
-        (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [renounceRoleStorageWord, revokeRoleStorageWordAt] using! rd733₀⟩
-  obtain ⟨_, _, rd733⟩ := rd733
-  have hclearComm :
-      UInt256.land (UInt256.lnot ⟨255⟩) (renounceRoleStorageWord σ I) =
-        renounceRoleClearLowByteWord (renounceRoleStorageWord σ I) := by
-    unfold renounceRoleClearLowByteWord
-    exact u256_land_comm (UInt256.lnot ⟨255⟩)
-      (renounceRoleStorageWord σ I)
-  have rd739pre := evm_run rd733 with [push1 ⟨255⟩, not, and, swap1]
-  rw [hclearComm] at rd739pre
-  by_cases hp : I.perm = true
-  swap
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd739pre.sstoreStatic hpf (by decide) (by evm_ov)⟩
-  refine Or.inl ⟨hp, ?_⟩
-  obtain ⟨_, _, rd740₀⟩ := rd739pre.sstore hp (by decide) (by evm_ov)
-  have rd740 :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨740⟩
-        [⟨64⟩, renounceRoleCallerWord I, ⟨0⟩, ⟨0⟩, renounceRoleCallerWord I,
-          renounceRoleRoleWord I, ⟨446⟩, renounceRoleCallerWord I,
-          renounceRoleRoleWord I, ⟨233⟩, sel]
-        (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-          memTarget)
-        (UInt256.ofNat 3) ByteArray.empty (renounceRolePostMap σ I) k C := by
-    exact ⟨_, _, by simpa [renounceRolePostMap] using! rd740₀⟩
-  obtain ⟨_, _, rd740⟩ := rd740
-  have hmemEvent :
-      (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-        memTarget).size = 96 := by
-    exact revokeRoleHasRoleSlotHashMemFrom_size _ _ hmemTarget
-  have hreadEvent :
-      (revokeRoleHasRoleSlotHashMemFrom (renounceRoleRoleWord I) (renounceRoleCallerWord I)
-        memTarget).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-    exact revokeRoleHasRoleSlotHashMemFrom_read64 _ _ hmemTarget hreadTarget
-  have rd745pre := evm_run rd740 with [
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide) mem_cost
-      (revokeRoleHasRoleSlotHashMemFrom_mload64 (renounceRoleRoleWord I)
-        (renounceRoleCallerWord I) hmemTarget hreadTarget)
-      (by decide) (by evm_ov),
-    caller, swap3, dup7, swap2]
-  have rd745 := rd745pre.pushConst revokeRoleRevokedTopic (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd780 := evm_run rd745 with [swap2, swap1]
-  have rd781 := RD.log4 0 (UInt256.ofNat 3) rd780 (by decide) hp
-    (by
-      simp [M]
-      native_decide)
-    (by decide) (by simp)
-  have rd233 := evm_run rd781 with [
-    pop, push1 ⟨1⟩, push2 ⟨347⟩, jump (by jump_dest),
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest),
-    jumpdest, pop, pop, pop, jump (by jump_dest),
-    jumpdest]
-  exact rd233.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, r922⟩ := accessControlRenounceRoleX_toDecoder (σ := σ) (A := A) (g := g)
+    (sel := sel) hreach
+  exact acDecode922Noncanon r922 (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hnc (by rd_stack)
 
 theorem accessControlRenounceRoleBody {σ A I}
     {g : UInt256}
@@ -956,13 +608,9 @@ theorem accessControlRenounceRoleBody {σ A I}
   · by_cases hbig : I.calldata.size < 2 ^ 255 + 4
     · by_cases hcanon : (renounceRoleCallerWord I).toNat < EVM.addressModulus
       · have hdec := accessControlDecode_renounceRole_ok (I := I) hsz68 hbig hcanon
-        have rd395 := accessControlRenounceRoleX_decoded (g := Sat256.ofUInt256 g)
-          hsz68 hsize hbig hcanon hreach
         by_cases hcaller :
             AccountAddress.ofNat (renounceRoleCallerWord I).toNat = I.source
-        · have rd436 := accessControlRenounceRoleX_caller_ok (g := Sat256.ofUInt256 g)
-            hcanon hcaller rd395
-          have hcallerStele :
+        · have hcallerStele :
               AccountAddress.ofNat (renounceRoleCallerWord I).toNat = evmS.executionEnv.source := by
             simpa [evmS, initState] using hcaller
           by_cases htarget : renounceRoleMaskedWord σ I = ⟨0⟩
@@ -974,9 +622,11 @@ theorem accessControlRenounceRoleBody {σ A I}
                 Stele.EVM.storageLoad, State.lookupAccount] using! htarget
             have hbody := accessControlRenounceRoleBodyReturns_noop (fork := fork) evmS I hsz68
               (by simp only [evmS, initState]; exact hwv) hcallerStele htargetStele
-            exact (accessControlRenounceRoleX_revoke_noop (g := Sat256.ofUInt256 g)
-                hsz68 hcanon htarget rd436)
-              |>.reEquivExecution hcode hd hdec hbody (returnEquiv.fallthrough rfl rfl (by native_decide))
+            exact (accessControlRenounceRoleX_noop (g := Sat256.ofUInt256 g)
+                hsz68 hsize hbig hcanon hcaller htarget hreach)
+              |>.reEquivExecution hcode hd hdec hbody (returnEquiv.fallthrough rfl rfl (by
+                simp [renounceRoleTransition, encodeReturnValues?, encodeABIValues?,
+                  encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
           · have htargetNonzero : renounceRoleMaskedWord σ I ≠ ⟨0⟩ := htarget
             have htargetStele :
                 UInt256.land
@@ -987,20 +637,24 @@ theorem accessControlRenounceRoleBody {σ A I}
             by_cases hperm : I.perm = true
             · have hbody := accessControlRenounceRoleBodyReturns_write (fork := fork) (hperm := hperm) evmS I hsz68
                 (by simp only [evmS, initState]; exact hwv) hcallerStele htargetStele
-              exact (permSplit_true hperm (accessControlRenounceRoleX_revoke_write
-                  (g := Sat256.ofUInt256 g) hsz68 hcanon htargetNonzero rd436))
+              exact (permSplit_true hperm (accessControlRenounceRoleX_write
+                  (g := Sat256.ofUInt256 g) hsz68 hsize hbig hcanon hcaller htargetNonzero
+                  hreach))
                 |>.reEquivExecutionGen hcode hd hdec hbody
                   (by
                     simp [renounceRolePostState, renounceRolePostMap, evmS, initState,
                       storageStore_accountMap, Stele.EVM.storageLoad, State.lookupAccount,
                       Account.lookupStorage, renounceRoleStorageWord])
-                  (returnEquiv.fallthrough rfl rfl (by native_decide))
+                  (returnEquiv.fallthrough rfl rfl (by
+                simp [renounceRoleTransition, encodeReturnValues?, encodeABIValues?,
+                  encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
             · have hpf : I.perm = false := by simpa using hperm
               have hbody := accessControlRenounceRoleBodyStatic (fork := fork) evmS I hsz68
                 (by simp only [evmS, initState]; exact hwv) hcallerStele htargetStele
                 (by simp only [evmS, initState]; exact hpf)
-              exact (permSplit_false hpf (accessControlRenounceRoleX_revoke_write
-                  (g := Sat256.ofUInt256 g) hsz68 hcanon htargetNonzero rd436))
+              exact (permSplit_false hpf (accessControlRenounceRoleX_write
+                  (g := Sat256.ofUInt256 g) hsz68 hsize hbig hcanon hcaller htargetNonzero
+                  hreach))
                 |>.reEquivStaticHalt hcode hd hdec hbody
         · have hcallerStele :
               AccountAddress.ofNat (renounceRoleCallerWord I).toNat ≠ evmS.executionEnv.source := by
@@ -1008,7 +662,7 @@ theorem accessControlRenounceRoleBody {σ A I}
           have hbody := accessControlRenounceRoleBodyReverts_caller (fork := fork) evmS I
             (by simp only [evmS, initState]; exact hwv) hcallerStele
           exact (accessControlRenounceRoleX_caller_revert (g := Sat256.ofUInt256 g)
-              hcanon hcaller rd395)
+              hsz68 hsize hbig hcanon hcaller hreach)
             |>.reEquivExecutionRevert hcode hd hdec hbody
       · have hdec := accessControlDecode_renounceRole_none_noncanon_caller
           (I := I) hsz68 hbig hcanon

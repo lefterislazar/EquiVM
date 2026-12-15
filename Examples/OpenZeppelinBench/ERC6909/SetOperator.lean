@@ -1,6 +1,7 @@
 import Reasoning.WordArithmetic
 import Examples.OpenZeppelinBench.ERC6909.Storage
-import Examples.OpenZeppelinBench.ERC6909.Approve
+import Examples.OpenZeppelinBench.ERC6909.Routines
+import Reasoning.ABIComposite
 import Examples.OpenZeppelinBench.Pausable.Storage
 import Reasoning.SteleBody
 
@@ -9,7 +10,6 @@ variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
-set_option maxHeartbeats 2000000
 
 namespace OpenZeppelinBench.ERC6909
 
@@ -371,198 +371,157 @@ theorem setOperatorSource_zero_iff (I : ExecutionEnv) :
     rw [← setOperatorOwner_ofNat I, h]
     rfl
 
+/-! ## EVM traces over the block summaries -/
 
-def setOperatorOwnerHashMem (owner : UInt256) : ByteArray :=
-  twoWordHashMem owner ⟨1⟩ solcFreePtrMem
+theorem setOperatorSpenderWord_eq (I : ExecutionEnv) :
+    setOperatorSpenderWord I = calldataWord I.calldata 4 := by
+  show uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ + ⟨0⟩ : UInt256).toNat 32) = _
+  rw [show (⟨4⟩ + ⟨0⟩ : UInt256).toNat = 4 by decide]
 
-def setOperatorOwnerSlot (owner : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((setOperatorOwnerHashMem owner).readWithPadding 0 64)))
+theorem setOperatorApprovedWord_eq (I : ExecutionEnv) :
+    setOperatorApprovedWord I = calldataWord I.calldata 36 := by
+  show uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ + ⟨32⟩ : UInt256).toNat 32) = _
+  rw [show (⟨4⟩ + ⟨32⟩ : UInt256).toNat = 36 by decide]
 
-def setOperatorSpenderHashMem (owner spender : UInt256) : ByteArray :=
-  twoWordHashMem spender (setOperatorOwnerSlot owner) (setOperatorOwnerHashMem owner)
-
-def setOperatorSpenderSlot (owner spender : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((setOperatorSpenderHashMem owner spender).readWithPadding 0 64)))
-
-def setOperatorEventMem (owner spender approved : UInt256) : ByteArray :=
-  (UInt256.toByteArray (UInt256.isZero (UInt256.isZero approved))).write 0
-    (setOperatorSpenderHashMem owner spender) 128 32
-
-def setOperatorReturnMem (owner spender approved : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0
-    (setOperatorEventMem owner spender approved) 128 32
-
-theorem setOperatorOwnerHashMem_size (owner : UInt256) :
-    (setOperatorOwnerHashMem owner).size = 96 := by
-  unfold setOperatorOwnerHashMem
-  exact twoWordHashMem_size_96 owner ⟨1⟩ solcFreePtrMem_size
-
-theorem setOperatorSpenderHashMem_size (owner spender : UInt256) :
-    (setOperatorSpenderHashMem owner spender).size = 96 := by
-  unfold setOperatorSpenderHashMem
-  exact twoWordHashMem_size_96 spender (setOperatorOwnerSlot owner)
-    (setOperatorOwnerHashMem_size owner)
-
-theorem setOperatorOwnerHashMem_read0_64 (owner : UInt256) :
-    (setOperatorOwnerHashMem owner).readWithPadding 0 64 =
-      UInt256.toByteArray owner ++ UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold setOperatorOwnerHashMem
-  exact twoWordHashMem_read0_64 owner ⟨1⟩ solcFreePtrMem_size
-
-theorem setOperatorSpenderHashMem_read0_64 (owner spender : UInt256) :
-    (setOperatorSpenderHashMem owner spender).readWithPadding 0 64 =
-      UInt256.toByteArray spender ++ UInt256.toByteArray (setOperatorOwnerSlot owner) := by
-  unfold setOperatorSpenderHashMem
-  exact twoWordHashMem_read0_64 spender (setOperatorOwnerSlot owner)
-    (setOperatorOwnerHashMem_size owner)
-
-theorem setOperatorSpenderHashMem_read64 (owner spender : UInt256) :
-    (setOperatorSpenderHashMem owner spender).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold setOperatorSpenderHashMem setOperatorOwnerHashMem
-  apply twoWordHashMem_read64
-  · exact twoWordHashMem_size_96 owner ⟨1⟩ solcFreePtrMem_size
-  · exact twoWordHashMem_read64 owner ⟨1⟩ solcFreePtrMem_size solcFreePtrMem_read64
-
-theorem setOperatorSpenderHashMem_mload64 (owner spender : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (setOperatorSpenderHashMem owner spender).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((setOperatorSpenderHashMem owner spender).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [setOperatorSpenderHashMem_size]; decide)
-    (setOperatorSpenderHashMem_read64 owner spender)
-
-theorem setOperatorEventMem_size (owner spender approved : UInt256) :
-    (setOperatorEventMem owner spender approved).size = 160 := by
-  unfold setOperatorEventMem
-  rw [toByteArray_write_eq _ _ _ (by rw [setOperatorSpenderHashMem_size]; omega)
-      (by rw [setOperatorSpenderHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, setOperatorSpenderHashMem_size,
-    ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem setOperatorEventMem_read64 (owner spender approved : UInt256) :
-    (setOperatorEventMem owner spender approved).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold setOperatorEventMem
-  rw [toByteArray_write_eq _ _ _ (by rw [setOperatorSpenderHashMem_size]; omega)
-      (by rw [setOperatorSpenderHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, setOperatorSpenderHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, setOperatorSpenderHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [setOperatorSpenderHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [setOperatorSpenderHashMem_size]),
-    setOperatorSpenderHashMem_read64]
-
-theorem setOperatorEventMem_mload64 (owner spender approved : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (setOperatorEventMem owner spender approved).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((setOperatorEventMem owner spender approved).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [setOperatorEventMem_size]; decide)
-    (setOperatorEventMem_read64 owner spender approved)
-
-theorem setOperatorReturnMem_size (owner spender approved : UInt256) :
-    (setOperatorReturnMem owner spender approved).size = 160 := by
-  unfold setOperatorReturnMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size])
-      (by rw [setOperatorEventMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, setOperatorEventMem_size, toByteArray_size]
-  omega
-
-theorem setOperatorReturnMem_read64 (owner spender approved : UInt256) :
-    (setOperatorReturnMem owner spender approved).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold setOperatorReturnMem
-  rw [write32_read_below _ _ 128 64 (by rw [toByteArray_size])
-      (by rw [setOperatorEventMem_size]; omega) (by omega),
-    setOperatorEventMem_read64]
-
-theorem setOperatorReturnMem_mload64 (owner spender approved : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (setOperatorReturnMem owner spender approved).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((setOperatorReturnMem owner spender approved).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [setOperatorReturnMem_size]; decide)
-    (setOperatorReturnMem_read64 owner spender approved)
-
-theorem setOperatorReturnMem_read128 (owner spender approved : UInt256) :
-    (setOperatorReturnMem owner spender approved).readWithPadding 128 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold setOperatorReturnMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-      (by rw [setOperatorEventMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem setOperatorOwnerKeccakSlot (I : ExecutionEnv) :
-    setOperatorOwnerSlot (setOperatorOwnerWord I) =
-      mapSlot (keyValueToWord (.address I.source)) ⟨1⟩ := by
-  have hownerKey : keyValueToWord (.address I.source) = setOperatorOwnerWord I := by
-    rw [← setOperatorOwner_ofNat I]
-    exact keyValueToWord_address_of_canonical _
-      (setOperatorOwnerWord_canonical I)
-  unfold setOperatorOwnerSlot mapSlot
-  rw [setOperatorOwnerHashMem_read0_64, hownerKey]
-  exact mappingSlot_single (setOperatorOwnerWord I) ⟨1⟩
-
-theorem setOperatorFinalKeccakSlot (I : ExecutionEnv)
+/-- The operator slot as nested `mapSlot`s of the caller and the decoded spender. -/
+theorem setOperatorSlotI_eq (I : ExecutionEnv)
     (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus) :
-    setOperatorSpenderSlot (setOperatorOwnerWord I) (setOperatorSpenderWord I) =
-      setOperatorSlotI I := by
+    setOperatorSlotI I = mapSlot (calldataWord I.calldata 4)
+      (mapSlot (setOperatorOwnerWord I) (UInt256.ofNat 1)) := by
   have hownerKey : keyValueToWord (.address I.source) = setOperatorOwnerWord I := by
     rw [← setOperatorOwner_ofNat I]
-    exact keyValueToWord_address_of_canonical _
-      (setOperatorOwnerWord_canonical I)
-  have hspenderKey :
-      keyValueToWord (.address (AccountAddress.ofNat (setOperatorSpenderWord I).toNat)) =
-        setOperatorSpenderWord I :=
-    keyValueToWord_address_of_canonical _ hcanonSpender
-  unfold setOperatorSpenderSlot setOperatorSlotI operatorApprovalSlot mapSlot
-  rw [setOperatorSpenderHashMem_read0_64, setOperatorOwnerKeccakSlot I]
-  rw [hownerKey, hspenderKey]
-  exact mappingSlot_single (setOperatorSpenderWord I)
-    (uInt256OfByteArray (KEC (UInt256.toByteArray (setOperatorOwnerWord I) ++
-      UInt256.toByteArray (⟨1⟩ : UInt256))))
+    exact keyValueToWord_address_of_canonical _ (setOperatorOwnerWord_canonical I)
+  rw [setOperatorSlotI, operatorApprovalSlot, hownerKey,
+    keyValueToWord_address_of_canonical _ hcanonSpender, setOperatorSpenderWord_eq]
+  rfl
 
-/-! ## EVM trace for `setOperator(address,bool)` -/
+/-- The stored operator word, in the operand order of the generated summary. -/
+theorem setOperatorStoredWord_eq (σ : AccountMap) (I : ExecutionEnv)
+    (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus) :
+    setOperatorStoredWord σ I =
+      UInt256.lor (UInt256.isZero (UInt256.isZero (calldataWord I.calldata 36)))
+        (UInt256.land (UInt256.lnot (UInt256.ofNat 255))
+          (erc6909Store σ I.codeOwner (mapSlot (calldataWord I.calldata 4)
+            (mapSlot (setOperatorOwnerWord I) (UInt256.ofNat 1))))) := by
+  rw [setOperatorStoredWord, setOperatorBoolWord, setOperatorStorageWord,
+    setOperatorSlotI_eq I hcanonSpender, setOperatorApprovedWord_eq,
+    u256_lor_comm (UInt256.land _ _), u256_land_comm _ (UInt256.lnot _)]
+  rfl
 
-def setOperatorApprovalTopic : UInt256 :=
-  ⟨0xceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267⟩
+/-- `_setOperator` halts at its `SSTORE` in static mode: the steps of the generated summary
+    `erc6909Bench_block_1039` up to `RD.sstoreStatic`. -/
+theorem erc6909SetOperatorStatic1039 {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ}
+    {x0 x1 x2 : UInt256} {R : List UInt256}
+    (hstack : R.length + 11 ≤ 1024)
+    (hperm : ee.perm = false)
+    (h : RD fork erc6909BenchBytecode ee g s0 (UInt256.ofNat 1039) (x0 :: x1 :: x2 :: R)
+      mem aw rdata σ k C) :
+    RDstatic fork erc6909BenchBytecode g s0 := by
+  let r0 := h
+  have d0 := Examples.OpenZeppelinBench.ERC6909.Bytecode.decodes_code (t := 1039) rfl
+  have r1 := r0.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push1 (UInt256.ofNat 1) d1.head (by evm_ov)
+  have d2 := d1.next 2 rfl
+  have r3 := r2.push1 (UInt256.ofNat 1) d2.head (by evm_ov)
+  have d3 := d2.next 2 rfl
+  have r4 := r3.push1 (UInt256.ofNat 160) d3.head (by evm_ov)
+  have d4 := d3.next 2 rfl
+  have r5 := r4.shl d4.head (by evm_ov)
+  have d5 := d4.next 1 rfl
+  have r6 := r5.sub d5.head (by evm_ov)
+  have d6 := d5.next 1 rfl
+  have r7 := r6.dup4 d6.head (by evm_ov)
+  have d7 := d6.next 1 rfl
+  have r8 := r7.dup2 d7.head (by evm_ov)
+  have d8 := d7.next 1 rfl
+  have r9 := r8.and d8.head (by evm_ov)
+  have d9 := d8.next 1 rfl
+  have r10 := r9.push0 d9.head (by evm_ov)
+  have d10 := d9.next 1 rfl
+  have r11 := r10.dup2 d10.head (by evm_ov)
+  have d11 := d10.next 1 rfl
+  have r12 := r11.dup2 d11.head (by evm_ov)
+  have d12 := d11.next 1 rfl
+  have r13 := RD.genMstore r12 d12.head (by evm_ov)
+  have d13 := d12.next 1 rfl
+  have r14 := r13.push1 (UInt256.ofNat 1) d13.head (by evm_ov)
+  have d14 := d13.next 2 rfl
+  have r15 := r14.push1 (UInt256.ofNat 32) d14.head (by evm_ov)
+  have d15 := d14.next 2 rfl
+  have r16 := r15.swap1 d15.head (by evm_ov)
+  have d16 := d15.next 1 rfl
+  have r17 := r16.dup2 d16.head (by evm_ov)
+  have d17 := d16.next 1 rfl
+  have r18 := RD.genMstore r17 d17.head (by evm_ov)
+  have d18 := d17.next 1 rfl
+  have r19 := r18.push1 (UInt256.ofNat 64) d18.head (by evm_ov)
+  have d19 := d18.next 2 rfl
+  have r20 := r19.dup1 d19.head (by evm_ov)
+  have d20 := d19.next 1 rfl
+  have r21 := r20.dup4 d20.head (by evm_ov)
+  have d21 := d20.next 1 rfl
+  have r22 := RD.genKeccak256 r21 d21.head (by evm_ov)
+  have d22 := d21.next 1 rfl
+  have r23 := r22.swap5 d22.head (by evm_ov)
+  have d23 := d22.next 1 rfl
+  have r24 := r23.dup8 d23.head (by evm_ov)
+  have d24 := d23.next 1 rfl
+  have r25 := r24.and d24.head (by evm_ov)
+  have d25 := d24.next 1 rfl
+  have r26 := r25.dup1 d25.head (by evm_ov)
+  have d26 := d25.next 1 rfl
+  have r27 := r26.dup5 d26.head (by evm_ov)
+  have d27 := d26.next 1 rfl
+  have r28 := RD.genMstore r27 d27.head (by evm_ov)
+  have d28 := d27.next 1 rfl
+  have r29 := r28.swap5 d28.head (by evm_ov)
+  have d29 := d28.next 1 rfl
+  have r30 := r29.dup3 d29.head (by evm_ov)
+  have d30 := d29.next 1 rfl
+  have r31 := RD.genMstore r30 d30.head (by evm_ov)
+  have d31 := d30.next 1 rfl
+  have r32 := r31.swap2 d31.head (by evm_ov)
+  have d32 := d31.next 1 rfl
+  have r33 := r32.dup3 d32.head (by evm_ov)
+  have d33 := d32.next 1 rfl
+  have r34 := r33.swap1 d33.head (by evm_ov)
+  have d34 := d33.next 1 rfl
+  have r35 := RD.genKeccak256 r34 d34.head (by evm_ov)
+  have d35 := d34.next 1 rfl
+  have r36 := r35.dup1 d35.head (by evm_ov)
+  have d36 := d35.next 1 rfl
+  obtain ⟨_, _, r37⟩ := RD.sload r36 d36.head (by evm_ov)
+  have d37 := d36.next 1 rfl
+  have r38 := r37.push1 (UInt256.ofNat 255) d37.head (by evm_ov)
+  have d38 := d37.next 2 rfl
+  have r39 := r38.not d38.head (by evm_ov)
+  have d39 := d38.next 1 rfl
+  have r40 := r39.and d39.head (by evm_ov)
+  have d40 := d39.next 1 rfl
+  have r41 := r40.dup7 d40.head (by evm_ov)
+  have d41 := d40.next 1 rfl
+  have r42 := r41.iszero d41.head (by evm_ov)
+  have d42 := d41.next 1 rfl
+  have r43 := r42.iszero d42.head (by evm_ov)
+  have d43 := d42.next 1 rfl
+  have r44 := r43.swap1 d43.head (by evm_ov)
+  have d44 := d43.next 1 rfl
+  have r45 := r44.dup2 d44.head (by evm_ov)
+  have d45 := d44.next 1 rfl
+  have r46 := r45.or d45.head (by evm_ov)
+  have d46 := d45.next 1 rfl
+  have r47 := r46.swap1 d46.head (by evm_ov)
+  have d47 := d46.next 1 rfl
+  have r48 := r47.swap2 d47.head (by evm_ov)
+  have d48 := d47.next 1 rfl
+  exact RD.sstoreStatic r48 hperm d48.head (by evm_ov)
 
-theorem erc6909SetOperatorX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨247⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1790⟩
-      [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨261⟩, ⟨193⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push2 ⟨193⟩, push2 ⟨261⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨1790⟩, jump (by jump_dest) ]⟩
-
-theorem erc6909SetOperatorX_decoded {σ A I} {g : Sat256} {sel : UInt256}
+open erc6909BenchBlocks in
+/-- The dispatch arm and decoder (blocks 247, 1790, 261, 535) enter
+    `_setOperator(caller, spender, approved)` at pc 957. -/
+theorem erc6909SetOperatorX_toHelper {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
@@ -570,31 +529,20 @@ theorem erc6909SetOperatorX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨535⟩
-      [setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
+    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) (UInt256.ofNat 957)
+      [calldataWord I.calldata 36, calldataWord I.calldata 4, setOperatorOwnerWord I,
+        UInt256.ofNat 547, ⟨0⟩, calldataWord I.calldata 36, calldataWord I.calldata 4,
+        UInt256.ofNat 193, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨0⟩ :=
-    solcCalldataStaticLenCheckOk (words := 2) (by simpa using hsz68) hszhi hsize
-  obtain ⟨k, C, rd1790⟩ := erc6909SetOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have rd1629 := evm_run rd1790 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1807⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push2 ⟨1816⟩, dup4, push2 ⟨1629⟩, jump (by jump_dest) ]
-  obtain ⟨_, _, rd1816⟩ :=
-    erc6909DecodeAddrOk rd1629 hcanonSpender (by jump_dest) (by evm_ov)
-  have rd261 := evm_run rd1816 with [
-    jumpdest, swap2, pop, push1 ⟨32⟩, dup4, add, calldataload, dup1, iszero,
-    iszero, dup2, eq, push2 ⟨1836⟩,
-    jumpiT (by
-      simpa [setOperatorApprovedWord, calldataWord] using
-        boolCanonJump (word := setOperatorApprovedWord I) hbool)
-      (by jump_dest),
-    jumpdest, dup1, swap2, pop, pop, swap3, pop, swap3, swap1, pop,
-    jump (by jump_dest) ]
-  exact ⟨_, _, evm_run rd261 with [jumpdest, push2 ⟨535⟩, jump (by jump_dest)]⟩
+  rw [setOperatorSpenderWord_eq] at hcanonSpender
+  rw [setOperatorApprovedWord_eq] at hbool
+  obtain ⟨_, _, r247⟩ := hreach
+  obtain ⟨_, _, r261⟩ := erc6909Decode1790 (erc6909Bench_block_247 (by rd_stack) r247)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hcanonSpender hbool (by jump_dest)
+    (by rd_stack)
+  exact ⟨_, _, erc6909Bench_block_535 (by rd_stack) (erc6909Bench_block_261 (by rd_stack) r261)⟩
 
+open erc6909BenchBlocks in
 theorem erc6909SetOperatorX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hshort : I.calldata.size < 68)
@@ -602,17 +550,11 @@ theorem erc6909SetOperatorX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨1⟩ :=
-    solcCalldataStaticLenCheckShort (words := 2) hsz4 (by simpa using hshort) hsize
-      (by norm_num)
-  obtain ⟨k, C, rd1790⟩ := erc6909SetOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd1790 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1807⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r247⟩ := hreach
+  exact erc6909Decode1790Len (erc6909Bench_block_247 (by rd_stack) r247)
+    (solcDecodeLenCheckShort_4_64 hsz4 hshort hsize) (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909SetOperatorX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size)
     (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
@@ -620,16 +562,11 @@ theorem erc6909SetOperatorX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨1⟩ :=
-    solcCalldataStaticLenCheckHuge (words := 2) hbig hsize (by norm_num)
-  obtain ⟨k, C, rd1790⟩ := erc6909SetOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd1790 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1807⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r247⟩ := hreach
+  exact erc6909Decode1790Len (erc6909Bench_block_247 (by rd_stack) r247)
+    (solcDecodeLenCheckHuge_4_64 hbig hsize) (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909SetOperatorX_noncanon_spender {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -640,18 +577,12 @@ theorem erc6909SetOperatorX_noncanon_spender {σ A I} {g : Sat256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨0⟩ :=
-    solcCalldataStaticLenCheckOk (words := 2) (by simpa using hsz68) hszhi hsize
-  obtain ⟨k, C, rd1790⟩ := erc6909SetOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have rd1629 := evm_run rd1790 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1807⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push2 ⟨1816⟩, dup4, push2 ⟨1629⟩, jump (by jump_dest) ]
-  simpa [setOperatorSpenderWord, calldataWord] using
-    erc6909DecodeAddrRevert rd1629 hnc (by evm_ov)
+  rw [setOperatorSpenderWord_eq] at hnc
+  obtain ⟨_, _, r247⟩ := hreach
+  exact erc6909Decode1790Noncanon (erc6909Bench_block_247 (by rd_stack) r247)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hnc (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909SetOperatorX_noncanon_approved {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -662,46 +593,14 @@ theorem erc6909SetOperatorX_noncanon_approved {σ A I} {g : Sat256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨0⟩ :=
-    solcCalldataStaticLenCheckOk (words := 2) (by simpa using hsz68) hszhi hsize
-  obtain ⟨k, C, rd1790⟩ := erc6909SetOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  have rd1629 := evm_run rd1790 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1807⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push2 ⟨1816⟩, dup4, push2 ⟨1629⟩, jump (by jump_dest) ]
-  obtain ⟨_, _, rd1816⟩ :=
-    erc6909DecodeAddrOk rd1629 hcanonSpender (by jump_dest) (by evm_ov)
-  exact evm_run rd1816 with [
-    jumpdest, swap2, pop, push1 ⟨32⟩, dup4, add, calldataload, dup1, iszero,
-    iszero, dup2, eq, push2 ⟨1836⟩,
-    jumpiNT (by
-      simpa [setOperatorApprovedWord, calldataWord] using
-        boolNoncanonJump (word := setOperatorApprovedWord I) hnz hno),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  rw [setOperatorSpenderWord_eq] at hcanonSpender
+  rw [setOperatorApprovedWord_eq] at hnz hno
+  obtain ⟨_, _, r247⟩ := hreach
+  exact erc6909Decode1790Dirty (erc6909Bench_block_247 (by rd_stack) r247)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hcanonSpender hnz hno (by rd_stack)
 
-theorem erc6909SetOperatorX_toHelper {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
-    (hbool : setOperatorApprovedWord I = ⟨0⟩ ∨ setOperatorApprovedWord I = ⟨1⟩)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨247⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨957⟩
-      [setOperatorApprovedWord I, setOperatorSpenderWord I, setOperatorOwnerWord I,
-        ⟨547⟩, ⟨0⟩, setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd535⟩ := erc6909SetOperatorX_decoded
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hbool hreach
-  exact ⟨_, _, by
-    simpa [setOperatorOwnerWord] using evm_run rd535 with [
-      jumpdest, push0, push2 ⟨547⟩, caller, dup5, dup5, push2 ⟨957⟩,
-      jump (by jump_dest) ]⟩
-
+open erc6909BenchBlocks in
+/-- `_setOperator` reverts with `ERC6909InvalidApprover(0)` (blocks 957, 972, 698). -/
 theorem erc6909SetOperatorX_revert_owner {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -713,36 +612,38 @@ theorem erc6909SetOperatorX_revert_owner {σ A I} {g : Sat256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd957⟩ := erc6909SetOperatorX_toHelper
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hbool hreach
-  have hownerZeroWord : setOperatorOwnerWord I = ⟨0⟩ := (setOperatorSource_zero_iff I).mp hsource
-  have rd972 := evm_run rd957 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    push2 ⟨998⟩,
-    jumpiNT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask from by decide]
-      rw [hownerZeroWord]
-      decide) ]
-  exact evm_run rd972 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 ⟨0x198ecd53⟩, push1 ⟨227⟩, shl, dup2,
-    raw mstore 6 (solcReturnMem approveInvalidApproverSelectorWord)
-      (UInt256.ofNat 5) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push0, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (approveErrorMem approveInvalidApproverSelectorWord ⟨0⟩)
-      (UInt256.ofNat 6) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨36⟩, add, push2 ⟨698⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (approveErrorMem_mload64 approveInvalidApproverSelectorWord ⟨0⟩)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov) ]
+  obtain ⟨_, _, r957⟩ :=
+    erc6909SetOperatorX_toHelper hsz68 hsize hszhi hcanonSpender hbool hreach
+  have h0 : setOperatorOwnerWord I = ⟨0⟩ := (setOperatorSource_zero_iff I).mp hsource
+  exact erc6909Bench_block_698 (by rd_stack) (erc6909Bench_block_972 (by rd_stack)
+    (erc6909Bench_block_957_fallthrough (by rd_stack) (by rw [h0]; decide) r957))
 
+open erc6909BenchBlocks in
+/-- The owner check of `_setOperator` passes (block 957). -/
+theorem erc6909SetOperatorX_ownerOk {σ A I} {g : Sat256}
+    {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
+    (hbool : setOperatorApprovedWord I = ⟨0⟩ ∨ setOperatorApprovedWord I = ⟨1⟩)
+    (hsource : I.source ≠ AccountAddress.ofNat 0)
+    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
+      (initState σ g A I) ⟨247⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) (UInt256.ofNat 998)
+      [calldataWord I.calldata 36, calldataWord I.calldata 4, setOperatorOwnerWord I,
+        UInt256.ofNat 547, ⟨0⟩, calldataWord I.calldata 36, calldataWord I.calldata 4,
+        UInt256.ofNat 193, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  obtain ⟨_, _, r957⟩ :=
+    erc6909SetOperatorX_toHelper hsz68 hsize hszhi hcanonSpender hbool hreach
+  have hnz : setOperatorOwnerWord I ≠ ⟨0⟩ := fun h0 =>
+    hsource ((setOperatorSource_zero_iff I).mpr h0)
+  exact ⟨_, _, erc6909Bench_block_957_taken (by rd_stack)
+    (by rw [erc6909AddrMask_right (setOperatorOwnerWord_canonical I)]; exact hnz) r957⟩
+
+open erc6909BenchBlocks in
+/-- `_setOperator` reverts with `ERC6909InvalidSpender(0)` (blocks 998, 1013, 698). -/
 theorem erc6909SetOperatorX_revert_spender {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -755,86 +656,17 @@ theorem erc6909SetOperatorX_revert_spender {σ A I} {g : Sat256}
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd957⟩ := erc6909SetOperatorX_toHelper
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hbool hreach
-  have hownerWordNZ : setOperatorOwnerWord I ≠ ⟨0⟩ := by
-    intro hzero
-    exact hsource ((setOperatorSource_zero_iff I).mpr hzero)
-  have hspenderZeroWord : setOperatorSpenderWord I = ⟨0⟩ :=
-    (accountAddress_ofNat_zero_iff hcanonSpender).mp hspender
-  have rd1013 := evm_run rd957 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    push2 ⟨998⟩,
-    jumpiT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask from by decide]
-      rw [solcAddrMask_clean (setOperatorOwnerWord_canonical I)]
-      exact hownerWordNZ)
-      (by jump_dest),
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup3, and,
-    push2 ⟨1039⟩,
-    jumpiNT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask from by decide]
-      rw [hspenderZeroWord]
-      decide) ]
-  exact evm_run rd1013 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 ⟨0x6f65f465⟩, push1 ⟨224⟩, shl, dup2,
-    raw mstore 6 (solcReturnMem approveInvalidSpenderSelectorWord)
-      (UInt256.ofNat 5) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push0, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (approveErrorMem approveInvalidSpenderSelectorWord ⟨0⟩)
-      (UInt256.ofNat 6) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨36⟩, add, push2 ⟨698⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (approveErrorMem_mload64 approveInvalidSpenderSelectorWord ⟨0⟩)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov) ]
+  obtain ⟨_, _, r998⟩ :=
+    erc6909SetOperatorX_ownerOk hsz68 hsize hszhi hcanonSpender hbool hsource hreach
+  have h0 : calldataWord I.calldata 4 = ⟨0⟩ := by
+    rw [← setOperatorSpenderWord_eq]
+    exact (accountAddress_ofNat_zero_iff hcanonSpender).mp hspender
+  exact erc6909Bench_block_698 (by rd_stack) (erc6909Bench_block_1013 (by rd_stack)
+    (erc6909Bench_block_998_fallthrough (by rd_stack) (by rw [h0]; decide) r998))
 
-def setOperatorStoredSlotStack (I : ExecutionEnv) (sel : UInt256) : List UInt256 :=
-  [setOperatorSlotI I, setOperatorSlotI I, ⟨32⟩, ⟨64⟩,
-    UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-      (setOperatorOwnerWord I),
-    UInt256.land (setOperatorSpenderWord I)
-      (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩),
-    setOperatorApprovedWord I, setOperatorSpenderWord I, setOperatorOwnerWord I, ⟨547⟩, ⟨0⟩,
-    setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-
-def setOperatorStoredLoadedStack (σ : AccountMap) (I : ExecutionEnv)
-    (sel : UInt256) : List UInt256 :=
-  [setOperatorStorageWord σ I, setOperatorSlotI I, ⟨32⟩, ⟨64⟩,
-    UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-      (setOperatorOwnerWord I),
-    UInt256.land (setOperatorSpenderWord I)
-      (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩),
-    setOperatorApprovedWord I, setOperatorSpenderWord I, setOperatorOwnerWord I, ⟨547⟩, ⟨0⟩,
-    setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-
-def setOperatorStoredFinalStack (I : ExecutionEnv) (sel : UInt256) : List UInt256 :=
-  [UInt256.isZero (UInt256.isZero (setOperatorApprovedWord I)), ⟨32⟩, ⟨64⟩,
-    setOperatorOwnerWord I, setOperatorSpenderWord I, setOperatorApprovedWord I,
-    setOperatorSpenderWord I, setOperatorOwnerWord I, ⟨547⟩, ⟨0⟩,
-    setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-
-def setOperatorStoredPreStoreStack (σ : AccountMap) (I : ExecutionEnv)
-    (sel : UInt256) : List UInt256 :=
-  [setOperatorSlotI I, setOperatorStoredWord σ I,
-    UInt256.isZero (UInt256.isZero (setOperatorApprovedWord I)), ⟨32⟩, ⟨64⟩,
-    setOperatorOwnerWord I, setOperatorSpenderWord I, setOperatorApprovedWord I,
-    setOperatorSpenderWord I, setOperatorOwnerWord I, ⟨547⟩, ⟨0⟩,
-    setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-
-def setOperatorStoredPostMap (σ : AccountMap) (I : ExecutionEnv) : AccountMap :=
-  sstoreAccountMap I.codeOwner σ (setOperatorSlotI I) (setOperatorStoredWord σ I)
-
-set_option maxHeartbeats 3000000 in
-theorem erc6909SetOperatorX_toStoredSlot {σ A I} {g : Sat256}
+open erc6909BenchBlocks in
+/-- The spender check of `_setOperator` passes (block 998). -/
+theorem erc6909SetOperatorX_checked {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -845,185 +677,26 @@ theorem erc6909SetOperatorX_toStoredSlot {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1081⟩
-      (setOperatorStoredSlotStack I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd957⟩ := erc6909SetOperatorX_toHelper
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hbool hreach
-  have hownerWordNZ : setOperatorOwnerWord I ≠ ⟨0⟩ := by
-    intro hzero
-    exact hsource ((setOperatorSource_zero_iff I).mpr hzero)
-  have hspenderWordNZ : setOperatorSpenderWord I ≠ ⟨0⟩ := by
-    intro hzero
-    exact hspender ((accountAddress_ofNat_zero_iff hcanonSpender).mpr hzero)
-  have rd1039 := evm_run rd957 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    push2 ⟨998⟩,
-    jumpiT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask from by decide]
-      rw [solcAddrMask_clean (setOperatorOwnerWord_canonical I)]
-      exact hownerWordNZ)
-      (by jump_dest),
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup3, and,
-    push2 ⟨1039⟩,
-    jumpiT (by
-      rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-        solcAddrMask from by decide]
-      rw [solcAddrMask_clean hcanonSpender]
-      exact hspenderWordNZ)
-      (by jump_dest) ]
-  have hslot := setOperatorFinalKeccakSlot I hcanonSpender
-  have rd1066 := evm_run rd1039 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, dup2, and,
-    push0, dup2, dup2,
-    raw mstore 0 (wordAt0Mem (setOperatorOwnerWord I) solcFreePtrMem)
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [solcAddrMask_clean_left (setOperatorOwnerWord_canonical I)]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩, swap1, dup2,
-    raw mstore 0 (setOperatorOwnerHashMem (setOperatorOwnerWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup4,
-    raw keccak256 0 (setOperatorOwnerSlot (setOperatorOwnerWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd1067 := RD.swap5 rd1066 (by decide) (by evm_ov)
-  have rd1072 := evm_run rd1067 with [
-    dup8, and, dup1, dup5,
-    raw mstore 0 (wordAt0Mem (setOperatorSpenderWord I)
-        (setOperatorOwnerHashMem (setOperatorOwnerWord I)))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [solcAddrMask_clean hcanonSpender]
-        rfl)
-      (by decide) (by evm_ov) ]
-  have rd1073 := RD.swap5 rd1072 (by decide) (by evm_ov)
-  have rd1081 := evm_run rd1073 with [
-    dup3,
-    raw mstore 0 (setOperatorSpenderHashMem (setOperatorOwnerWord I)
-        (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    swap2, dup3, swap1,
-    raw keccak256 0 (setOperatorSlotI I) (UInt256.ofNat 3)
-      (by decide) mem_cost hslot (by decide) (by evm_ov),
-    dup1 ]
-  exact ⟨_, _, by simpa [setOperatorStoredSlotStack] using! rd1081⟩
+    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) (UInt256.ofNat 1039)
+      [calldataWord I.calldata 36, calldataWord I.calldata 4, setOperatorOwnerWord I,
+        UInt256.ofNat 547, ⟨0⟩, calldataWord I.calldata 36, calldataWord I.calldata 4,
+        UInt256.ofNat 193, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  obtain ⟨_, _, r998⟩ :=
+    erc6909SetOperatorX_ownerOk hsz68 hsize hszhi hcanonSpender hbool hsource hreach
+  have hnz : calldataWord I.calldata 4 ≠ ⟨0⟩ := by
+    rw [← setOperatorSpenderWord_eq]
+    exact fun h0 => hspender ((accountAddress_ofNat_zero_iff hcanonSpender).mpr h0)
+  rw [setOperatorSpenderWord_eq] at hcanonSpender
+  exact ⟨_, _, erc6909Bench_block_998_taken (by rd_stack)
+    (by rw [erc6909AddrMask_right hcanonSpender]; exact hnz) r998⟩
 
-theorem erc6909SetOperatorX_loaded {σ A I} {g : Sat256} {sel : UInt256}
-    (hslotReach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨1081⟩ (setOperatorStoredSlotStack I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1082⟩
-      (setOperatorStoredLoadedStack σ I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd1081⟩ := hslotReach
-  obtain ⟨_, _, rd1082raw⟩ := rd1081.sload (by decide) (by evm_ov)
-  exact ⟨_, _, by
-    simpa [setOperatorStoredSlotStack, setOperatorStoredLoadedStack, setOperatorStorageWord,
-      Stele.EVM.storageLoad, State.lookupAccount, Account.lookupStorage, initState]
-      using! rd1082raw⟩
-
-theorem erc6909SetOperatorX_toPreStore {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
-    (hloaded : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨1082⟩ (setOperatorStoredLoadedStack σ I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1094⟩
-      (setOperatorStoredPreStoreStack σ I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k1082, C1082, rd1082⟩ := hloaded
-  have rd1082' :
-      RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1082⟩
-        [setOperatorStorageWord σ I, setOperatorSlotI I, ⟨32⟩, ⟨64⟩,
-          UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-            (setOperatorOwnerWord I),
-          UInt256.land (setOperatorSpenderWord I)
-            (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩),
-          setOperatorApprovedWord I, setOperatorSpenderWord I, setOperatorOwnerWord I,
-          ⟨547⟩, ⟨0⟩, setOperatorApprovedWord I, setOperatorSpenderWord I, ⟨193⟩, sel]
-        (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-        (UInt256.ofNat 3) ByteArray.empty σ k1082 C1082 := by
-    simpa [setOperatorStoredLoadedStack] using rd1082
-  have rd1091 := evm_run rd1082' with [
-    push1 ⟨255⟩, not, and, dup7, iszero, iszero, swap1, dup2 ]
-  have rd1092 := RD.or rd1091 (by decide) (by simp)
-  have rd1094 := evm_run rd1092 with [swap1, swap2]
-  have hmask :
-      UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask := by
-    decide
-  have hownerClean :
-      UInt256.land solcAddrMask (setOperatorOwnerWord I) = setOperatorOwnerWord I :=
-    solcAddrMask_clean_left (setOperatorOwnerWord_canonical I)
-  have hspenderClean :
-      UInt256.land (setOperatorSpenderWord I) solcAddrMask = setOperatorSpenderWord I :=
-    solcAddrMask_clean hcanonSpender
-  have hstoredWord :
-      UInt256.lor (UInt256.isZero (UInt256.isZero (setOperatorApprovedWord I)))
-          (UInt256.land (UInt256.lnot ⟨255⟩) (setOperatorStorageWord σ I)) =
-        setOperatorStoredWord σ I := by
-    unfold setOperatorStoredWord setOperatorBoolWord
-    rw [u256_lor_comm]
-    rw [Reasoning.Theory.u256_land_comm (UInt256.lnot ⟨255⟩)
-      (setOperatorStorageWord σ I)]
-  have rd1094' := rd1094
-  rw [hmask, hownerClean, hspenderClean, hstoredWord] at rd1094'
-  exact ⟨_, _, by
-    simpa [setOperatorStoredPreStoreStack] using! rd1094'⟩
-
-/-- The operator-flag `SSTORE` (the first forbidden opcode on the success path): with write
-    permission the store happens; in static mode the run halts there. -/
-theorem erc6909SetOperatorX_sstore {σ A I} {g : Sat256} {sel : UInt256}
-    (hpre : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨1094⟩ (setOperatorStoredPreStoreStack σ I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1095⟩
-      (setOperatorStoredFinalStack I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty (setOperatorStoredPostMap σ I) k C)
-    ∨ (I.perm = false ∧ RDstatic fork erc6909BenchBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd1094⟩ := hpre
-  by_cases hp : I.perm = true
-  · obtain ⟨k, C, rd1095⟩ := rd1094.sstore hp (by decide) (by evm_ov)
-    refine Or.inl ⟨hp, k, C, ?_⟩
-    simpa [setOperatorStoredPreStoreStack, setOperatorStoredPostMap] using! rd1095
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd1094.sstoreStatic hpf (by decide) (by evm_ov)⟩
-
-theorem erc6909SetOperatorX_storeLoaded {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
-    (hloaded : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨1082⟩ (setOperatorStoredLoadedStack σ I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1095⟩
-      (setOperatorStoredFinalStack I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty (setOperatorStoredPostMap σ I) k C)
-    ∨ (I.perm = false ∧ RDstatic fork erc6909BenchBytecode g (initState σ g A I)) := by
-  exact erc6909SetOperatorX_sstore (σ := σ)
-    (A := A) (I := I) (g := g) (sel := sel)
-    (erc6909SetOperatorX_toPreStore (fork := fork) (σ := σ)
-      (A := A) (I := I) (g := g) (sel := sel) hcanonSpender hloaded)
-
-theorem erc6909SetOperatorX_stored {σ A I} {g : Sat256}
+/-- `_setOperator` in static mode halts at its `SSTORE`. -/
+theorem erc6909SetOperatorX_static {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hpf : I.perm = false)
     (hcanonSpender : (setOperatorSpenderWord I).toNat < EVM.addressModulus)
     (hbool : setOperatorApprovedWord I = ⟨0⟩ ∨ setOperatorApprovedWord I = ⟨1⟩)
     (hsource : I.source ≠ AccountAddress.ofNat 0)
@@ -1031,18 +704,14 @@ theorem erc6909SetOperatorX_stored {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
       (initState σ g A I) ⟨247⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1095⟩
-      (setOperatorStoredFinalStack I sel)
-      (setOperatorSpenderHashMem (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (UInt256.ofNat 3) ByteArray.empty (setOperatorStoredPostMap σ I) k C)
-    ∨ (I.perm = false ∧ RDstatic fork erc6909BenchBytecode g (initState σ g A I)) := by
-  exact erc6909SetOperatorX_storeLoaded (σ := σ)
-    (A := A) (I := I) (g := g) (sel := sel) hcanonSpender
-    (erc6909SetOperatorX_loaded
-      (erc6909SetOperatorX_toStoredSlot (fork := fork) (σ := σ)
-        (A := A) (g := g) (sel := sel)
-        hsz68 hsize hszhi hcanonSpender hbool hsource hspender hreach))
+    RDstatic fork erc6909BenchBytecode g (initState σ g A I) := by
+  obtain ⟨_, _, r1039⟩ := erc6909SetOperatorX_checked hsz68 hsize hszhi hcanonSpender hbool
+    hsource hspender hreach
+  exact erc6909SetOperatorStatic1039 (by rd_stack) hpf r1039
 
+open erc6909BenchBlocks in
+/-- `setOperator` updates the operator flag, emits `OperatorSet` (blocks 1039, 1143, 547) and
+    returns `true` (blocks 193, 165). -/
 theorem erc6909X_setOperator {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1058,75 +727,26 @@ theorem erc6909X_setOperator {σ A I} {g : Sat256}
     RDret fork erc6909BenchBytecode g (initState σ g A I)
       (sstoreAccountMap I.codeOwner σ (setOperatorSlotI I) (setOperatorStoredWord σ I))
       (UInt256.toByteArray (⟨1⟩ : UInt256)) := by
-  obtain ⟨_, _, rd1095⟩ := permSplit_true hperm (erc6909SetOperatorX_stored
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hbool hsource hspender hreach)
-  have rd1142pre := evm_run rd1095 with [
-    swap2,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (setOperatorSpenderHashMem_mload64 (setOperatorOwnerWord I) (setOperatorSpenderWord I))
-      (by decide) (by evm_ov),
-    swap2, dup3,
-    raw mstore 6 (setOperatorEventMem (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-        (setOperatorApprovedWord I))
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by
-        rw [show UInt256.isZero (UInt256.isZero (setOperatorApprovedWord I)) =
-          UInt256.isZero (UInt256.isZero (setOperatorApprovedWord I)) from rfl]
-        rfl)
-      (by decide) (by evm_ov) ]
-  have rd1133 := rd1142pre.pushConst setOperatorApprovalTopic (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd1142Log := evm_run rd1133 with [
-    swap2, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (setOperatorEventMem_mload64 (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-        (setOperatorApprovedWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1 ]
-  have rd1143 := rd1142Log.log3 0 (UInt256.ofNat 5) (by decide) hperm mem_cost
-    (by decide) (by evm_ov)
-  have rd547 := evm_run rd1143 with [pop, pop, pop, jump (by jump_dest)]
-  have rd193 := evm_run rd547 with [
-    jumpdest, pop, push1 ⟨1⟩, swap3, swap2, pop, pop, jump (by jump_dest) ]
-  have rd165 := evm_run rd193 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (setOperatorEventMem_mload64 (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-        (setOperatorApprovedWord I))
-      (by decide) (by evm_ov),
-    swap1, iszero, iszero, dup2,
-    raw mstore 0 (setOperatorReturnMem (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-        (setOperatorApprovedWord I))
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by
-        rw [show UInt256.isZero (UInt256.isZero (⟨1⟩ : UInt256)) = ⟨1⟩ from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨165⟩, jump (by jump_dest) ]
-  exact evm_run rd165 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (setOperatorReturnMem_mload64 (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-        (setOperatorApprovedWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (⟨1⟩ : UInt256)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32
-            from by decide]
-        change (setOperatorReturnMem (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-            (setOperatorApprovedWord I)).readWithPadding 128 32 =
-          UInt256.toByteArray (⟨1⟩ : UInt256)
-        exact setOperatorReturnMem_read128 (setOperatorOwnerWord I) (setOperatorSpenderWord I)
-          (setOperatorApprovedWord I))
-      (by evm_ov) ]
+  obtain ⟨_, _, r1039⟩ := erc6909SetOperatorX_checked hsz68 hsize hszhi hcanonSpender hbool
+    hsource hspender hreach
+  have hcanon4 : (calldataWord I.calldata 4).toNat < EVM.addressModulus := by
+    rw [← setOperatorSpenderWord_eq]; exact hcanonSpender
+  obtain ⟨_, _, r1143⟩ := erc6909Bench_block_1039 (by rd_stack) hperm r1039
+  have r547 := erc6909Bench_block_1143 (by rd_stack) (by jump_dest) r1143
+  have r193 := (erc6909Bench_block_547 (by rd_stack) (by jump_dest) r547).e69Cast
+    (acc' := sstoreAccountMap I.codeOwner σ (setOperatorSlotI I) (setOperatorStoredWord σ I))
+    rfl rfl
+    (by
+      rw [erc6909AddrMask_left (setOperatorOwnerWord_canonical I),
+        erc6909AddrMask_right hcanon4, erc6909Keccak2, erc6909Keccak2,
+        setOperatorSlotI_eq I hcanonSpender, setOperatorStoredWord_eq σ I hcanonSpender]
+      rfl)
+  have r := erc6909ReturnBool193_160 r193
+    (by
+      simp only [rd_block]
+      exact erc6909Mem160_event (erc6909Mem_two (erc6909Mem_two erc6909Mem_free _ _) _ _) _)
+    (by rd_stack)
+  rwa [show UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)) = ⟨1⟩ by decide] at r
 
 theorem erc6909SetOperatorBodyCore
     {σ A I} {g : UInt256}
@@ -1197,8 +817,8 @@ theorem erc6909SetOperatorBodyCore
                     (by simpa [evmS, initState] using hsource)
                     (by simpa [evmS, initState] using hspender)
                     (by simp only [evmS, initState]; exact hpf)
-                exact (permSplit_false hpf (erc6909SetOperatorX_stored (g := Sat256.ofUInt256 g)
-                    hsz68 hsize hbig hcanonSpender hbool hsource hspender hreach))
+                exact (erc6909SetOperatorX_static (g := Sat256.ofUInt256 g)
+                    hsz68 hsize hbig hpf hcanonSpender hbool hsource hspender hreach)
                   |>.reEquivStaticHalt hcode hd hdec hbody
         · have hnz : setOperatorApprovedWord I ≠ ⟨0⟩ := by
             intro hzero

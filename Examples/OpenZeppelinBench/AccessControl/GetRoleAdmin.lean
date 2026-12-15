@@ -43,11 +43,6 @@ def getRoleAdminSlot (I : ExecutionEnv) : UInt256 :=
 def getRoleAdminLoc (I : ExecutionEnv) : StorageLoc :=
   bytes32Loc (getRoleAdminSlot I)
 
-def getRoleAdminBaseSlot (I : ExecutionEnv) : UInt256 :=
-  uInt256OfByteArray
-    (KEC (UInt256.toByteArray (getRoleAdminRoleWord I) ++
-      UInt256.toByteArray (⟨0⟩ : UInt256)))
-
 def getRoleAdminWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
   σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD (getRoleAdminSlot I) ⟨0⟩)
 
@@ -71,13 +66,6 @@ theorem getRoleAdminKeyValueToWord {I : ExecutionEnv} (hsz36 : 36 ≤ I.calldata
     readBytes_at_toList I.calldata 4 (by omega) (by decide)]
   rw [byteArray_toList_eq]
 
-
-theorem getRoleAdminSlot_evm (I : ExecutionEnv) (hsz36 : 36 ≤ I.calldata.size) :
-    getRoleAdminSlot I = getRoleAdminBaseSlot I + ⟨1⟩ := by
-  unfold getRoleAdminSlot roleAdminSlot roleDataSlot mapSlot addSlot getRoleAdminRoleKey
-  rw [getRoleAdminKeyValueToWord hsz36]
-  rw [word_ofNat_add_one_eq]
-  rfl
 
 theorem accessControlGetRoleAdminSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x24, 0x8a, 0x9c, 0xa3]⟩) :
@@ -172,134 +160,22 @@ theorem accessControlGetRoleAdminBodyReturns (evm : EVM.State) (I : ExecutionEnv
           accessControlStorageLocLoad_bytes32 evm (getRoleAdminSlot I)]
       simp [getRoleAdminCurrent])
 
-/-! ## EVM scratch memory and trace -/
+/-! ## EVM traces over the block summaries -/
 
-
-def getRoleAdminRoleMem (I : ExecutionEnv) : ByteArray :=
-  wordAt0Mem (getRoleAdminRoleWord I) solcFreePtrMem
-
-def getRoleAdminHashMem (I : ExecutionEnv) : ByteArray :=
-  twoWordHashMem (getRoleAdminRoleWord I) ⟨0⟩ solcFreePtrMem
-
-def getRoleAdminReturnMem (I : ExecutionEnv) (val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 (getRoleAdminHashMem I) 128 32
-
-theorem getRoleAdminRoleMem_size (I : ExecutionEnv) :
-    (getRoleAdminRoleMem I).size = 96 := by
-  unfold getRoleAdminRoleMem
-  exact wordAt0Mem_size_96 (getRoleAdminRoleWord I) solcFreePtrMem_size
-
-theorem getRoleAdminHashMem_size (I : ExecutionEnv) :
-    (getRoleAdminHashMem I).size = 96 := by
-  unfold getRoleAdminHashMem
-  exact twoWordHashMem_size_96 (getRoleAdminRoleWord I) ⟨0⟩ solcFreePtrMem_size
-
-theorem getRoleAdminHashMem_read64 (I : ExecutionEnv) :
-    (getRoleAdminHashMem I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold getRoleAdminHashMem
-  exact twoWordHashMem_read64 (getRoleAdminRoleWord I) ⟨0⟩ solcFreePtrMem_size
-    solcFreePtrMem_read64
-
-theorem getRoleAdminHashMem_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (getRoleAdminHashMem I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((getRoleAdminHashMem I).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [getRoleAdminHashMem_size]; decide)
-    (getRoleAdminHashMem_read64 I)
-
-theorem getRoleAdminHashMem_read0_64 (I : ExecutionEnv) :
-    (getRoleAdminHashMem I).readWithPadding 0 64 =
-      UInt256.toByteArray (getRoleAdminRoleWord I) ++ UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold getRoleAdminHashMem
-  exact twoWordHashMem_read0_64 (getRoleAdminRoleWord I) ⟨0⟩
-    solcFreePtrMem_size
-
-theorem getRoleAdminBaseKeccakSlot (I : ExecutionEnv) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((getRoleAdminHashMem I).readWithPadding
-          (⟨0⟩ : UInt256).toNat (⟨64⟩ : UInt256).toNat))) =
-      getRoleAdminBaseSlot I := by
-  rw [show (⟨0⟩ : UInt256).toNat = 0 from by decide,
-    show (⟨64⟩ : UInt256).toNat = 64 from by decide]
-  rw [getRoleAdminHashMem_read0_64]
-  unfold getRoleAdminBaseSlot
-  exact mappingSlot_single (getRoleAdminRoleWord I) ⟨0⟩
-
-theorem getRoleAdminReturnMem_size (I : ExecutionEnv) (val : UInt256) :
-    (getRoleAdminReturnMem I val).size = 160 := by
-  unfold getRoleAdminReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [getRoleAdminHashMem_size]; omega)
-      (by rw [getRoleAdminHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, getRoleAdminHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem getRoleAdminReturnMem_read64 (I : ExecutionEnv) (val : UInt256) :
-    (getRoleAdminReturnMem I val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold getRoleAdminReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [getRoleAdminHashMem_size]; omega)
-      (by rw [getRoleAdminHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, getRoleAdminHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, getRoleAdminHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [getRoleAdminHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [getRoleAdminHashMem_size]),
-    getRoleAdminHashMem_read64]
-
-theorem getRoleAdminReturnMem_mload64 (I : ExecutionEnv) (val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (getRoleAdminReturnMem I val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((getRoleAdminReturnMem I val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [getRoleAdminReturnMem_size]; decide)
-    (getRoleAdminReturnMem_read64 I val)
-
-theorem getRoleAdminReturnMem_read128 (I : ExecutionEnv) (val : UInt256) :
-    (getRoleAdminReturnMem I val).readWithPadding 128 32 = UInt256.toByteArray val := by
-  unfold getRoleAdminReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [getRoleAdminHashMem_size]; omega)
-      (by rw [getRoleAdminHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, getRoleAdminHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size])]
-  rw [extract_append_right_window
-      (getRoleAdminHashMem I ++ ByteArray.zeroes (128 - (getRoleAdminHashMem I).size))
-      (UInt256.toByteArray val) 128 160 (by
-        rw [ByteArray.size_append, getRoleAdminHashMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num])]
-  rw [ByteArray.size_append, getRoleAdminHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray val).size ≤ 32
-    rw [toByteArray_size])
-
+open accessControlBenchBlocks in
+/-- The external wrapper (block 166) enters the `bytes32` decoder at pc 899. -/
 theorem accessControlGetRoleAdminX_toDecoder {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
       (initState σ g A I) ⟨166⟩ [accessControlSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨899⟩
-      [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨180⟩, ⟨200⟩, accessControlSelWord I]
+    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) (UInt256.ofNat 899)
+      [UInt256.ofNat 4, UInt256.ofNat I.calldata.size, UInt256.ofNat 180, UInt256.ofNat 200,
+        accessControlSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd166⟩ := hreach
-  exact ⟨_, _, evm_run rd166 with [
-    jumpdest, push2 ⟨200⟩, push2 ⟨180⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨899⟩, jump (by jump_dest) ]⟩
+  exact ⟨_, _, accessControlBench_block_166 (by rd_stack) rd166⟩
 
+open accessControlBenchBlocks in
 theorem accessControlGetRoleAdminX_decodeRevert {σ A I} {g : Sat256}
     (hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩)
     (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
@@ -308,31 +184,12 @@ theorem accessControlGetRoleAdminX_decodeRevert {σ A I} {g : Sat256}
     RDrev fork accessControlBenchBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd899⟩ := accessControlGetRoleAdminX_toDecoder
     (σ := σ) (A := A) (g := g) hreach
-  exact evm_run rd899 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨915⟩,
-    jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact accessControlBench_block_912 (by rd_stack)
+    (accessControlBench_block_899_fallthrough (by rd_stack) (by erw [hslt]; decide) rd899)
 
-theorem accessControlGetRoleAdminX_decoded {σ A I} {g : Sat256}
-    (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hreach : ∃ k C, RD fork accessControlBenchBytecode I g
-      (initState σ g A I) ⟨166⟩ [accessControlSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨180⟩
-      [getRoleAdminRoleWord I, ⟨200⟩, accessControlSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
-  obtain ⟨_, _, rd899⟩ := accessControlGetRoleAdminX_toDecoder
-    (σ := σ) (A := A) (g := g) hreach
-  have rd915 := evm_run rd899 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨915⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest) ]
-  have rd180 := evm_run rd915 with [jumpdest, pop, calldataload, swap2, swap1, pop,
-    jump (by jump_dest)]
-  exact ⟨_, _, by simpa [getRoleAdminRoleWord, calldataWord] using! rd180⟩
-
+open accessControlBenchBlocks in
+/-- The decoder (blocks 899, 915), the `_roles[role].adminRole` load (block 180) and the
+    `bytes32` return epilogue. -/
 theorem accessControlGetRoleAdminX {σ A I} {g : Sat256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -341,66 +198,22 @@ theorem accessControlGetRoleAdminX {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork accessControlBenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (getRoleAdminWord σ I)) := by
-  obtain ⟨_, _, rd180⟩ := accessControlGetRoleAdminX_decoded
-    (σ := σ) (A := A) (g := g) hsz36 hsize hszhi hreach
-  have hslot := getRoleAdminBaseKeccakSlot I
-  have rd194pre := evm_run rd180 with [
-    jumpdest, push0, swap1, dup2,
-    raw mstore 0 (getRoleAdminRoleMem I) (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup2, swap1,
-    raw mstore 0 (getRoleAdminHashMem I) (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1,
-    raw keccak256 0 (getRoleAdminBaseSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    push1 ⟨1⟩, add]
-  obtain ⟨_, _, rd198₀⟩ := rd194pre.sload (by decide) (by evm_ov)
-  have rd198 :
-      ∃ k C, RD fork accessControlBenchBytecode I g (initState σ g A I) ⟨198⟩
-        [getRoleAdminWord σ I, ⟨200⟩, accessControlSelWord I]
-        (getRoleAdminHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      have hpc198 :
-          (⟨180⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + UInt256.ofNat 2 +
-                        ⟨1⟩ +
-                      ⟨1⟩ +
-                    ⟨1⟩ +
-                  UInt256.ofNat 2 +
-                ⟨1⟩ +
-              ⟨1⟩ +
-            UInt256.ofNat 2 +
-          ⟨1⟩ +
-          ⟨1⟩ : UInt256) = ⟨198⟩ := by
-        decide
-      simpa [hpc198, getRoleAdminWord, getRoleAdminSlot_evm I hsz36,
-        u256_add_comm] using! rd198₀⟩
-  obtain ⟨_, _, rd198⟩ := rd198
-  have rd200 := evm_run rd198 with [swap1, jump (by jump_dest)]
-  have rd157 := evm_run rd200 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (getRoleAdminHashMem_mload64 I)
-      (by decide) (by evm_ov),
-    swap1, dup2,
-    raw mstore 6 (getRoleAdminReturnMem I (getRoleAdminWord σ I)) (UInt256.ofNat 5)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨157⟩, jump (by jump_dest) ]
-  exact evm_run rd157 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (getRoleAdminReturnMem_mload64 I (getRoleAdminWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (getRoleAdminWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide]
-        exact getRoleAdminReturnMem_read128 I (getRoleAdminWord σ I))
-      (by evm_ov) ]
+  obtain ⟨_, _, rd899⟩ := accessControlGetRoleAdminX_toDecoder
+    (σ := σ) (A := A) (g := g) hreach
+  have rd915 := accessControlBench_block_899_taken (by rd_stack)
+    (by erw [solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize]; decide) rd899
+  have rd180 := accessControlBench_block_915 (by rd_stack) (by jump_dest) rd915
+  obtain ⟨_, _, rd200⟩ := accessControlBench_block_180 (by rd_stack) (by jump_dest) rd180
+  have rd200 := rd200.acCast
+    (stk' := [acStore σ I.codeOwner (acAdminSlot (getRoleAdminRoleWord I)),
+      accessControlSelWord I])
+    (by simp only [rd_block]; rw [acKeccak2]; rfl) rfl rfl
+  have hw : getRoleAdminWord σ I =
+      acStore σ I.codeOwner (acAdminSlot (getRoleAdminRoleWord I)) := by
+    rw [getRoleAdminWord, getRoleAdminSlot, acAdminSlot_eq (getRoleAdminKeyValueToWord hsz36)]
+    rfl
+  rw [hw]
+  exact acReturnWord200 rd200 (acMem_two acMem_free _ _) (by rd_stack)
 
 theorem accessControlGetRoleAdminBody {σ A I}
     {g : UInt256}

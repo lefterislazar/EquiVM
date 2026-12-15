@@ -1,4 +1,5 @@
 import Examples.OpenZeppelinBench.ERC6909.Storage
+import Examples.OpenZeppelinBench.ERC6909.Routines
 import Examples.OpenZeppelinBench.Pausable.Storage
 import Reasoning.SteleBody
 
@@ -164,388 +165,51 @@ theorem erc6909IsOperatorBodyReturns (evm : EVM.State) (I : ExecutionEnv)
     (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by
       simpa [operatorApprovalRef] using evalExpr_isOperator_storage evm I)
 
-/-! ## EVM scratch memory for the `_operatorApprovals` nested mapping access -/
+/-! ## EVM traces over the block summaries -/
 
-def isOperatorOwnerMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray owner).write 0 solcFreePtrMem 0 32
+theorem isOperatorOwnerWord_eq (I : ExecutionEnv) :
+    isOperatorOwnerWord I = calldataWord I.calldata 4 := by
+  show uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ + ⟨0⟩ : UInt256).toNat 32) = _
+  rw [show (⟨4⟩ + ⟨0⟩ : UInt256).toNat = 4 by decide]
 
-def isOperatorInnerHashMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 (isOperatorOwnerMem owner) 32 32
+theorem isOperatorSpenderWord_eq (I : ExecutionEnv) :
+    isOperatorSpenderWord I = calldataWord I.calldata 36 := by
+  show uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ + ⟨32⟩ : UInt256).toNat 32) = _
+  rw [show (⟨4⟩ + ⟨32⟩ : UInt256).toNat = 36 by decide]
 
-def isOperatorInnerSlot (owner : UInt256) : UInt256 :=
-  UInt256.ofNat (fromByteArrayBigEndian
-    (KEC ((isOperatorInnerHashMem owner).readWithPadding 0 64)))
-
-def isOperatorSpenderMem (owner spender : UInt256) : ByteArray :=
-  (UInt256.toByteArray spender).write 0 (isOperatorInnerHashMem owner) 0 32
-
-def isOperatorOuterHashMem (owner spender : UInt256) : ByteArray :=
-  (UInt256.toByteArray (isOperatorInnerSlot owner)).write 0
-    (isOperatorSpenderMem owner spender) 32 32
-
-def isOperatorReturnMem (owner spender val : UInt256) : ByteArray :=
-  (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))).write 0
-    (isOperatorOuterHashMem owner spender) 128 32
-
-theorem isOperatorOwnerMem_size (owner : UInt256) :
-    (isOperatorOwnerMem owner).size = 96 := by
-  unfold isOperatorOwnerMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, solcFreePtrMem_size, toByteArray_size]
-  omega
-
-theorem isOperatorInnerHashMem_size (owner : UInt256) :
-    (isOperatorInnerHashMem owner).size = 96 := by
-  unfold isOperatorInnerHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [isOperatorOwnerMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, isOperatorOwnerMem_size, toByteArray_size]
-  omega
-
-theorem isOperatorSpenderMem_size (owner spender : UInt256) :
-    (isOperatorSpenderMem owner spender).size = 96 := by
-  unfold isOperatorSpenderMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [isOperatorInnerHashMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, isOperatorInnerHashMem_size, toByteArray_size]
-  omega
-
-theorem isOperatorOuterHashMem_size (owner spender : UInt256) :
-    (isOperatorOuterHashMem owner spender).size = 96 := by
-  unfold isOperatorOuterHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [isOperatorSpenderMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, isOperatorSpenderMem_size, toByteArray_size]
-  omega
-
-theorem isOperatorOwnerMem_read0 (owner : UInt256) :
-    (isOperatorOwnerMem owner).readWithPadding 0 32 = UInt256.toByteArray owner := by
-  unfold isOperatorOwnerMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray owner).size ≤ 32
-    rw [toByteArray_size])
-
-theorem isOperatorInnerHashMem_read0 (owner : UInt256) :
-    (isOperatorInnerHashMem owner).readWithPadding 0 32 = UInt256.toByteArray owner := by
-  unfold isOperatorInnerHashMem
-  rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
-      (by rw [isOperatorOwnerMem_size]; omega) (by omega),
-    isOperatorOwnerMem_read0]
-
-theorem isOperatorInnerHashMem_read32 (owner : UInt256) :
-    (isOperatorInnerHashMem owner).readWithPadding 32 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold isOperatorInnerHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by rw [isOperatorOwnerMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem isOperatorInnerHashMem_read64 (owner : UInt256) :
-    (isOperatorInnerHashMem owner).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold isOperatorInnerHashMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-      (by rw [isOperatorOwnerMem_size]; omega) (by omega)
-      (by rw [isOperatorOwnerMem_size])]
-  unfold isOperatorOwnerMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-      (by rw [solcFreePtrMem_size]; omega) (by omega)
-      (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
-
-theorem isOperatorInnerHashMem_read0_64 (owner : UInt256) :
-    (isOperatorInnerHashMem owner).readWithPadding 0 64 =
-      UInt256.toByteArray owner ++ UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [isOperatorInnerHashMem_size]; omega)]
-  have hleft :
-      (isOperatorInnerHashMem owner).extract 0 32 = UInt256.toByteArray owner := by
-    rw [← readWithPadding_eq_extract _ 0 (by rw [isOperatorInnerHashMem_size]; omega),
-      isOperatorInnerHashMem_read0]
-  have hright :
-      (isOperatorInnerHashMem owner).extract 32 64 =
-        UInt256.toByteArray (⟨1⟩ : UInt256) := by
-    rw [← readWithPadding_eq_extract _ 32 (by rw [isOperatorInnerHashMem_size]; omega),
-      isOperatorInnerHashMem_read32]
-  rw [show (isOperatorInnerHashMem owner).extract 0 64 =
-      (isOperatorInnerHashMem owner).extract 0 32 ++
-        (isOperatorInnerHashMem owner).extract 32 64 by
-      rw [ByteArray.extract_append_extract]
-      norm_num]
-  rw [hleft, hright]
-
-theorem isOperatorInnerKeccakSlot (I : ExecutionEnv)
-    (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus) :
-    isOperatorInnerSlot (isOperatorOwnerWord I) =
-      mapSlot (keyValueToWord (.address (AccountAddress.ofNat (isOperatorOwnerWord I).toNat))) ⟨1⟩ := by
-  unfold isOperatorInnerSlot mapSlot
-  rw [isOperatorInnerHashMem_read0_64]
-  rw [keyValueToWord_address_of_canonical _ hcanonOwner]
-  exact mappingSlot_single (isOperatorOwnerWord I) ⟨1⟩
-
-theorem isOperatorSpenderMem_read0 (owner spender : UInt256) :
-    (isOperatorSpenderMem owner spender).readWithPadding 0 32 =
-      UInt256.toByteArray spender := by
-  unfold isOperatorSpenderMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-      (by rw [isOperatorInnerHashMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray spender).size ≤ 32
-    rw [toByteArray_size])
-
-theorem isOperatorOuterHashMem_read0 (owner spender : UInt256) :
-    (isOperatorOuterHashMem owner spender).readWithPadding 0 32 =
-      UInt256.toByteArray spender := by
-  unfold isOperatorOuterHashMem
-  rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
-      (by rw [isOperatorSpenderMem_size]; omega) (by omega),
-    isOperatorSpenderMem_read0]
-
-theorem isOperatorOuterHashMem_read32 (owner spender : UInt256) :
-    (isOperatorOuterHashMem owner spender).readWithPadding 32 32 =
-      UInt256.toByteArray (isOperatorInnerSlot owner) := by
-  unfold isOperatorOuterHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-      (by rw [isOperatorSpenderMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (isOperatorInnerSlot owner)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem isOperatorOuterHashMem_read64 (owner spender : UInt256) :
-    (isOperatorOuterHashMem owner spender).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold isOperatorOuterHashMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-      (by rw [isOperatorSpenderMem_size]; omega)
-      (by omega)
-      (by rw [isOperatorSpenderMem_size])]
-  unfold isOperatorSpenderMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-      (by rw [isOperatorInnerHashMem_size]; omega) (by omega)
-      (by rw [isOperatorInnerHashMem_size]),
-    isOperatorInnerHashMem_read64]
-
-theorem isOperatorOuterHashMem_mload64 (owner spender : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (isOperatorOuterHashMem owner spender).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((isOperatorOuterHashMem owner spender).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [isOperatorOuterHashMem_size]; decide)
-    (isOperatorOuterHashMem_read64 owner spender)
-
-theorem isOperatorOuterHashMem_read0_64 (owner spender : UInt256) :
-    (isOperatorOuterHashMem owner spender).readWithPadding 0 64 =
-      UInt256.toByteArray spender ++ UInt256.toByteArray (isOperatorInnerSlot owner) := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [isOperatorOuterHashMem_size]; omega)]
-  have hleft :
-      (isOperatorOuterHashMem owner spender).extract 0 32 = UInt256.toByteArray spender := by
-    rw [← readWithPadding_eq_extract _ 0 (by rw [isOperatorOuterHashMem_size]; omega),
-      isOperatorOuterHashMem_read0]
-  have hright :
-      (isOperatorOuterHashMem owner spender).extract 32 64 =
-        UInt256.toByteArray (isOperatorInnerSlot owner) := by
-    rw [← readWithPadding_eq_extract _ 32 (by rw [isOperatorOuterHashMem_size]; omega),
-      isOperatorOuterHashMem_read32]
-  rw [show (isOperatorOuterHashMem owner spender).extract 0 64 =
-      (isOperatorOuterHashMem owner spender).extract 0 32 ++
-        (isOperatorOuterHashMem owner spender).extract 32 64 by
-      rw [ByteArray.extract_append_extract]
-      norm_num]
-  rw [hleft, hright]
-
-theorem isOperatorOuterKeccakSlot (I : ExecutionEnv)
+theorem isOperatorStorageWord_eq {σ : AccountMap} {I : ExecutionEnv}
     (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus)
     (hcanonSpender : (isOperatorSpenderWord I).toNat < EVM.addressModulus) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((isOperatorOuterHashMem (isOperatorOwnerWord I) (isOperatorSpenderWord I))
-          |>.readWithPadding 0 64)))
-      = isOperatorSlot I := by
-  rw [isOperatorOuterHashMem_read0_64, isOperatorInnerKeccakSlot I hcanonOwner]
-  unfold isOperatorSlot operatorApprovalSlot mapSlot
-  rw [keyValueToWord_address_of_canonical _ hcanonOwner,
-    keyValueToWord_address_of_canonical _ hcanonSpender]
-  exact mappingSlot_single (isOperatorSpenderWord I)
-    (mapSlot (isOperatorOwnerWord I) ⟨1⟩)
+    isOperatorStorageWord σ I = erc6909Store σ I.codeOwner
+      (mapSlot (calldataWord I.calldata 36) (mapSlot (calldataWord I.calldata 4) ⟨1⟩)) := by
+  rw [isOperatorStorageWord, isOperatorSlot, operatorApprovalSlot,
+    keyValueToWord_address_of_canonical _ hcanonOwner,
+    keyValueToWord_address_of_canonical _ hcanonSpender, isOperatorOwnerWord_eq,
+    isOperatorSpenderWord_eq]
+  rfl
 
-theorem isOperatorReturnMem_size (owner spender val : UInt256) :
-    (isOperatorReturnMem owner spender val).size = 160 := by
-  unfold isOperatorReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [isOperatorOuterHashMem_size]; omega)
-      (by rw [isOperatorOuterHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, isOperatorOuterHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
+open erc6909BenchBlocks in
+/-- `_operatorApprovals[owner][spender]` (block 343): returns the masked flag byte to `ret`. -/
+theorem erc6909OperatorRead343 {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {spender owner ret : UInt256}
+    {R : List UInt256}
+    (h : RD fork erc6909BenchBytecode ee g s0 (UInt256.ofNat 343)
+      (spender :: owner :: ret :: R) mem aw rdata σ k C)
+    (hm : erc6909Mem mem) (hcanonOwner : owner.toNat < EVM.addressModulus)
+    (hcanonSpender : spender.toNat < EVM.addressModulus)
+    (hret : (D_J erc6909BenchBytecode 0).contains ret = true)
+    (hov : R.length + 8 ≤ 1024) :
+    ∃ mem' aw' k' C', erc6909Mem mem' ∧ RD fork erc6909BenchBytecode ee g s0 ret
+      (UInt256.land (erc6909Store σ ee.codeOwner (mapSlot spender (mapSlot owner ⟨1⟩)))
+        ⟨255⟩ :: R) mem' aw' rdata σ k' C' := by
+  obtain ⟨_, _, r⟩ := erc6909Bench_block_343 (by rd_stack) hret h
+  refine ⟨_, _, _, _, erc6909Mem_two (erc6909Mem_two hm _ _) _ _, r.e69Cast ?_ rfl rfl⟩
+  simp only [rd_block]
+  rw [erc6909AddrMask_left hcanonOwner, erc6909AddrMask_left hcanonSpender, erc6909Keccak2,
+    erc6909Keccak2, u256_land_comm]
+  rfl
 
-theorem isOperatorReturnMem_read64 (owner spender val : UInt256) :
-    (isOperatorReturnMem owner spender val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold isOperatorReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [isOperatorOuterHashMem_size]; omega)
-      (by rw [isOperatorOuterHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, isOperatorOuterHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, isOperatorOuterHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [isOperatorOuterHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [isOperatorOuterHashMem_size]),
-    isOperatorOuterHashMem_read64]
-
-theorem isOperatorReturnMem_mload64 (owner spender val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (isOperatorReturnMem owner spender val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((isOperatorReturnMem owner spender val).readWithPadding
-          (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [isOperatorReturnMem_size]; decide)
-    (isOperatorReturnMem_read64 owner spender val)
-
-theorem isOperatorReturnMem_read128 (owner spender val : UInt256) :
-    (isOperatorReturnMem owner spender val).readWithPadding 128 32 =
-      UInt256.toByteArray (UInt256.isZero (UInt256.isZero val)) := by
-  unfold isOperatorReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [isOperatorOuterHashMem_size]; omega)
-      (by rw [isOperatorOuterHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, isOperatorOuterHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size])]
-  rw [extract_append_right_window
-      (isOperatorOuterHashMem owner spender ++
-        ByteArray.zeroes (128 - (isOperatorOuterHashMem owner spender).size))
-      (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))) 128 160 (by
-        rw [ByteArray.size_append, isOperatorOuterHashMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num])]
-  rw [ByteArray.size_append, isOperatorOuterHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))).size ≤ 32
-    rw [toByteArray_size])
-
-/-! ## EVM trace for `isOperator(address,address)` -/
-
-
-theorem erc6909IsOperatorX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1905⟩
-        [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨343⟩, ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push2 ⟨193⟩, push2 ⟨343⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨1905⟩, jump (by jump_dest) ]⟩
-
-theorem erc6909IsOperatorX_dec1629_owner {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1629⟩
-        [⟨4⟩, ⟨1931⟩, ⟨0⟩, ⟨0⟩, ⟨4⟩, UInt256.ofNat I.calldata.size, ⟨343⟩,
-          ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨0⟩ :=
-    solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1922⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push2 ⟨1931⟩, dup4, push2 ⟨1629⟩, jump (by jump_dest) ]⟩
-
-theorem erc6909IsOperatorX_dec1931 {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1931⟩
-        [isOperatorOwnerWord I, ⟨0⟩, ⟨0⟩, ⟨4⟩, UInt256.ofNat I.calldata.size,
-          ⟨343⟩, ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1629_owner
-    (σ := σ) (A := A) (g := g) (sel := sel) hsz68 hsize hszhi hreach
-  exact erc6909DecodeAddrOk rd hcanonOwner (by jump_dest) (by evm_ov)
-
-theorem erc6909IsOperatorX_dec1629_spender {σ A I} {g : Sat256}
-    {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1629⟩
-        [⟨4⟩ + ⟨32⟩, ⟨1945⟩, ⟨0⟩, isOperatorOwnerWord I, ⟨4⟩,
-          UInt256.ofNat I.calldata.size, ⟨343⟩, ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1931
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonOwner hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap2, pop, push2 ⟨1945⟩, push1 ⟨32⟩, dup5, add,
-    push2 ⟨1629⟩, jump (by jump_dest) ]⟩
-
-theorem erc6909IsOperatorX_dec1945 {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus)
-    (hcanonSpender : (isOperatorSpenderWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨1945⟩
-        [isOperatorSpenderWord I, ⟨0⟩, isOperatorOwnerWord I, ⟨4⟩,
-          UInt256.ofNat I.calldata.size, ⟨343⟩, ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1629_spender
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonOwner hreach
-  exact erc6909DecodeAddrOk rd hcanonSpender (by jump_dest) (by evm_ov)
-
-theorem erc6909IsOperatorX_decoded {σ A I} {g : Sat256} {sel : UInt256}
-    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hszhi : I.calldata.size < 2 ^ 255 + 4)
-    (hcanonOwner : (isOperatorOwnerWord I).toNat < EVM.addressModulus)
-    (hcanonSpender : (isOperatorSpenderWord I).toNat < EVM.addressModulus)
-    (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
-      (initState σ g A I) ⟨329⟩ [sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc6909BenchBytecode I g (initState σ g A I) ⟨343⟩
-        [isOperatorSpenderWord I, isOperatorOwnerWord I, ⟨193⟩, sel]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1945
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonOwner hcanonSpender hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap1, pop, swap3, pop, swap3, swap1, pop, jump (by jump_dest) ]⟩
-
+open erc6909BenchBlocks in
 theorem erc6909X_isOperator {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -556,92 +220,21 @@ theorem erc6909X_isOperator {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork erc6909BenchBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (isOperatorReturnWord σ I)) := by
-  obtain ⟨_, _, rd343⟩ := erc6909IsOperatorX_decoded
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonOwner hcanonSpender hreach
-  have hslot := isOperatorOuterKeccakSlot I hcanonOwner hcanonSpender
-  have rd373 := evm_run rd343 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap2, dup3, and,
-    push0, swap1, dup2,
-    raw mstore 0 (isOperatorOwnerMem (isOperatorOwnerWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [solcAddrMask_clean_left hcanonOwner]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩, swap1, dup2,
-    raw mstore 0 (isOperatorInnerHashMem (isOperatorOwnerWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup4,
-    raw keccak256 0 (isOperatorInnerSlot (isOperatorOwnerWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    swap4, swap1 ]
-  have rd374 := RD.swap5 rd373 (by decide) (by evm_ov)
-  have rd382 := evm_run rd374 with [
-    and, dup3,
-    raw mstore 0 (isOperatorSpenderMem (isOperatorOwnerWord I) (isOperatorSpenderWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [solcAddrMask_clean_left hcanonSpender]
-        rfl)
-      (by decide) (by evm_ov),
-    swap2, swap1, swap2,
-    raw mstore 0 (isOperatorOuterHashMem (isOperatorOwnerWord I) (isOperatorSpenderWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    raw keccak256 0 (isOperatorSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
-  obtain ⟨_, _, rd383⟩ := rd382.sload (by decide) (by evm_ov)
-  have rd193 := evm_run rd383 with [
-    push1 ⟨255⟩, and, swap1, jump (by jump_dest) ]
-  have hmaskComm : UInt256.land ⟨255⟩ (isOperatorStorageWord σ I) =
-      UInt256.land (isOperatorStorageWord σ I) ⟨255⟩ := by
-    exact Reasoning.Theory.u256_land_comm ⟨255⟩ (isOperatorStorageWord σ I)
-  have rd165 := evm_run rd193 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (isOperatorOuterHashMem_mload64 (isOperatorOwnerWord I) (isOperatorSpenderWord I))
-      (by decide) (by evm_ov),
-    swap1, iszero, iszero, dup2,
-    raw mstore 6 (isOperatorReturnMem (isOperatorOwnerWord I) (isOperatorSpenderWord I)
-        (isOperatorMaskedWord σ I))
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by
-        unfold isOperatorReturnMem isOperatorMaskedWord
-        rw [← hmaskComm]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨165⟩, jump (by jump_dest) ]
-  simpa [isOperatorReturnWord, isOperatorMaskedWord, hmaskComm] using
-    (evm_run rd165 with [
-      jumpdest, push1 ⟨64⟩,
-      raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-        mem_cost
-        (isOperatorReturnMem_mload64 (isOperatorOwnerWord I) (isOperatorSpenderWord I)
-          (isOperatorMaskedWord σ I))
-        (by decide) (by evm_ov),
-      dup1, swap2, sub, swap1,
-      raw ret 0 (UInt256.toByteArray (isOperatorReturnWord σ I)) (by decide)
-        mem_cost
-        (by
-          rw [show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32
-            from by decide]
-          change (isOperatorReturnMem (isOperatorOwnerWord I) (isOperatorSpenderWord I)
-              (isOperatorMaskedWord σ I)).readWithPadding 128 32 =
-            UInt256.toByteArray (isOperatorReturnWord σ I)
-          rw [isOperatorReturnWord]
-          exact isOperatorReturnMem_read128 (isOperatorOwnerWord I) (isOperatorSpenderWord I)
-            (isOperatorMaskedWord σ I))
-        (by evm_ov) ])
+  rw [isOperatorReturnWord, isOperatorMaskedWord,
+    isOperatorStorageWord_eq hcanonOwner hcanonSpender]
+  rw [isOperatorOwnerWord_eq] at hcanonOwner
+  rw [isOperatorSpenderWord_eq] at hcanonSpender
+  obtain ⟨_, _, r329⟩ := hreach
+  obtain ⟨_, _, r343⟩ := erc6909Decode1905 (erc6909Bench_block_329 (by rd_stack) r329)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hcanonOwner hcanonSpender (by jump_dest)
+    (by rd_stack)
+  obtain ⟨_, _, _, _, hm, r193⟩ := erc6909OperatorRead343 r343 erc6909Mem_free hcanonOwner
+    hcanonSpender (by jump_dest) (by rd_stack)
+  exact erc6909ReturnBool193 r193 hm (by rd_stack)
 
 /-! ## Decode-failure traces and top-level body theorem -/
 
+open erc6909BenchBlocks in
 theorem erc6909IsOperatorX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hshort : I.calldata.size < 68)
@@ -649,32 +242,22 @@ theorem erc6909IsOperatorX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨329⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨1⟩ :=
-    solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1922⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r329⟩ := hreach
+  exact erc6909Decode1905Len (erc6909Bench_block_329 (by rd_stack) r329)
+    (solcDecodeLenCheckShort_4_64 hsz4 hshort hsize) (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909IsOperatorX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size) (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
     (hreach : ∃ k C, RD fork erc6909BenchBytecode I g
       (initState σ g A I) ⟨329⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ =
-      ⟨1⟩ :=
-    solcDecodeLenCheckHuge_4_64 hbig hsize
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_toDecoder
-    (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1922⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r329⟩ := hreach
+  exact erc6909Decode1905Len (erc6909Bench_block_329 (by rd_stack) r329)
+    (solcDecodeLenCheckHuge_4_64 hbig hsize) (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909IsOperatorX_noncanon_owner {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -685,11 +268,12 @@ theorem erc6909IsOperatorX_noncanon_owner {σ A I} {g : Sat256}
       (initState σ g A I) ⟨329⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1629_owner
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hreach
-  simpa [isOperatorOwnerWord] using erc6909DecodeAddrRevert rd hnc (by evm_ov)
+  rw [isOperatorOwnerWord_eq] at hnc
+  obtain ⟨_, _, r329⟩ := hreach
+  exact erc6909Decode1905Noncanon0 (erc6909Bench_block_329 (by rd_stack) r329)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hnc (by rd_stack)
 
+open erc6909BenchBlocks in
 theorem erc6909IsOperatorX_noncanon_spender {σ A I} {g : Sat256}
     {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -701,10 +285,11 @@ theorem erc6909IsOperatorX_noncanon_spender {σ A I} {g : Sat256}
       (initState σ g A I) ⟨329⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc6909BenchBytecode g (initState σ g A I) := by
-  obtain ⟨k, C, rd⟩ := erc6909IsOperatorX_dec1629_spender
-    (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonOwner hreach
-  simpa [isOperatorSpenderWord] using erc6909DecodeAddrRevert rd hnc (by evm_ov)
+  rw [isOperatorOwnerWord_eq] at hcanonOwner
+  rw [isOperatorSpenderWord_eq] at hnc
+  obtain ⟨_, _, r329⟩ := hreach
+  exact erc6909Decode1905Noncanon1 (erc6909Bench_block_329 (by rd_stack) r329)
+    (solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize) hcanonOwner hnc (by rd_stack)
 
 theorem erc6909IsOperatorSelector_size {I : ExecutionEnv}
     (hsel : ((⟨#[0xb6, 0x36, 0x3c, 0xf2]⟩ : ByteArray) == I.calldata.extract 0 4) =

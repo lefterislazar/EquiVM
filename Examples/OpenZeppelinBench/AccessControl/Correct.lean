@@ -75,74 +75,67 @@ theorem accessControlCorrect :
   · by_cases hsz : 4 ≤ I.calldata.size
     · by_cases h0 : selIs I ⟨#[0x01, 0xff, 0xc9, 0xa7]⟩
       · exact accessControlSupportsInterfaceBody hcode hsize hwv h0
-          (accessControlReachLowBody 0 (by omega) ⟨126⟩ hcode hwv hsz hsize
+          (accessControlReachLowBody 0 (by omega) hcode hwv hsz hsize
             (accessControlPivotTaken 0 (by omega) hsz
               (by simpa [selIs, accessControlLowSelBytes] using h0))
             (accessControlLowMatches 0 (by omega) hsz
               (by simpa [selIs, accessControlLowSelBytes] using h0)).1
             (accessControlLowMatches 0 (by omega) hsz
-              (by simpa [selIs, accessControlLowSelBytes] using h0)).2
-            (by jump_dest) (by decide +kernel))
+              (by simpa [selIs, accessControlLowSelBytes] using h0)).2)
       · by_cases h1 : selIs I ⟨#[0x24, 0x8a, 0x9c, 0xa3]⟩
         · exact accessControlGetRoleAdminBody hcode hsize hwv h1
-            (accessControlReachLowBody 1 (by omega) ⟨166⟩ hcode hwv hsz hsize
+            (accessControlReachLowBody 1 (by omega) hcode hwv hsz hsize
               (accessControlPivotTaken 1 (by omega) hsz
                 (by simpa [selIs, accessControlLowSelBytes] using h1))
               (accessControlLowMatches 1 (by omega) hsz
                 (by simpa [selIs, accessControlLowSelBytes] using h1)).1
               (accessControlLowMatches 1 (by omega) hsz
-                (by simpa [selIs, accessControlLowSelBytes] using h1)).2
-              (by jump_dest) (by decide +kernel))
+                (by simpa [selIs, accessControlLowSelBytes] using h1)).2)
         · by_cases h2 : selIs I ⟨#[0x2f, 0x2f, 0xf1, 0x5d]⟩
           · exact accessControlGrantRoleBody hcode hsize hwv h2
-              (accessControlReachLowBody 2 (by omega) ⟨214⟩ hcode hwv hsz hsize
+              (accessControlReachLowBody 2 (by omega) hcode hwv hsz hsize
                 (accessControlPivotTaken 2 (by omega) hsz
                   (by simpa [selIs, accessControlLowSelBytes] using h2))
                 (accessControlLowMatches 2 (by omega) hsz
                   (by simpa [selIs, accessControlLowSelBytes] using h2)).1
                 (accessControlLowMatches 2 (by omega) hsz
-                  (by simpa [selIs, accessControlLowSelBytes] using h2)).2
-                (by jump_dest) (by decide +kernel))
+                  (by simpa [selIs, accessControlLowSelBytes] using h2)).2)
           · by_cases h3 : selIs I ⟨#[0x36, 0x56, 0x8a, 0xbe]⟩
             · exact accessControlRenounceRoleBody hcode hsize hwv h3
-                (accessControlReachHighBody 0 (by omega) ⟨235⟩ hcode hwv hsz hsize
+                (accessControlReachHighBody 0 (by omega) hcode hwv hsz hsize
                   (accessControlPivotNotTaken 0 (by omega) hsz
                     (by simpa [selIs, accessControlHighSelBytes] using h3))
                   (accessControlHighMatches 0 (by omega) hsz
                     (by simpa [selIs, accessControlHighSelBytes] using h3)).1
                   (accessControlHighMatches 0 (by omega) hsz
-                    (by simpa [selIs, accessControlHighSelBytes] using h3)).2
-                  (by jump_dest) (by decide +kernel))
+                    (by simpa [selIs, accessControlHighSelBytes] using h3)).2)
             · by_cases h4 : selIs I ⟨#[0x91, 0xd1, 0x48, 0x54]⟩
               · exact accessControlHasRoleBody hcode hsize hwv h4
-                  (accessControlReachHighBody 1 (by omega) ⟨254⟩ hcode hwv hsz hsize
+                  (accessControlReachHighBody 1 (by omega) hcode hwv hsz hsize
                     (accessControlPivotNotTaken 1 (by omega) hsz
                       (by simpa [selIs, accessControlHighSelBytes] using h4))
                     (accessControlHighMatches 1 (by omega) hsz
                       (by simpa [selIs, accessControlHighSelBytes] using h4)).1
                     (accessControlHighMatches 1 (by omega) hsz
-                      (by simpa [selIs, accessControlHighSelBytes] using h4)).2
-                    (by jump_dest) (by decide +kernel))
+                      (by simpa [selIs, accessControlHighSelBytes] using h4)).2)
               · by_cases h5 : selIs I ⟨#[0xa2, 0x17, 0xfd, 0xdf]⟩
                 · exact accessControlDefaultAdminRoleBody hcode hsize hwv h5
-                    (accessControlReachHighBody 2 (by omega) ⟨273⟩ hcode hwv hsz hsize
+                    (accessControlReachHighBody 2 (by omega) hcode hwv hsz hsize
                       (accessControlPivotNotTaken 2 (by omega) hsz
                         (by simpa [selIs, accessControlHighSelBytes] using h5))
                       (accessControlHighMatches 2 (by omega) hsz
                         (by simpa [selIs, accessControlHighSelBytes] using h5)).1
                       (accessControlHighMatches 2 (by omega) hsz
-                        (by simpa [selIs, accessControlHighSelBytes] using h5)).2
-                      (by jump_dest) (by decide +kernel))
+                        (by simpa [selIs, accessControlHighSelBytes] using h5)).2)
                 · by_cases h6 : selIs I ⟨#[0xd5, 0x47, 0x74, 0x1f]⟩
                   · exact accessControlRevokeRoleBody hcode hsize hwv h6
-                      (accessControlReachHighBody 3 (by omega) ⟨280⟩ hcode hwv hsz hsize
+                      (accessControlReachHighBody 3 (by omega) hcode hwv hsz hsize
                         (accessControlPivotNotTaken 3 (by omega) hsz
                           (by simpa [selIs, accessControlHighSelBytes] using h6))
                         (accessControlHighMatches 3 (by omega) hsz
                           (by simpa [selIs, accessControlHighSelBytes] using h6)).1
                         (accessControlHighMatches 3 (by omega) hsz
-                          (by simpa [selIs, accessControlHighSelBytes] using h6)).2
-                        (by jump_dest) (by decide +kernel))
+                          (by simpa [selIs, accessControlHighSelBytes] using h6)).2)
                   · refine accessControlNoDispatch hcode hsize hwv ?_
                     intro i hi
                     interval_cases i
