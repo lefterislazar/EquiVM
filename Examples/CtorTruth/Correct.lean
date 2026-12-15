@@ -104,23 +104,23 @@ def ctorTruthInitReturnMem : ByteArray :=
   ctorTruthRuntimeBytecode.write 0 solcFreePtrMem 0 123
 
 theorem ctorTruthRuntime_size : ctorTruthRuntimeBytecode.size = 123 := by
-  native_decide
+  decide +kernel
 
 theorem ctorTruthRuntime_extract_all :
     ctorTruthRuntimeBytecode.extract 0 123 = ctorTruthRuntimeBytecode := by
   apply ByteArray.ext
   rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by native_decide)
+  exact Array.extract_eq_self_of_le (by decide +kernel)
 
 theorem ctorTruthInitcode_runtime_window :
     ctorTruthInitcode.extract 15 (15 + 123) = ctorTruthRuntimeBytecode := by
-  native_decide
+  decide +kernel
 
 theorem ctorTruthInitcode_codecopy_mem :
     ctorTruthInitcode.write 15 solcFreePtrMem 0 123 = ctorTruthInitReturnMem := by
   unfold ctorTruthInitReturnMem
   apply ByteArray.ext
-  rw [write0_data_from ctorTruthInitcode solcFreePtrMem 15 123 (by decide) (by native_decide)]
+  rw [write0_data_from ctorTruthInitcode solcFreePtrMem 15 123 (by decide) (by decide +kernel)]
   rw [write0_data ctorTruthRuntimeBytecode solcFreePtrMem 123 (by decide)
     (by rw [ctorTruthRuntime_size])]
   have hwindow :
@@ -138,37 +138,24 @@ theorem ctorTruthFinal_read :
     (by decide) (by rw [ctorTruthRuntime_size]) (by decide)]
   exact ctorTruthRuntime_extract_all
 
-set_option maxHeartbeats 400000 in
+open ctorTruthCreationBlocks in
+/-- The initcode is one block: store the free pointer, `CODECOPY` the runtime to memory 0 and
+    `RETURN` it.  The generated summary runs the code followed by any `tail`; here `tail` is
+    empty. -/
 theorem ctorTruthInitcodeRun {σ A I} {g : Sat256}
     (hcode : I.code = ctorTruthInitcode) :
     RDret fork ctorTruthInitcode g
       (initState σ g A I) σ
       ctorTruthRuntimeBytecode := by
-  set s0 := initState σ g A I with hs0
-  have rd0 :
-      RD fork ctorTruthInitcode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    raw push1 ⟨128⟩ ctorTruthDecode0 (by evm_ov),
-    raw push1 ⟨64⟩ ctorTruthDecode2 (by evm_ov),
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) ctorTruthDecode4
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    raw push1 ⟨123⟩ ctorTruthDecode5 (by evm_ov),
-    raw dup1 ctorTruthDecode7 (by evm_ov),
-    raw push1 ⟨15⟩ ctorTruthDecode8 (by evm_ov),
-    raw push0 ctorTruthDecode10 (by evm_ov),
-    raw codecopy 3 ctorTruthInitReturnMem (UInt256.ofNat 4) ctorTruthDecode11
-      mem_cost
-      ctorTruthInitcode_codecopy_mem
-      (by decide) (by evm_ov),
-    raw push0 ctorTruthDecode12 (by evm_ov),
-    raw ret 0 ctorTruthRuntimeBytecode ctorTruthDecode13
-      mem_cost
-      ctorTruthFinal_read
-      (by evm_ov)]
+  have hcode' : I.code = ctorTruthCreationBytecode ++ ByteArray.empty := by
+    rw [ByteArray.append_empty]; exact hcode
+  have r0 : RD fork (ctorTruthCreationBytecode ++ ByteArray.empty) I g (initState σ g A I) ⟨0⟩ []
+      ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode'
+  have r := ctorTruthCreation_block_0 (by rd_stack) r0
+  rw [ByteArray.append_empty] at r
+  change RDret fork ctorTruthInitcode g _ σ
+    ((ctorTruthInitcode.write 15 solcFreePtrMem 0 123).readWithPadding 0 123) at r
+  rwa [ctorTruthInitcode_codecopy_mem, ctorTruthFinal_read] at r
 
 /-- The creation/initcode bytecode refines the Stele constructor specification. -/
 theorem ctorTruthConstructorCorrect :

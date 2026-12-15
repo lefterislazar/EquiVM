@@ -239,7 +239,7 @@ class GeneratorTests(unittest.TestCase):
         text = rd.render_module("sample", ["Sample.Bytecode", "Other"], units_,
                                 disassembly=disassembly)
         imports = [line for line in text.splitlines() if line.startswith("import ")]
-        self.assertEqual(imports, ["import Reasoning.Reach", "import Other",
+        self.assertEqual(imports, ["import Reasoning.Reach", "import Reasoning.BlockDefs", "import Other",
                                    "import Sample.Bytecode"])
         self.assertIn("Sample.Bytecode.jumpdest_code (t := 3) rfl rfl", text)
 

@@ -1,9 +1,11 @@
 import Examples.Truth.Bytecode
+import Examples.Truth.RuntimeBlocks_001
 import Examples.Truth.Selectors
 import Examples.Truth.Spec
 import Examples.CtorTruth.Bytecode
 import Examples.CtorTruth.Selectors
 import Examples.CtorTruth.Initcode
+import Examples.CtorTruth.CreationBlocks
 import Reasoning.ABI
 import Reasoning.Dispatch
 import Reasoning.SteleBody
@@ -24,7 +26,7 @@ attribute [local semireducible] ByteArray.zeroes
 
 Every call (`callvalue ≠ 0`, short calldata, wrong selector, and the `truth()` success path)
 is shown equivalent to the Stele spec via the generic `Reasoning` library. The selector fact in
-`Bytecode.lean` is proved by kernel reduction; the jump table uses `native_decide`.
+`Bytecode.lean` is proved by kernel reduction; the EVM traces chain the generated block summaries.
 -/
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
@@ -55,27 +57,21 @@ theorem truthBodyReturns (evm : EVM.State) (locals : Store)
     (ABlock.start.requireStep (evalCallvalueEq_true h)).returns (by simp only [evalExpr?]; rfl)
 
 
-/-! ## 5. The Ξ traces (per scenario) -/
+/-! ## 5. The Ξ traces (per scenario)
 
-/-- The EVM trace for `callvalue ≠ 0`: the non-payable guard reverts (11 instructions ending
-    in `REVERT`), with no taken jump.  Built compositionally as one `RDrev`. -/
+Each trace chains the block summaries generated from the runtime bytecode
+(`RuntimeBlocks_001.lean`, `scripts/scaffold.py blocks`); their instruction decodes come from the
+kernel-checked disassembly in `Bytecode.lean`. -/
+
+open truthBlocks in
+/-- The EVM trace for `callvalue ≠ 0`: the non-payable guard falls through to the revert stub. -/
 theorem truthX_callvalue_ne
     {σ A I} {g : Sat256}
     (hcode : I.code = truthBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork truthBytecode g (initState σ g A I) := by
-  -- prologue → PUSH1 0x0e · JUMPI (not taken: callvalue ≠ 0 ⇒ iszero = 0) → revert stub, one `RD`
-  exact evm_run (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-        (by decide) (by decide)) with [
-      push1 ⟨14⟩,
-      jumpiNT (isZero_eq_zero_of_ne hwv),
-      raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-/-! ### callvalue = 0 dispatcher -/
-
-theorem truthContains14 : (D_J truthBytecode 0).contains ⟨14⟩ = true := by
-  jump_dest
-theorem truthContains38 : (D_J truthBytecode 0).contains ⟨38⟩ = true := by
-  jump_dest
+  have r0 : RD fork truthBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  exact truth_block_11 (by rd_stack) (truth_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 /-! ### Selector decode: the EVM `CALLDATALOAD; PUSH 0xe0; SHR` selector
     vs `calldata.extract 0 4` — a generic instance of `evmSelectorDecode`. -/
@@ -88,91 +84,6 @@ theorem truthEvmSelector {cd : ByteArray} (hsz : 4 ≤ cd.size) :
       = if ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == cd.extract 0 4) then ⟨1⟩ else ⟨0⟩ :=
   evmSelectorDecode hsz 0x9e 0x9f 0x51 0xd2 ⟨2661241298⟩ (by decide)
 
-/-! ### Dispatch machinery (single arm) — table-indexed selector coupling + `RD.dispatchTo` driver -/
-
-/-- The 4-byte selector word the dispatcher computes from `calldata[0:32]`. -/
-abbrev truthSelWord (I : ExecutionEnv) : UInt256 :=
-  UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
-
-/-- `truth()`'s single selector arm begins at pc 28 (`DUP1; PUSH4 0x9e9f51d2; EQ; PUSH1 0x2a; JUMPI`). -/
-abbrev truthFirstArmPc : UInt256 := ⟨28⟩
-
-/-- The lone selector arm is well-formed (`DUP1; PUSH4; EQ; PUSH1; JUMPI`). -/
-theorem truthArmWellFormed : armWellFormed truthBytecode truthFirstArmPc :=
-  ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
-
-/-- The arm's `PUSH4` selector value is `0x9e9f51d2`. -/
-theorem truthArmSelNat : armSelNat truthBytecode truthFirstArmPc = ⟨2661241298⟩ := by decide
-
-/-- **Selector coupling.**  Arm 0's `EQ` (its `PUSH4` value vs the calldata selector word) is `1`/`0`
-    exactly as `0x9e9f51d2` matches `calldata[0:4]` — the table-indexed instance of `truthEvmSelector`. -/
-theorem truthMatch_eq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size) :
-    UInt256.eq (armSelNat truthBytecode truthFirstArmPc) (truthSelWord I)
-      = if ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) then ⟨1⟩ else ⟨0⟩ := by
-  rw [truthArmSelNat]; exact truthEvmSelector hsz
-
-/-- **Machinery driver (proven).**  `cv = 0`, `size ≥ 4`, matching selector: prologue → callvalue
-    guard → calldata-ok → selector load → `RD.dispatchTo` over the single arm, reaching the `truth()`
-    body entry at pc 42 with the selector word on the stack. -/
-theorem truthReachBody {σ A I} {g : Sat256}
-    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
-    ∃ k C, RD fork truthBytecode I g (initState σ g A I) ⟨42⟩
-        [truthSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  exact solcDispatchReachBody
-    (firstArmPc := truthFirstArmPc) (bodyPC := ⟨42⟩) (i := 0)
-    hcode hwv hsz hsize (by solc_dispatch_prefix) (by jump_dest)
-    (fun j hj => by rw [Nat.le_zero.mp hj]; exact truthArmWellFormed)
-    (fun j hj => absurd hj (by omega))
-    (by show UInt256.eq (armSelNat truthBytecode truthFirstArmPc) (truthSelWord I) ≠ ⟨0⟩
-        rw [truthMatch_eq I hsz, if_pos hmatch]; decide)
-    (by jump_dest) (by decide)
-
-/-- The shared dispatcher prefix for `callvalue = 0`: through the non-payable guard's taken jump
-    (`0x08 → 0x0e`) and on to the `0x16` `JUMPI`, reaching pc 22 with stack `[0x26, (size < 4)]`,
-    the free-pointer memory in place.  Built compositionally as one `RD`. -/
-theorem truthX_cvz_prefix
-    {σ A I} {g : Sat256}
-    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩) :
-    RD fork truthBytecode I g (initState σ g A I) ⟨22⟩
-        [⟨38⟩, UInt256.lt (UInt256.ofNat I.calldata.size) ⟨4⟩]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ 14 53 := by
-  -- prologue → PUSH1 0x0e · JUMPI(taken, cv=0) · JUMPDEST · POP · PUSH1 4 · CALLDATASIZE · LT · PUSH1 0x26
-  exact evm_run (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-        (by decide) (by decide)) with [
-      push1 ⟨14⟩,
-      jumpiT (by rw [hwv]; decide) truthContains14,
-      jumpdest, pop, push1 ⟨4⟩, calldatasize, lt, push1 ⟨38⟩ ]
-
-/-- Dispatcher trace for `callvalue = 0 ∧ calldatasize < 4`: the prefix reaches the `0x16`
-    `JUMPI` with `(size < 4) = 1`, so it jumps to the `0x26` revert stub.  One `RDrev`. -/
-theorem truthX_cvz_short
-    {σ A I} {g : Sat256}
-    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩) (hsz : I.calldata.size < 4) :
-    RDrev fork truthBytecode g (initState σ g A I) := by
-  exact evm_run (truthX_cvz_prefix hcode hwv) with [
-    jumpiT (lt_four_ne_zero_of_lt hsz) truthContains38,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-/-- **calldatasize ≥ 4, wrong selector**: the dispatcher continues past the `0x16` JUMPI
-    (not taken), decodes & compares the selector (`EQ = 0` via `truthEvmSelector`), and reverts
-    at `0x26`.  Built compositionally off the prefix as one `RDrev`. -/
-theorem truthX_cvz_revertB
-    {σ A I} {g : Sat256}
-    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < Ethereum.UInt256.size)
-    (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) = false) :
-    RDrev fork truthBytecode g (initState σ g A I) := by
-  -- prefix falls through the size JUMPI (size ≥ 4 ⇒ LT = 0), decodes the selector, mismatch ⇒ revert
-  exact evm_run (truthX_cvz_prefix hcode hwv) with [
-    jumpiNT (lt_four_eq_zero_of_ge hsz hsize),
-    push0, calldataload, push1 ⟨224⟩, shr, dup1, push4 ⟨2661241298⟩, eq, push1 ⟨42⟩,
-    jumpiNT (by rw [show ((⟨0⟩ : UInt256).toNat) = 0 from by decide, truthEvmSelector hsz];
-                simp [hmatch]),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
-
-
 /-- Decoding `truth()`'s (empty) argument list always succeeds with the empty store. -/
 theorem truthDecode_empty {I : Ethereum.ExecutionEnv} (hsz : 4 ≤ I.calldata.size) :
     decodeCalldata (truthTransition.params.map Param.name)
@@ -180,52 +91,74 @@ theorem truthDecode_empty {I : Ethereum.ExecutionEnv} (hsz : 4 ≤ I.calldata.si
   show decodeCalldata [] [] I.calldata = some ∅
   exact decodeCalldata_empty_ok hsz
 
-set_option maxHeartbeats 800000 in
+open truthBlocks in
+/-- Dispatcher trace for `callvalue = 0 ∧ calldatasize < 4`: the size test jumps to the revert
+    stub at `0x26`. -/
+theorem truthX_cvz_short
+    {σ A I} {g : Sat256}
+    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩) (hsz : I.calldata.size < 4) :
+    RDrev fork truthBytecode g (initState σ g A I) := by
+  have r0 : RD fork truthBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := truth_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  have r2 := truth_block_14_taken (by rd_stack) (lt_four_ne_zero_of_lt hsz) r1
+  exact truth_block_38 (by rd_stack) r2
+
+open truthBlocks in
+/-- **calldatasize ≥ 4, wrong selector**: the dispatcher decodes and compares the selector
+    (`EQ = 0` via `truthEvmSelector`) and falls through to the revert stub at `0x26`. -/
+theorem truthX_cvz_revertB
+    {σ A I} {g : Sat256}
+    (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩)
+    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < Ethereum.UInt256.size)
+    (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) = false) :
+    RDrev fork truthBytecode g (initState σ g A I) := by
+  have r0 : RD fork truthBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := truth_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  have r2 := truth_block_14_fallthrough (by rd_stack) (lt_four_eq_zero_of_ge hsz hsize) r1
+  have r3 := truth_block_23_fallthrough (by rd_stack)
+    (by erw [truthEvmSelector hsz]; simp [hmatch]; rfl) r2
+  exact truth_block_38 (by rd_stack) r3
+
+open truthBlocks in
 /-- **The `truth()` success trace**.  With zero call value, ≥4-byte calldata and the matching
     selector, the dispatcher jumps into `truth()`, which stores the free pointer and the bool `1`
-    in memory and `RETURN`s the 32-byte word `1`.  Accounts `σ` are preserved (no `SSTORE`);
-    the substate is dropped by `RDret` (the Stele equivalence ignores it).  Built compositionally off
-    the dispatcher prefix as one `RDret`. -/
+    in memory and `RETURN`s the 32-byte word `1`.  Accounts `σ` are preserved (no `SSTORE`). -/
 theorem truthX_cvz_success {σ A I} {g : Sat256}
     (hcode : I.code = truthBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < Ethereum.UInt256.size)
     (hmatch : ((⟨#[0x9e, 0x9f, 0x51, 0xd2]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     RDret fork truthBytecode g (initState σ g A I) σ (UInt256.toByteArray ⟨1⟩) := by
-  -- the dispatch machinery (`truthReachBody`) reaches the `truth()` body entry at pc 42; from there
-  -- abi-encode bool 1 (PUSH/JUMP plumbing through the solc helpers) → MSTORE 1 @128 → RETURN 1
-  obtain ⟨k, C, hreach⟩ := truthReachBody hcode hwv hsz hsize hmatch
-  exact evm_run hreach with [
-    jumpdest, push1 ⟨48⟩, push1 ⟨68⟩, jump (by jump_dest),
-    jumpdest, push0, push1 ⟨1⟩, swap1, pop, swap1, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push1 ⟨59⟩, swap2, swap1, push1 ⟨100⟩, jump (by jump_dest),
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop,
-    push1 ⟨117⟩, push0, dup4, add, dup5, push1 ⟨87⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨94⟩, dup2, push1 ⟨76⟩, jump (by jump_dest),
-    jumpdest, push0, dup2, iszero, iszero, swap1, pop, swap2, swap1, pop, jump (by jump_dest),
-    jumpdest, dup3,
-    raw mstore 6 (solcReturnMem ⟨1⟩) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show ((⟨128⟩ : UInt256) + ⟨0⟩).toNat = 128 from by decide,
-          show UInt256.isZero (UInt256.isZero ⟨1⟩) = ⟨1⟩ from by decide]; rfl)
-      (by decide) (by evm_ov),
-    pop, pop, jump (by jump_dest),
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 ⟨1⟩)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray ⟨1⟩) (by decide)
-      mem_cost
-      (by rw [show (UInt256.sub ((⟨128⟩ : UInt256) + ⟨32⟩) ⟨128⟩).toNat = 32 from by decide,
-          show ((⟨128⟩ : UInt256).toNat) = 128 from by decide, solcReturnMem_read128])
-      (by evm_ov) ]
+  -- dispatcher: guard, size test, selector match into the body at pc 42
+  have r0 : RD fork truthBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := truth_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  have r2 := truth_block_14_fallthrough (by rd_stack) (lt_four_eq_zero_of_ge hsz hsize) r1
+  have r3 := truth_block_23_taken (by rd_stack)
+    (by erw [truthEvmSelector hsz, ite_eq_left hmatch]; decide) r2
+  -- body: `return true`, abi-encoded through the solc helpers, then `RETURN`
+  have r4 := truth_block_42 (by rd_stack) r3
+  have r5 := truth_block_68 (by rd_stack) (by jump_dest) r4
+  have r6 := truth_block_48 (by rd_stack) r5
+  have r7 := truth_block_100 (by rd_stack) r6
+  have r8 := truth_block_87 (by rd_stack) r7
+  have r9 := truth_block_76 (by rd_stack) (by jump_dest) r8
+  have r10 := truth_block_94 (by rd_stack) (by jump_dest) r9
+  have r11 := truth_block_117 (by rd_stack) (by jump_dest) r10
+  have r12 := truth_block_59 (by rd_stack) r11
+  -- the free pointer is 128 before and after the return word is written at 128
+  have hp : memLoad (UInt256.ofNat 64) (truth_block_0_taken_memory (mem := ByteArray.empty))
+      = ⟨128⟩ := by decide +kernel
+  have hm : truth_block_94_memory (mem := truth_block_0_taken_memory (mem := ByteArray.empty))
+      (x0 := UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)))
+      (x2 := memLoad (UInt256.ofNat 64) (truth_block_0_taken_memory (mem := ByteArray.empty)) + ⟨0⟩)
+      = solcReturnMem ⟨1⟩ := by
+    rw [hp]; rfl
+  have hq : memLoad (UInt256.ofNat 64) (solcReturnMem ⟨1⟩) = ⟨128⟩ := by decide +kernel
+  rw [hm, hq, hp] at r12
+  rw [← solcReturnMem_read128]
+  exact r12
 
 theorem truthReEquiv_callvalueZero
     {σ A I} {g : Sat256}
@@ -269,23 +202,23 @@ def truthInitReturnMem : ByteArray :=
   truthBytecode.write 0 solcFreePtrMem 0 123
 
 theorem truthRuntime_size : truthBytecode.size = 123 := by
-  native_decide
+  decide +kernel
 
 theorem truthRuntime_extract_all :
     truthBytecode.extract 0 123 = truthBytecode := by
   apply ByteArray.ext
   rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by native_decide)
+  exact Array.extract_eq_self_of_le (by decide +kernel)
 
 theorem truthInitcode_runtime_window :
     ctorTruthInitcode.extract 15 (15 + 123) = truthBytecode := by
-  native_decide
+  decide +kernel
 
 theorem truthInitcode_codecopy_mem :
     ctorTruthInitcode.write 15 solcFreePtrMem 0 123 = truthInitReturnMem := by
   unfold truthInitReturnMem
   apply ByteArray.ext
-  rw [write0_data_from ctorTruthInitcode solcFreePtrMem 15 123 (by decide) (by native_decide)]
+  rw [write0_data_from ctorTruthInitcode solcFreePtrMem 15 123 (by decide) (by decide +kernel)]
   rw [write0_data truthBytecode solcFreePtrMem 123 (by decide)
     (by rw [truthRuntime_size])]
   have hwindow :
@@ -303,37 +236,24 @@ theorem truthFinal_read :
     (by decide) (by rw [truthRuntime_size]) (by decide)]
   exact truthRuntime_extract_all
 
-set_option maxHeartbeats 400000 in
+open ctorTruthCreationBlocks in
+/-- The initcode is one block: store the free pointer, `CODECOPY` the runtime to memory 0 and
+    `RETURN` it.  The generated summary runs the code followed by any `tail`; here `tail` is
+    empty. -/
 theorem truthInitcodeRun {σ A I} {g : Sat256}
     (hcode : I.code = ctorTruthInitcode) :
     RDret fork ctorTruthInitcode g
       (initState σ g A I) σ
       truthBytecode := by
-  set s0 := initState σ g A I with hs0
-  have rd0 :
-      RD fork ctorTruthInitcode I g s0 ⟨0⟩ [] ByteArray.empty (UInt256.ofNat 0) ByteArray.empty
-        σ 0 0 := by
-    rw [hs0]; exact RD.initState hcode
-  exact evm_run rd0 with [
-    raw push1 ⟨128⟩ ctorTruthDecode0 (by evm_ov),
-    raw push1 ⟨64⟩ ctorTruthDecode2 (by evm_ov),
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) ctorTruthDecode4
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    raw push1 ⟨123⟩ ctorTruthDecode5 (by evm_ov),
-    raw dup1 ctorTruthDecode7 (by evm_ov),
-    raw push1 ⟨15⟩ ctorTruthDecode8 (by evm_ov),
-    raw push0 ctorTruthDecode10 (by evm_ov),
-    raw codecopy 3 truthInitReturnMem (UInt256.ofNat 4) ctorTruthDecode11
-      mem_cost
-      truthInitcode_codecopy_mem
-      (by decide) (by evm_ov),
-    raw push0 ctorTruthDecode12 (by evm_ov),
-    raw ret 0 truthBytecode ctorTruthDecode13
-      mem_cost
-      truthFinal_read
-      (by evm_ov)]
+  have hcode' : I.code = ctorTruthCreationBytecode ++ ByteArray.empty := by
+    rw [ByteArray.append_empty]; exact hcode
+  have r0 : RD fork (ctorTruthCreationBytecode ++ ByteArray.empty) I g (initState σ g A I) ⟨0⟩ []
+      ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode'
+  have r := ctorTruthCreation_block_0 (by rd_stack) r0
+  rw [ByteArray.append_empty] at r
+  change RDret fork ctorTruthInitcode g _ σ
+    ((ctorTruthInitcode.write 15 solcFreePtrMem 0 123).readWithPadding 0 123) at r
+  rwa [truthInitcode_codecopy_mem, truthFinal_read] at r
 
 /-- The creation/initcode bytecode refines the Stele constructor specification. -/
 theorem truthConstructorCorrect :

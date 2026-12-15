@@ -913,6 +913,8 @@ def cmd_blocks(args: argparse.Namespace) -> int:
     module = args.module or default_module(directory)
     namespace = args.namespace or module
     prefix = args.prefix or lower_camel(name)
+    cns = namespace if args.constant_namespace is None else args.constant_namespace
+    qual = f"{cns}." if cns else ""
     runtime = bytecode_io.contract_code(directory)
     # the modules that define the bytecode constants
     own_bytecode = rd.bytecode_imports(directory, module)
@@ -936,14 +938,14 @@ def cmd_blocks(args: argparse.Namespace) -> int:
     disassembly = (rd.directory_disassembly(directory, module, runtime,
                                             tail="suffix" if runtime_suffix else None)
                    if not args.no_disassembly else None)
-    units = rd.generate_unit_records(runtime, prefix, f"{namespace}.{prefix}Bytecode", False, False,
+    units = rd.generate_unit_records(runtime, prefix, f"{qual}{prefix}Bytecode", False, False,
                                      args.max_summary_instructions, False, sites, layout_term, runtime_suffix,
                                      vyper_slots,
                                      f"{namespace}.immutableLayout" if runtime_suffix else None,
                                      build["immutableSuffixSize"] if runtime_suffix else None,
                                      disassembly=disassembly)
     paths = rd.write_outputs(directory / "RuntimeBlocks.lean", prefix, imports, units, args.shard_size,
-                             False, f"{namespace}.{prefix}Bytecode", None, sites, runtime, layout_term,
+                             False, f"{qual}{prefix}Bytecode", None, sites, runtime, layout_term,
                              runtime_suffix, disassembly=disassembly)
     print(f"wrote {len(paths)} runtime summary shards ({len(units)} units) and RuntimeBlocks.index")
     creation_path = directory / "creation.hex"
@@ -951,12 +953,12 @@ def cmd_blocks(args: argparse.Namespace) -> int:
         creation = bytecode_io.contract_code(directory, creation=True)
         disassembly = (rd.directory_disassembly(directory, module, creation, creation=True)
                        if not args.no_disassembly else None)
-        units = rd.generate_unit_records(creation, f"{prefix}Creation", f"{namespace}.{prefix}CreationBytecode",
+        units = rd.generate_unit_records(creation, f"{prefix}Creation", f"{qual}{prefix}CreationBytecode",
                                          False, False, args.max_summary_instructions, True, None, None, False,
                                          disassembly=disassembly)
         paths = rd.write_outputs(directory / "CreationBlocks.lean", f"{prefix}Creation",
                                  rd.bytecode_imports(directory, module, creation=True),
-                                 units, args.shard_size, True, f"{namespace}.{prefix}CreationBytecode",
+                                 units, args.shard_size, True, f"{qual}{prefix}CreationBytecode",
                                  disassembly=disassembly)
         print(f"wrote {len(paths)} creation summary shards ({len(units)} units) and CreationBlocks.index")
     return 0

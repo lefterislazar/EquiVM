@@ -363,7 +363,7 @@ def render_final_value_defs(base_name: str, summary: Summary, effective_code_ter
     if raw_stack_body != raw_input_stack_body:
         lines.extend([
             f"/-- Final stack for bytecode block summary `{base_name}`. -/",
-            f"def {stack_name}{render_def_params(stack_deps)} : List UInt256 :=",
+            f"@[rd_block] def {stack_name}{render_def_params(stack_deps)} : List UInt256 :=",
             f"  {stack_body}",
         ])
         stack_ref = render_def_app(stack_name, stack_deps)
@@ -372,7 +372,7 @@ def render_final_value_defs(base_name: str, summary: Summary, effective_code_ter
             lines.append("")
         lines.extend([
             f"/-- Final memory for bytecode block summary `{base_name}`. -/",
-            f"def {memory_name}{render_def_params(memory_deps)} : ByteArray :=",
+            f"@[rd_block] def {memory_name}{render_def_params(memory_deps)} : ByteArray :=",
             f"  {memory_body}",
         ])
         memory_ref = render_def_app(memory_name, memory_deps)
@@ -1846,7 +1846,7 @@ def render_module(prefix: str, imports: list[str], units: list[Unit],
     """Wrap generated units as an independently elaboratable Lean module."""
     prefix = lean_ident(prefix)
     namespace = namespace or f"{prefix}Blocks"
-    output = ["import Reasoning.Reach"]
+    output = ["import Reasoning.Reach", "import Reasoning.BlockDefs"]
     if creation_code or runtime_suffix:
         output.append("import Reasoning.Initcode")
     if immutable_sites is not None:
