@@ -170,7 +170,6 @@ theorem erc20ApproveBodyStatic (evm : EVM.State) (I : ExecutionEnv)
 abbrev approveOwnerWord (I : ExecutionEnv) : UInt256 :=
   UInt256.ofNat I.source.val
 
-
 theorem approveOwnerWord_toNat (I : ExecutionEnv) :
     (approveOwnerWord I).toNat = I.source.val := by
   unfold approveOwnerWord
@@ -402,88 +401,6 @@ theorem approveOuterKeccakSlot (I : ExecutionEnv)
   unfold approveSlotI
   rw [approveOwner_ofNat]
 
-/-- Memory after approve's bool-return encoder overwrites the event data word at `0x80`. -/
-def approveReturnMem (owner spender value : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0
-    (allowanceReturnMem owner spender value) 128 32
-
-theorem approveReturnMem_size (owner spender value : UInt256) :
-    (approveReturnMem owner spender value).size = 160 := by
-  unfold approveReturnMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size])
-      (by rw [allowanceReturnMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, allowanceReturnMem_size,
-    toByteArray_size]
-  omega
-
-theorem approveReturnMem_read64 (owner spender value : UInt256) :
-    (approveReturnMem owner spender value).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold approveReturnMem
-  rw [write32_read_below _ _ 128 64 (by rw [toByteArray_size])
-      (by rw [allowanceReturnMem_size]; omega) (by omega),
-    allowanceReturnMem_read64]
-
-theorem approveReturnMem_mload64 (owner spender value : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (approveReturnMem owner spender value).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((approveReturnMem owner spender value).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [approveReturnMem_size]; decide)
-    (approveReturnMem_read64 owner spender value)
-
-theorem approveReturnMem_read128 (owner spender value : UInt256) :
-    (approveReturnMem owner spender value).readWithPadding 128 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold approveReturnMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-      (by rw [allowanceReturnMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem erc20RoutineBoolCleanup {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {v ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2007⟩ (v :: ret :: R) mem aw rdata acc k C)
-    (hret : (D_J erc20Bytecode 0).contains ret = true) (hov : R.length + 7 ≤ 1024) :
-    ∃ k' C', RD fork erc20Bytecode ee g s0 ret (UInt256.isZero (UInt256.isZero v) :: R)
-      mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run h with [
-    jumpdest, push0, dup2, iszero, iszero, swap1, pop, swap2, swap1, pop,
-    jump hret ]⟩
-
-theorem erc20RoutineEncodeBoolFromMem {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {val ret : UInt256} {R : List UInt256} {mem memout : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2033⟩ (⟨128⟩ :: val :: ret :: R)
-        mem (UInt256.ofNat 5) rdata acc k C)
-    (hmemout : (UInt256.toByteArray (UInt256.isZero (UInt256.isZero val))).write 0 mem 128 32
-        = memout)
-    (hret : (D_J erc20Bytecode 0).contains ret = true) (hov : R.length + 18 ≤ 1024) :
-    ∃ k' C', RD fork erc20Bytecode ee g s0 ret ((⟨128⟩ + ⟨32⟩) :: R)
-      memout (UInt256.ofNat 5) rdata acc k' C' := by
-  let rd2007 := evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop,
-    push2 ⟨2052⟩, push0, dup4, add, dup5, push2 ⟨2018⟩,
-    jump erc20_jd,
-    jumpdest, push2 ⟨2027⟩, dup2, push2 ⟨2007⟩,
-    jump erc20_jd ]
-  obtain ⟨k1, C1, rd2027⟩ := erc20RoutineBoolCleanup rd2007 erc20_jd (by evm_ov)
-  let rd := evm_run rd2027 with [
-    jumpdest, dup3,
-    raw mstore 0 memout (UInt256.ofNat 5) (by decide) mem_cost
-      (by rw [show ((⟨128⟩ : UInt256) + ⟨0⟩).toNat = 128 from by decide]; exact hmemout)
-      (by decide) (by evm_ov),
-    pop, pop,
-    jump erc20_jd,
-    jumpdest, swap3, swap2, pop, pop,
-    jump hret ]
-  exact ⟨_, _, rd⟩
-
 /-! ## EVM trace for `approve(address,uint256)` -/
 
 def approveApprovalTopic : UInt256 :=
@@ -499,11 +416,10 @@ theorem erc20ApproveX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
         [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨121⟩, ⟨126⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := hreach
-  have rd' := evm_run rd with [
-    jumpdest, push2 ⟨126⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-    push2 ⟨121⟩, swap2, swap1, push2 ⟨1945⟩, jump erc20_jd ]
-  rw [uadd_word_usub_ofNat_word (c := (⟨4⟩ : UInt256))
-    (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; exact hsz4) hsize] at rd'
+  have rd' := erc20Blocks.erc20_block_100 (by rd_stack) rd
+  simp only [rd_block] at rd'
+  rw [uadd_word_usub_ofNat_word (c := UInt256.ofNat 4)
+    (by rw [show (UInt256.ofNat 4).toNat = 4 from rfl]; exact hsz4) hsize] at rd'
   exact ⟨_, _, rd'⟩
 
 /-- The approve tuple decoder accepts two static words and jumps to the address decoder for
@@ -521,14 +437,11 @@ theorem erc20ApproveX_dec1874_spender {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
   obtain ⟨k, C, rd⟩ := erc20ApproveX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) (by omega) hsize hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiT (by rw [hslt]; decide) erc20_jd,
-    jumpdest, push0, push2 ⟨1980⟩, dup6, dup3, dup7, add, push2 ⟨1874⟩,
-    jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1967 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_taken (by rd_stack) (by erw [hslt]; decide) rd)⟩
 
 /-- The `spender` address decode (success): one application of the shared `RD.erc20DecodeAddrOk`
-    routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec1980` spender chain. -/
+    routine. -/
 theorem erc20ApproveX_dec1980 {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -556,9 +469,7 @@ theorem erc20ApproveX_dec1925_value {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨k, C, rd⟩ := erc20ApproveX_dec1980
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonSpender hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap3, pop, pop, push1 ⟨32⟩, push2 ⟨1997⟩, dup6, dup3, dup7,
-    add, push2 ⟨1925⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1980 (by rd_stack) rd⟩
 
 theorem erc20ApproveX_dec1903_value {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -574,10 +485,9 @@ theorem erc20ApproveX_dec1903_value {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨k, C, rd⟩ := erc20ApproveX_dec1925_value
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonSpender hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, dup2, calldataload, swap1, pop, push2 ⟨1939⟩, dup2,
-    push2 ⟨1903⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1925 (by rd_stack) rd⟩
 
+open erc20Blocks in
 theorem erc20ApproveX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -587,66 +497,126 @@ theorem erc20ApproveX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨370⟩
         [approveValueWord I, approveSpenderWord I, ⟨126⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd1903⟩ := erc20ApproveX_dec1903_value
+  obtain ⟨k, C, r0⟩ := erc20ApproveX_dec1903_value
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonSpender hreach
-  have rd1894 := evm_run rd1903 with [
-    jumpdest, push2 ⟨1912⟩, dup2, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd1912 := rd1894.erc20Routine0766 erc20_jd (by evm_ov)
-  have hclean : UInt256.eq (approveValueWord I) (approveValueWord I) = ⟨1⟩ :=
-    uInt256_eq_self (approveValueWord I)
-  have rd1939 := evm_run rd1912 with [
-    jumpdest, dup2, eq, push2 ⟨1922⟩, jumpiT (by rw [hclean]; decide) erc20_jd,
-    jumpdest, pop, jump erc20_jd ]
-  exact ⟨_, _, evm_run rd1939 with [
-    jumpdest, swap3, swap2, pop, pop, jump erc20_jd,
-    jumpdest, swap2, pop, pop, swap3, pop, swap3, swap1, pop, jump erc20_jd,
-    jumpdest, push2 ⟨370⟩, jump erc20_jd ]⟩
+  have r1 := erc20_block_1903 (by rd_stack) r0
+  have r2 := erc20_block_1894 (by rd_stack) (by jump_dest) r1
+  have r3 := erc20_block_1912_taken (by rd_stack)
+    (by erw [uInt256_eq_self (approveValueWord I)]; decide) r2
+  have r4 := erc20_block_1922 (by rd_stack) (by jump_dest) r3
+  have r5 := erc20_block_1939 (by rd_stack) (by jump_dest) r4
+  have r6 := erc20_block_1997 (by rd_stack) (by jump_dest) r5
+  exact ⟨_, _, erc20_block_121 (by rd_stack) r6⟩
 
-/-- Up to and through the allowance `SSTORE`: with write permission the store happens; in static
-    mode the run halts there. -/
-theorem erc20ApproveX_stored {σ A I} {g : Sat256} {sel : UInt256}
+/-- The approve body (pc 370) up to its allowance `SSTORE`, which halts in static mode: the
+    steps of the generated summary `erc20_block_370`, ending in `RD.sstoreStatic`. -/
+theorem erc20ApproveStatic370 {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ} {x0 x1 : UInt256}
+    {R : List UInt256}
+    (hstack : R.length + 10 ≤ 1024)
+    (hperm : ee.perm = false)
+    (h : RD fork erc20Bytecode ee g s0 (UInt256.ofNat 370) (x0 :: x1 :: R) mem aw rdata σ k C) :
+    RDstatic fork erc20Bytecode g s0 := by
+  let r0 := h
+  have d0 := Examples.ERC20.Bytecode.decodes_code (t := 370) rfl
+  have r1 := r0.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push0 d1.head (by evm_ov)
+  have d2 := d1.next 1 rfl
+  have r3 := r2.dup2 d2.head (by evm_ov)
+  have d3 := d2.next 1 rfl
+  have r4 := r3.push1 (UInt256.ofNat 1) d3.head (by evm_ov)
+  have d4 := d3.next 2 rfl
+  have r5 := r4.push0 d4.head (by evm_ov)
+  have d5 := d4.next 1 rfl
+  have r6 := r5.caller d5.head (by evm_ov)
+  have d6 := d5.next 1 rfl
+  have r7 := r6.push20 (UInt256.ofNat 1461501637330902918203684832716283019655932542975) d6.head (by evm_ov)
+  have d7 := d6.next 21 rfl
+  have r8 := r7.and d7.head (by evm_ov)
+  have d8 := d7.next 1 rfl
+  have r9 := r8.push20 (UInt256.ofNat 1461501637330902918203684832716283019655932542975) d8.head (by evm_ov)
+  have d9 := d8.next 21 rfl
+  have r10 := r9.and d9.head (by evm_ov)
+  have d10 := d9.next 1 rfl
+  have r11 := r10.dup2 d10.head (by evm_ov)
+  have d11 := d10.next 1 rfl
+  have r12 := RD.genMstore r11 d11.head (by evm_ov)
+  have d12 := d11.next 1 rfl
+  have r13 := r12.push1 (UInt256.ofNat 32) d12.head (by evm_ov)
+  have d13 := d12.next 2 rfl
+  have r14 := r13.add d13.head (by evm_ov)
+  have d14 := d13.next 1 rfl
+  have r15 := r14.swap1 d14.head (by evm_ov)
+  have d15 := d14.next 1 rfl
+  have r16 := r15.dup2 d15.head (by evm_ov)
+  have d16 := d15.next 1 rfl
+  have r17 := RD.genMstore r16 d16.head (by evm_ov)
+  have d17 := d16.next 1 rfl
+  have r18 := r17.push1 (UInt256.ofNat 32) d17.head (by evm_ov)
+  have d18 := d17.next 2 rfl
+  have r19 := r18.add d18.head (by evm_ov)
+  have d19 := d18.next 1 rfl
+  have r20 := r19.push0 d19.head (by evm_ov)
+  have d20 := d19.next 1 rfl
+  have r21 := RD.genKeccak256 r20 d20.head (by evm_ov)
+  have d21 := d20.next 1 rfl
+  have r22 := r21.push0 d21.head (by evm_ov)
+  have d22 := d21.next 1 rfl
+  have r23 := r22.dup6 d22.head (by evm_ov)
+  have d23 := d22.next 1 rfl
+  have r24 := r23.push20 (UInt256.ofNat 1461501637330902918203684832716283019655932542975) d23.head (by evm_ov)
+  have d24 := d23.next 21 rfl
+  have r25 := r24.and d24.head (by evm_ov)
+  have d25 := d24.next 1 rfl
+  have r26 := r25.push20 (UInt256.ofNat 1461501637330902918203684832716283019655932542975) d25.head (by evm_ov)
+  have d26 := d25.next 21 rfl
+  have r27 := r26.and d26.head (by evm_ov)
+  have d27 := d26.next 1 rfl
+  have r28 := r27.dup2 d27.head (by evm_ov)
+  have d28 := d27.next 1 rfl
+  have r29 := RD.genMstore r28 d28.head (by evm_ov)
+  have d29 := d28.next 1 rfl
+  have r30 := r29.push1 (UInt256.ofNat 32) d29.head (by evm_ov)
+  have d30 := d29.next 2 rfl
+  have r31 := r30.add d30.head (by evm_ov)
+  have d31 := d30.next 1 rfl
+  have r32 := r31.swap1 d31.head (by evm_ov)
+  have d32 := d31.next 1 rfl
+  have r33 := r32.dup2 d32.head (by evm_ov)
+  have d33 := d32.next 1 rfl
+  have r34 := RD.genMstore r33 d33.head (by evm_ov)
+  have d34 := d33.next 1 rfl
+  have r35 := r34.push1 (UInt256.ofNat 32) d34.head (by evm_ov)
+  have d35 := d34.next 2 rfl
+  have r36 := r35.add d35.head (by evm_ov)
+  have d36 := d35.next 1 rfl
+  have r37 := r36.push0 d36.head (by evm_ov)
+  have d37 := d36.next 1 rfl
+  have r38 := RD.genKeccak256 r37 d37.head (by evm_ov)
+  have d38 := d37.next 1 rfl
+  have r39 := r38.dup2 d38.head (by evm_ov)
+  have d39 := d38.next 1 rfl
+  have r40 := r39.swap1 d39.head (by evm_ov)
+  have d40 := d39.next 1 rfl
+  exact RD.sstoreStatic r40 hperm d40.head (by evm_ov)
+
+/-- In static mode the run halts at the allowance `SSTORE`. -/
+theorem erc20ApproveX_static {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hpf : I.perm = false)
     (hcanonSpender : (approveSpenderWord I).toNat < EVM.addressModulus)
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨100⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨496⟩
-        [approveValueWord I, ⟨0⟩, approveValueWord I, approveSpenderWord I, ⟨126⟩, sel]
-        (allowanceOuterHashMem (approveOwnerWord I) (approveSpenderWord I)) (UInt256.ofNat 3)
-        ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ (approveSlotI I) (approveValueWord I)) k C)
-    ∨ (I.perm = false ∧ RDstatic fork erc20Bytecode g (initState σ g A I)) := by
-  obtain ⟨k, C, rd370⟩ := erc20ApproveX_decoded
+    RDstatic fork erc20Bytecode g (initState σ g A I) := by
+  obtain ⟨k, C, rd⟩ := erc20ApproveX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonSpender hreach
-  have hownerCleanL : UInt256.land erc20AddrMask (approveOwnerWord I) = approveOwnerWord I :=
-    solcAddrMask_clean_left (approveOwnerWord_canonical I)
-  have hspenderCleanL :
-      UInt256.land erc20AddrMask (approveSpenderWord I) = approveSpenderWord I :=
-    solcAddrMask_clean_left hcanonSpender
-  have hslot := approveOuterKeccakSlot I hcanonSpender
-  have rd421₀ := evm_run rd370 with [
-    jumpdest, push0, dup2, push1 ⟨1⟩, push0, caller, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd421 := rd421₀
-  rw [hownerCleanL, hownerCleanL] at rd421
-  obtain ⟨_, _, rd434⟩ := RD.erc20MappingHashSuffix rd421 erc20_mapping_hash_wf
-    (by rfl) (approveInnerOwnerMem_writeSlot (approveOwnerWord I)) (by rfl) (by evm_ov)
-  have rd480₀ := evm_run rd434 with [
-    push0, dup6, push20 erc20AddrMask, and, push20 erc20AddrMask, and ]
-  have rd480 := rd480₀
-  rw [hspenderCleanL, hspenderCleanL] at rd480
-  obtain ⟨_, _, rd493₀⟩ := RD.erc20MappingHashSuffix rd480 erc20_mapping_hash_wf
-    (by rfl)
-    (approveOuterSpenderMem_writeSlot (approveOwnerWord I) (approveSpenderWord I))
-    hslot (by evm_ov)
-  have rd493 := evm_run rd493₀ with [ dup2, swap1 ]
-  by_cases hp : I.perm = true
-  · exact Or.inl ⟨hp, rd493.sstore hp (by decide) (by evm_ov)⟩
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd493.sstoreStatic hpf (by decide) (by evm_ov)⟩
+  exact erc20ApproveStatic370 (by rd_stack) hpf rd
 
+open erc20Blocks in
 theorem erc20X_approve {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -657,76 +627,59 @@ theorem erc20X_approve {σ A I} {g : Sat256} {sel : UInt256}
     RDret fork erc20Bytecode g (initState σ g A I)
       (sstoreAccountMap I.codeOwner σ (approveSlotI I) (approveValueWord I))
       (UInt256.toByteArray (⟨1⟩ : UInt256)) := by
-  obtain ⟨k, C, rd496⟩ := permSplit_true hperm (erc20ApproveX_stored
+  obtain ⟨k, C, r0⟩ := erc20ApproveX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonSpender hreach)
-  have hownerCleanL : UInt256.land erc20AddrMask (approveOwnerWord I) = approveOwnerWord I :=
+    hsz68 hsize hszhi hcanonSpender hreach
+  have hownerCleanL : UInt256.land (UInt256.ofNat 1461501637330902918203684832716283019655932542975)
+      (approveOwnerWord I) = approveOwnerWord I :=
     solcAddrMask_clean_left (approveOwnerWord_canonical I)
   have hspenderCleanL :
-      UInt256.land erc20AddrMask (approveSpenderWord I) = approveSpenderWord I :=
+      UInt256.land (UInt256.ofNat 1461501637330902918203684832716283019655932542975)
+        (approveSpenderWord I) = approveSpenderWord I :=
     solcAddrMask_clean_left hcanonSpender
-  have rd576₀ := evm_run rd496 with [
-    pop, dup3, push20 erc20AddrMask, and, caller, push20 erc20AddrMask, and ]
-  have rd543₀ := rd576₀.pushConst approveApprovalTopic (width := 32) (op := .PUSH32)
-    (by decide) (by decide +kernel) (by evm_ov)
-  have rd543 := rd543₀
-  rw [hspenderCleanL, hownerCleanL] at rd543
-  have rd2073 := evm_run rd543 with [
-    dup5, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (allowanceOuterHashMem_mload64 (approveOwnerWord I) (approveSpenderWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨589⟩, swap2, swap1, push2 ⟨2073⟩, jump erc20_jd ]
-  obtain ⟨k1, C1, rd589⟩ := erc20RoutineEncodeUint256FromMem
-    (val := approveValueWord I) (ret := ⟨589⟩)
-    (R := [approveApprovalTopic, approveOwnerWord I, approveSpenderWord I, ⟨0⟩,
-      approveValueWord I, approveSpenderWord I, ⟨126⟩, sel])
-    rd2073 (by rfl) erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd597 := evm_run rd589 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (allowanceReturnMem_mload64 (approveOwnerWord I) (approveSpenderWord I)
-        (approveValueWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1 ]
-  have rd598 := rd597.log3 0 (UInt256.ofNat 5) (by decide) hperm mem_cost
-    (by decide) (by evm_ov)
-  have rd126 := evm_run rd598 with [
-    push1 ⟨1⟩, swap1, pop, swap3, swap2, pop, pop, jump erc20_jd ]
-  have rd2033 := evm_run rd126 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (allowanceReturnMem_mload64 (approveOwnerWord I) (approveSpenderWord I)
-        (approveValueWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨139⟩, swap2, swap1, push2 ⟨2033⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd139⟩ := erc20RoutineEncodeBoolFromMem
-    (val := (⟨1⟩ : UInt256)) (ret := ⟨139⟩) (R := [sel])
-    rd2033
-    (by
-      rw [show UInt256.isZero (UInt256.isZero (⟨1⟩ : UInt256)) = ⟨1⟩ from by decide])
-    erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  exact evm_run rd139 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (approveReturnMem_mload64 (approveOwnerWord I) (approveSpenderWord I)
-        (approveValueWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (⟨1⟩ : UInt256)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, erc20SubRet32_toNat]
-        change (approveReturnMem (approveOwnerWord I) (approveSpenderWord I)
-            (approveValueWord I)).readWithPadding 128 32 =
-          UInt256.toByteArray (⟨1⟩ : UInt256)
-        exact approveReturnMem_read128 (approveOwnerWord I) (approveSpenderWord I)
-          (approveValueWord I))
-      (by evm_ov) ]
+  have hinner : (UInt256.ofNat 1).toByteArray.write 0
+      ((approveOwnerWord I).toByteArray.write 0 solcFreePtrMem 0 32) 32 32
+      = allowanceInnerHashMem (approveOwnerWord I) :=
+    approveInnerOwnerMem_writeSlot _
+  have hinnerSlot : keccakWord ⟨0⟩ (UInt256.ofNat 64) (allowanceInnerHashMem (approveOwnerWord I))
+      = allowanceInnerSlot (approveOwnerWord I) := rfl
+  have houter : (allowanceInnerSlot (approveOwnerWord I)).toByteArray.write 0
+      ((approveSpenderWord I).toByteArray.write 0 (allowanceInnerHashMem (approveOwnerWord I)) 0 32)
+      32 32 = allowanceOuterHashMem (approveOwnerWord I) (approveSpenderWord I) :=
+    approveOuterSpenderMem_writeSlot _ _
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64)
+      (allowanceOuterHashMem (approveOwnerWord I) (approveSpenderWord I)) = approveSlotI I :=
+    approveOuterKeccakSlot I hcanonSpender
+  have hml : memLoad (UInt256.ofNat 64)
+      (allowanceOuterHashMem (approveOwnerWord I) (approveSpenderWord I)) = ⟨128⟩ :=
+    memLoad64_of_read (by rw [allowanceOuterHashMem_size]; decide)
+      (allowanceOuterHashMem_read64 _ _)
+  obtain ⟨_, _, r1⟩ := erc20_block_370 (by rd_stack) hperm r0
+  have r1 := r1.erc20Cast
+    (stk' := [⟨128⟩, approveValueWord I, ⟨589⟩, approveApprovalTopic, approveOwnerWord I,
+      approveSpenderWord I, ⟨0⟩, approveValueWord I, approveSpenderWord I, ⟨126⟩, sel])
+    (mem' := allowanceOuterHashMem (approveOwnerWord I) (approveSpenderWord I))
+    (acc' := sstoreAccountMap I.codeOwner σ (approveSlotI I) (approveValueWord I))
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', erc20_lit64, hownerCleanL, hspenderCleanL,
+          hinner, hinnerSlot, houter, hml]; rfl)
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', erc20_lit64, hownerCleanL, hspenderCleanL,
+          hinner, hinnerSlot, houter])
+    (by simp only [erc20_lit0, erc20_lit32', erc20_lit64, hownerCleanL, hspenderCleanL,
+          hinner, hinnerSlot, houter, hk])
+  obtain ⟨_, _, _, r2⟩ := erc20EncodeUint256 r1 (by jump_dest) (by simp)
+  have r3 := erc20_block_589 (by rd_stack) hperm (by jump_dest) r2
+  have r4 := erc20_block_126 (by rd_stack) r3
+  obtain ⟨_, _, _, r5⟩ := erc20EncodeBool r4 (by jump_dest) (by simp)
+  have r6 := erc20_block_139 (by rd_stack) r5
+  have hw2 := erc20Write128 (approveValueWord I) (⟨128⟩ + ⟨0⟩) (by decide)
+    (Or.inl (allowanceOuterHashMem_size (approveOwnerWord I) (approveSpenderWord I)))
+    (allowanceOuterHashMem_read64 _ _)
+  rw [memLoad64_of_read (by omega) hw2.2.1] at r6
+  have hw3 := erc20Write128 (UInt256.isZero (UInt256.isZero (UInt256.ofNat 1))) (⟨128⟩ + ⟨0⟩)
+    (by decide) (Or.inr hw2.1) hw2.2.1
+  rw [erc20ReturnData _ hw3.1 hw3.2.1 hw3.2.2,
+    show UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)) = ⟨1⟩ from by decide] at r6
+  exact r6
 
 /-! ## Decode-failure traces and top-level body theorem -/
 
@@ -740,11 +693,8 @@ theorem erc20ApproveX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
   obtain ⟨k, C, rd⟩ := erc20ApproveX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨1966⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_1959 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20ApproveX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -756,11 +706,8 @@ theorem erc20ApproveX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckHuge_4_64 hbig hsize
   obtain ⟨k, C, rd⟩ := erc20ApproveX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨1966⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_1959 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20ApproveX_noncanon_spender {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -825,8 +772,8 @@ theorem erc20ApproveBodyCore
         · have hpf : I.perm = false := by simpa using hperm
           have hbody := erc20ApproveBodyStatic (fork := fork) evmS I (by simp only [evmS, initState]; exact hwv)
             (by simp only [evmS, initState]; exact hpf)
-          exact (permSplit_false hpf (erc20ApproveX_stored (g := Sat256.ofUInt256 g)
-              hsz68 hsize hbig hcanonSpender hreach))
+          exact (erc20ApproveX_static (g := Sat256.ofUInt256 g)
+              hsz68 hsize hbig hpf hcanonSpender hreach)
             |>.reEquivStaticHalt hcode hd hdec hbody
       · have hdec := erc20Decode_approve_none_noncanon (I := I) hsz68 hbig hcanonSpender
         have hnc : UInt256.eq (approveSpenderWord I)

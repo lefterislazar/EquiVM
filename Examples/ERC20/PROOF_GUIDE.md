@@ -34,7 +34,9 @@ the source semantics and bytecode storage reads exactly.
   `erc20ContractSyntaxCorrect` certifies the surface specification directly.
 - `TotalSupply.lean`, `BalanceOf.lean`, `Allowance.lean`, `Approve.lean`, `Transfer.lean`, and
   `TransferFrom.lean` contain function-specific source/EVM/refinement proofs.
-- `Common.lean` contains ERC20-wide ABI, memory, selector, and return helpers.
+- `Common.lean` contains ERC20-wide ABI, memory, selector, and return helpers, and the shared
+  solc routines (ABI encoders, address decoder, checked arithmetic, `Error(string)` encoders)
+  as chains of block summaries.
 - `Storage.lean` contains ERC20-wide storage load/store, RBMap preservation, and bool-return facts.
 - `Spec.lean` defines the Stele ERC20 spec and storage layout. Do not silently change it.
 - `SpecSyntax.lean` follows the Solidity constructor and mutators, with explicit getters at the
@@ -43,7 +45,10 @@ the source semantics and bytecode storage reads exactly.
   independently of the refinement proofs.
 - `Bytecode.lean` is the runtime bytecode with its checked disassembly (`scripts/gen_bytecode.py`,
   from `runtime.hex`) and the jump-destination fact; `Selectors.lean` holds the selector theorems and
-  `Initcode.lean` the hand-assembled creation wrapper.
+  `Initcode.lean` the hand-assembled creation wrapper, whose constructor prefix is `creation.hex`,
+  listed with its disassembly in `CreationBytecode.lean` (`scripts/gen_bytecode.py --creation`).
+- `RuntimeBlocks_00*.lean` and `CreationBlocks_001.lean` are the generated basic-block summaries
+  (`scripts/scaffold.py blocks`, see the `.index` files); do not edit them by hand.
 
 ## Proof Architecture
 
@@ -60,7 +65,14 @@ Each function proof follows the same broad pattern:
 
 1. Prove ABI decoding for valid calldata and all malformed calldata branches.
 2. Prove the Stele source body result.
-3. Prove EVM reachability through natural phases.
+3. Prove EVM reachability through natural phases, each a chain of generated block summaries
+   (`erc20Blocks.erc20_block_<pc>`). A block's final stack and memory are `@[rd_block]`
+   definitions; `simp only [rd_block, …]` with the slot and scratch-memory equations of the
+   function file brings them into the proof's vocabulary, and `RD.erc20Cast` restates the
+   cursor. Static mode is handled at the first `SSTORE`/`LOG` of the path: since the summaries
+   assume `ee.perm = true`, the steps of that block up to the forbidden opcode are restated with
+   `RD.sstoreStatic` (`erc20ApproveStatic370`, `erc20TransferStatic1568`,
+   `erc20TransferFromStatic944`).
 4. Connect source and EVM results with `reEquiv`.
 
 For mutating functions, split success and revert branches early. Do not try to prove the whole
@@ -182,9 +194,8 @@ lake build Examples.ERC20.Correct
 
 ### Check One Heavy File At A Time
 
-`Transfer.lean` and especially `TransferFrom.lean` can take several minutes to rebuild. During
-development, check the edited helper first, then the dependent function file, then the top-level
-ERC20 target.
+During development, check the edited helper first, then the dependent function file, then the
+top-level ERC20 target.
 
 Recommended order:
 
@@ -220,7 +231,10 @@ Adjust the first two commands to match the file being edited.
 - Adding a Keccak noncollision axiom before checking whether the source spec should reread storage.
 - Trying to prove Keccak noncollision from the current `ffi.KEC` definition.
 - Duplicating long calldata-decoding or memory lemmas instead of reusing existing ABI/Solc helpers.
-- Letting a function proof grow into a single all-at-once `evm_run` block.
+- Letting a function proof grow into a single all-at-once trace instead of named phases.
+- Ending a block-summary cast with `rfl` while the `simp only` set leaves part of the generated
+  expression unnormalized: `rfl` then unfolds `keccakWord` and times out. State the scratch-memory
+  equations in the exact syntax of the summaries (e.g. `UInt256.ofNat 1`, not `⟨1⟩`).
 
 ## Future Infrastructure Candidates
 
@@ -228,6 +242,5 @@ These would be useful to promote later, but should remain ERC20-local during sco
 
 - A generic `RBMap.find?_erase_ne` theorem.
 - A generic storage-update preserves lookup theorem for zero-erasing EVM storage maps.
-- A reusable tactic or lemma family for solc-generated mapping-slot scratch-memory sequences.
 - A formal, explicit Keccak layout assumption layer for proofs that truly cannot avoid Solidity
   mapping noncollision.

@@ -153,14 +153,6 @@ theorem balanceOfHashMem_read64 (owner : UInt256) :
       (by omega) (by rw [balanceOfBaseSlotMem_size]),
     balanceOfBaseSlotMem_read64]
 
-theorem balanceOfHashMem_mload64 (owner : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (balanceOfHashMem owner).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((balanceOfHashMem owner).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [balanceOfHashMem_size]; decide)
-    (balanceOfHashMem_read64 owner)
-
 theorem balanceOfHashMem_read0_64 (owner : UInt256) :
     (balanceOfHashMem owner).readWithPadding 0 64 =
       UInt256.toByteArray owner ++ UInt256.toByteArray (⟨0⟩ : UInt256) := by
@@ -207,73 +199,6 @@ theorem balanceOfKeccakSlot (I : ExecutionEnv)
   rw [keyValueToWord_address_of_canonical _ hcanon]
   exact mappingSlot_single (balanceOfOwnerWord I) ⟨0⟩
 
-/-- Memory after the shared uint256 encoder writes the `balanceOf` return word at `0x80`. -/
-def balanceOfReturnMem (owner val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 (balanceOfHashMem owner) 128 32
-
-theorem balanceOfReturnMem_size (owner val : UInt256) :
-    (balanceOfReturnMem owner val).size = 160 := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem balanceOfReturnMem_read64 (owner val : UInt256) :
-    (balanceOfReturnMem owner val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [balanceOfHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [balanceOfHashMem_size]),
-    balanceOfHashMem_read64]
-
-theorem balanceOfReturnMem_mload64 (owner val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (balanceOfReturnMem owner val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((balanceOfReturnMem owner val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [balanceOfReturnMem_size]; decide)
-    (balanceOfReturnMem_read64 owner val)
-
-theorem balanceOfReturnMem_read128 (owner val : UInt256) :
-    (balanceOfReturnMem owner val).readWithPadding 128 32 = UInt256.toByteArray val := by
-  unfold balanceOfReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      )]
-  rw [extract_append_right_window
-      (balanceOfHashMem owner ++ ByteArray.zeroes (128 - (balanceOfHashMem owner).size))
-      (UInt256.toByteArray val) 128 160 (by
-        rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num]
-        )]
-  rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray val).size ≤ 32
-    rw [toByteArray_size])
-
 /-! ## EVM trace for `balanceOf(address)` -/
 
 /-- Wrapper pc 226 sets up calldata bounds for `balanceOf(address)` and jumps to the
@@ -286,11 +211,10 @@ theorem erc20BalanceOfX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
         [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨247⟩, ⟨252⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := hreach
-  have rd' := evm_run rd with [
-    jumpdest, push2 ⟨252⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-    push2 ⟨247⟩, swap2, swap1, push2 ⟨2178⟩, jump erc20_jd ]
-  rw [uadd_word_usub_ofNat_word (c := (⟨4⟩ : UInt256))
-    (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; exact hsz4) hsize] at rd'
+  have rd' := erc20Blocks.erc20_block_226 (by rd_stack) rd
+  simp only [rd_block] at rd'
+  rw [uadd_word_usub_ofNat_word (c := UInt256.ofNat 4)
+    (by rw [show (UInt256.ofNat 4).toNat = 4 from rfl]; exact hsz4) hsize] at rd'
   exact ⟨_, _, rd'⟩
 
 /-- The one-address tuple decoder accepts calldata with at least one static word and jumps to the
@@ -308,14 +232,11 @@ theorem erc20BalanceOfX_dec1874 {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
   obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) (by omega) hsize hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiT (by rw [hslt]; decide) erc20_jd,
-    jumpdest, push0, push2 ⟨2212⟩, dup5, dup3, dup6, add, push2 ⟨1874⟩,
-    jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_2199 (by rd_stack)
+    (erc20Blocks.erc20_block_2178_taken (by rd_stack) (by erw [hslt]; decide) rd)⟩
 
 /-- The `owner` address decode (success): one application of the shared `RD.erc20DecodeAddrOk`
-    routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec2212` chain. -/
+    routine. -/
 theorem erc20BalanceOfX_dec2212 {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -343,10 +264,10 @@ theorem erc20BalanceOfX_decoded {σ A I} {g : Sat256} {sel : UInt256}
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := erc20BalanceOfX_dec2212
     (σ := σ) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hcanon hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap2, pop, pop, swap3, swap2, pop, pop, jump erc20_jd,
-    jumpdest, push2 ⟨1345⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_247 (by rd_stack)
+    (erc20Blocks.erc20_block_2212 (by rd_stack) (by jump_dest) rd)⟩
 
+open erc20Blocks in
 /-- The EVM `balanceOf(address)` path loads the explicit mapping slot and returns it as a single
     ABI word. -/
 theorem erc20X_balanceOf {σ A I} {g : Sat256} {sel : UInt256}
@@ -357,49 +278,21 @@ theorem erc20X_balanceOf {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork erc20Bytecode g (initState σ g A I) σ
       (UInt256.toByteArray (balanceOfWord σ I)) := by
-  obtain ⟨k, C, rd1345⟩ := erc20BalanceOfX_decoded
+  obtain ⟨k, C, r0⟩ := erc20BalanceOfX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hcanon hreach
-  have hslot := balanceOfKeccakSlot I hcanon
-  have rd1362 := evm_run rd1345 with [
-    jumpdest, push0, push1 ⟨32⟩,
-    raw mstore 0 balanceOfBaseSlotMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup1, push0,
-    raw mstore 0 (balanceOfHashMem (balanceOfOwnerWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (balanceOfSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    push0, swap2, pop, swap1, pop ]
-  obtain ⟨k1, C1, rd1363⟩ := rd1362.sload (by decide) (by evm_ov)
-  have rd252 := evm_run rd1363 with [
-    dup2, jump erc20_jd ]
-  have rd2073 := evm_run rd252 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (balanceOfHashMem_mload64 (balanceOfOwnerWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨265⟩, swap2, swap1, push2 ⟨2073⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd265⟩ := erc20RoutineEncodeUint256FromMem
-    (val := balanceOfWord σ I) (ret := ⟨265⟩) (R := [⟨252⟩, sel])
-    rd2073 (by rfl) erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  exact evm_run rd265 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (balanceOfReturnMem_mload64 (balanceOfOwnerWord I) (balanceOfWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (balanceOfWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, erc20SubRet32_toNat]
-        change (balanceOfReturnMem (balanceOfOwnerWord I) (balanceOfWord σ I)).readWithPadding 128 32 =
-          UInt256.toByteArray (balanceOfWord σ I)
-        exact balanceOfReturnMem_read128 (balanceOfOwnerWord I) (balanceOfWord σ I))
-      (by evm_ov) ]
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) (balanceOfHashMem (balanceOfOwnerWord I))
+      = balanceOfSlot I := balanceOfKeccakSlot I hcanon
+  obtain ⟨_, _, r1⟩ := erc20_block_1345 (by rd_stack) (by jump_dest) r0
+  have r1 := r1.erc20Cast (stk' := [balanceOfWord σ I, ⟨252⟩, sel])
+    (mem' := balanceOfHashMem (balanceOfOwnerWord I))
+    (by simp only [rd_block, balanceOfWord]; rw [← hk]; rfl) rfl rfl
+  have r2 := erc20_block_252 (by rd_stack) r1
+  obtain ⟨_, _, _, r3⟩ := erc20EncodeUint256 r2 (by jump_dest) (by simp)
+  have r4 := erc20_block_265 (by rd_stack) r3
+  rw [memLoad64_of_read (by rw [balanceOfHashMem_size]; decide)
+      (balanceOfHashMem_read64 (balanceOfOwnerWord I)),
+    erc20ReturnRead _ _ (by decide) (balanceOfHashMem_size _) (balanceOfHashMem_read64 _)] at r4
+  exact r4
 
 /-! ## Decode-failure traces and top-level body theorem -/
 
@@ -413,11 +306,8 @@ theorem erc20BalanceOfX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckShort_4_32 hsz4 hshort hsize
   obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2198⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_2191 (by rd_stack)
+    (erc20Blocks.erc20_block_2178_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20BalanceOfX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -429,11 +319,8 @@ theorem erc20BalanceOfX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckHuge_4_32 hbig hsize
   obtain ⟨k, C, rd⟩ := erc20BalanceOfX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨2199⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2198⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_2191 (by rd_stack)
+    (erc20Blocks.erc20_block_2178_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20BalanceOfX_noncanon {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)

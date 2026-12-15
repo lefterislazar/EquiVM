@@ -35,43 +35,21 @@ theorem erc20TotalSupplyBodyReturns (evm : EVM.State) (locals : Store)
       erw [evalExpr_storage_scalar (hbackend := rfl) (t := .int uint256Int) (hbase := hlocals) (her := her)
         (hty := hty) (hloc := erc20Config_storage_totalSupply), storageLocLoad_uint256])
 
+open erc20Blocks in
 /-- The EVM `totalSupply()` wrapper loads slot 2 and returns it as a single ABI word. -/
 theorem erc20X_totalSupply {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨148⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork erc20Bytecode g (initState σ g A I) σ
       (UInt256.toByteArray (totalSupplyWord σ I)) := by
-  obtain ⟨k, C, rd148⟩ := hreach
-  have rd610 := evm_run rd148 with [
-    jumpdest, push2 ⟨156⟩, push2 ⟨607⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨2⟩ ]
-  obtain ⟨k1, C1, rd611⟩ := rd610.sload (by decide) (by evm_ov)
-  have rd156 := evm_run rd611 with [
-    dup2, jump (by jump_dest) ]
-  have rd2073 := evm_run rd156 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push2 ⟨169⟩, swap2, swap1, push2 ⟨2073⟩, jump (by jump_dest) ]
-  obtain ⟨k2, C2, rd169⟩ := rd2073.erc20RoutineEncodeUint256 (by jump_dest) (by
-    simp only [List.length_cons, List.length_nil]
-    omega)
-  exact evm_run rd169 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 (totalSupplyWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (totalSupplyWord σ I)) (by decide)
-      mem_cost
-      (by
-        unfold totalSupplyWord
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          erc20SubRet32_toNat, solcReturnMem_read128])
-      (by evm_ov) ]
+  obtain ⟨k, C, r0⟩ := hreach
+  have r1 := erc20_block_148 (by rd_stack) r0
+  obtain ⟨_, _, r2⟩ := erc20_block_607 (by rd_stack) (by jump_dest) r1
+  have r3 := erc20_block_156 (by rd_stack) r2
+  obtain ⟨_, _, _, r4⟩ := erc20EncodeUint256 r3 (by jump_dest) (by simp)
+  have r5 := erc20_block_169 (by rd_stack) r4
+  simp only [rd_block, memLoad64_solcFreePtrMem] at r5
+  rwa [erc20ReturnRead _ _ (by decide) solcFreePtrMem_size solcFreePtrMem_read64] at r5
 
 theorem erc20TotalSupplySelector_size {I : ExecutionEnv}
     (hsel : ((⟨#[0x18, 0x16, 0x0d, 0xdd]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :

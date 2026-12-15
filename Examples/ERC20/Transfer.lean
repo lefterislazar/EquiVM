@@ -805,200 +805,7 @@ theorem balanceOfHashMem_writeSlot_self (owner : UInt256) :
   rw [show 0 + 32 = 32 from rfl, hleft0, hleftTail, hzeroFull, hbase32]
   exact ByteArray.append_assoc
 
-/-- Memory after transfer's bool-return encoder overwrites the event data word at `0x80`. -/
-def transferReturnMem (toWord value : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 (balanceOfReturnMem toWord value) 128 32
-
-theorem transferReturnMem_size (toWord value : UInt256) :
-    (transferReturnMem toWord value).size = 160 := by
-  unfold transferReturnMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size])
-      (by rw [balanceOfReturnMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, balanceOfReturnMem_size,
-    toByteArray_size]
-  omega
-
-theorem transferReturnMem_read64 (toWord value : UInt256) :
-    (transferReturnMem toWord value).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold transferReturnMem
-  rw [write32_read_below _ _ 128 64 (by rw [toByteArray_size])
-      (by rw [balanceOfReturnMem_size]; omega) (by omega),
-    balanceOfReturnMem_read64]
-
-theorem transferReturnMem_mload64 (toWord value : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (transferReturnMem toWord value).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((transferReturnMem toWord value).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [transferReturnMem_size]; decide)
-    (transferReturnMem_read64 toWord value)
-
-theorem transferReturnMem_read128 (toWord value : UInt256) :
-    (transferReturnMem toWord value).readWithPadding 128 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold transferReturnMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-      (by rw [balanceOfReturnMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-/-- The standard Solidity panic selector word used by checked arithmetic reverts. -/
-def transferPanicSelector : UInt256 :=
-  ⟨35408467139433450592217433187231851964531694900788300625387963629091585785856⟩
-
-def transferPanicMem0 (mem : ByteArray) : ByteArray :=
-  (UInt256.toByteArray transferPanicSelector).write 0 mem 0 32
-
-def transferPanicMem (mem : ByteArray) : ByteArray :=
-  (UInt256.toByteArray (⟨17⟩ : UInt256)).write 0 (transferPanicMem0 mem) 4 32
-
-/-- `Error(string)` selector word (`0x08c379a0`) used by Solidity `require` reverts. -/
-def transferErrorSelector : UInt256 :=
-  ⟨3963877391197344453575983046348115674221700746820753546331534351508065746944⟩
-
-/-- Padded word for `"ERC20: insufficient balance"`. -/
-def transferInsufficientBalanceWord : UInt256 :=
-  ⟨31354931781638678538084197150757782427756587561755285162078044387127265853440⟩
-
-def transferInsufficientSelectorMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray transferErrorSelector).write 0 (balanceOfHashMem owner) 128 32
-
-def transferInsufficientOffsetMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0
-    (transferInsufficientSelectorMem owner) 132 32
-
-def transferInsufficientLengthMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨27⟩ : UInt256)).write 0
-    (transferInsufficientOffsetMem owner) 164 32
-
-def transferInsufficientStringMem (owner : UInt256) : ByteArray :=
-  (UInt256.toByteArray transferInsufficientBalanceWord).write 0
-    (transferInsufficientLengthMem owner) 196 32
-
-theorem transferInsufficientSelectorMem_size (owner : UInt256) :
-    (transferInsufficientSelectorMem owner).size = 160 := by
-  unfold transferInsufficientSelectorMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem transferInsufficientOffsetMem_size (owner : UInt256) :
-    (transferInsufficientOffsetMem owner).size = 164 := by
-  unfold transferInsufficientOffsetMem
-  rw [write32_eq _ _ 132 (by rw [toByteArray_size])
-      (by rw [transferInsufficientSelectorMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, transferInsufficientSelectorMem_size,
-    toByteArray_size]
-  omega
-
-theorem transferInsufficientLengthMem_size (owner : UInt256) :
-    (transferInsufficientLengthMem owner).size = 196 := by
-  unfold transferInsufficientLengthMem
-  rw [write32_eq _ _ 164 (by rw [toByteArray_size])
-      (by rw [transferInsufficientOffsetMem_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, transferInsufficientOffsetMem_size,
-    toByteArray_size]
-  omega
-
-theorem transferInsufficientStringMem_size (owner : UInt256) :
-    (transferInsufficientStringMem owner).size = 228 := by
-  unfold transferInsufficientStringMem
-  rw [write32_eq _ _ 196 (by rw [toByteArray_size])
-      (by rw [transferInsufficientLengthMem_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, transferInsufficientLengthMem_size,
-    toByteArray_size]
-  omega
-
-theorem transferInsufficientSelectorMem_read64 (owner : UInt256) :
-    (transferInsufficientSelectorMem owner).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold transferInsufficientSelectorMem
-  rw [toByteArray_write_eq _ _ _ (by rw [balanceOfHashMem_size]; omega)
-      (by rw [balanceOfHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, balanceOfHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-    rw [ByteArray.size_append, balanceOfHashMem_size, ByteArray_zeroes_size,
-      show 128 - 96 = 32 from by norm_num]
-    omega)]
-  rw [extract_append_left _ _ _ _ (by rw [balanceOfHashMem_size])]
-  rw [← readWithPadding_eq_extract _ 64 (by rw [balanceOfHashMem_size])]
-  exact balanceOfHashMem_read64 owner
-
-theorem transferInsufficientOffsetMem_read64 (owner : UInt256) :
-    (transferInsufficientOffsetMem owner).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold transferInsufficientOffsetMem
-  rw [write32_read_below _ _ 132 64 (by rw [toByteArray_size])
-      (by rw [transferInsufficientSelectorMem_size]; omega) (by omega),
-    transferInsufficientSelectorMem_read64]
-
-theorem transferInsufficientLengthMem_read64 (owner : UInt256) :
-    (transferInsufficientLengthMem owner).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold transferInsufficientLengthMem
-  rw [write32_read_below _ _ 164 64 (by rw [toByteArray_size])
-      (by rw [transferInsufficientOffsetMem_size]) (by omega),
-    transferInsufficientOffsetMem_read64]
-
-theorem transferInsufficientStringMem_read64 (owner : UInt256) :
-    (transferInsufficientStringMem owner).readWithPadding 64 32 =
-      UInt256.toByteArray ⟨128⟩ := by
-  unfold transferInsufficientStringMem
-  rw [write32_read_below _ _ 196 64 (by rw [toByteArray_size])
-      (by rw [transferInsufficientLengthMem_size]) (by omega),
-    transferInsufficientLengthMem_read64]
-
-theorem transferInsufficientStringMem_mload64 (owner : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (transferInsufficientStringMem owner).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((transferInsufficientStringMem owner).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [transferInsufficientStringMem_size]; decide)
-    (transferInsufficientStringMem_read64 owner)
-
 end ERC20
-
-namespace Reasoning.Reach
-
-theorem RD.erc20PanicOverflowRevert {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {R : List UInt256} {mem : ByteArray} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2507⟩ R mem (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 2 ≤ 1024) :
-    RDrev fork erc20Bytecode g s0 := by
-  have rd2508 := evm_run h with [ jumpdest ]
-  have rd2541 := rd2508.pushConst ERC20.transferPanicSelector
-    (width := 32) (op := .PUSH32) (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd2543 := evm_run rd2541 with [
-    push0,
-    raw mstore 0 (ERC20.transferPanicMem0 mem) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨17⟩, push1 ⟨4⟩ ]
-  have rd2548 := evm_run rd2543 with [
-    raw mstore 0 (ERC20.transferPanicMem mem) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨36⟩, push0 ]
-  exact rd2548.rev 0 (by decide) mem_cost (by evm_ov)
-
-end Reasoning.Reach
 
 namespace ERC20
 
@@ -1014,11 +821,10 @@ theorem erc20TransferX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
         [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨295⟩, ⟨300⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := hreach
-  have rd' := evm_run rd with [
-    jumpdest, push2 ⟨300⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-    push2 ⟨295⟩, swap2, swap1, push2 ⟨1945⟩, jump erc20_jd ]
-  rw [uadd_word_usub_ofNat_word (c := (⟨4⟩ : UInt256))
-    (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; exact hsz4) hsize] at rd'
+  have rd' := erc20Blocks.erc20_block_274 (by rd_stack) rd
+  simp only [rd_block] at rd'
+  rw [uadd_word_usub_ofNat_word (c := UInt256.ofNat 4)
+    (by rw [show (UInt256.ofNat 4).toNat = 4 from rfl]; exact hsz4) hsize] at rd'
   exact ⟨_, _, rd'⟩
 
 theorem erc20TransferX_dec1874_to {σ A I} {g : Sat256} {sel : UInt256}
@@ -1034,14 +840,11 @@ theorem erc20TransferX_dec1874_to {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
   obtain ⟨k, C, rd⟩ := erc20TransferX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) (by omega) hsize hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiT (by rw [hslt]; decide) erc20_jd,
-    jumpdest, push0, push2 ⟨1980⟩, dup6, dup3, dup7, add, push2 ⟨1874⟩,
-    jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1967 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_taken (by rd_stack) (by erw [hslt]; decide) rd)⟩
 
 /-- The `to` address decode (success): one application of the shared `RD.erc20DecodeAddrOk`
-    routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec1980` chain. -/
+    routine. -/
 theorem erc20TransferX_dec1980 {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1069,9 +872,7 @@ theorem erc20TransferX_dec1925_value {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨k, C, rd⟩ := erc20TransferX_dec1980
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap3, pop, pop, push1 ⟨32⟩, push2 ⟨1997⟩, dup6, dup3, dup7,
-    add, push2 ⟨1925⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1980 (by rd_stack) rd⟩
 
 theorem erc20TransferX_dec1903_value {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1087,10 +888,9 @@ theorem erc20TransferX_dec1903_value {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨k, C, rd⟩ := erc20TransferX_dec1925_value
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, dup2, calldataload, swap1, pop, push2 ⟨1939⟩, dup2,
-    push2 ⟨1903⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_1925 (by rd_stack) rd⟩
 
+open erc20Blocks in
 theorem erc20TransferX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1100,24 +900,49 @@ theorem erc20TransferX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1365⟩
         [transferValueWord I, transferToWord I, ⟨300⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd1903⟩ := erc20TransferX_dec1903_value
+  obtain ⟨k, C, r0⟩ := erc20TransferX_dec1903_value
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo hreach
-  have rd1894 := evm_run rd1903 with [
-    jumpdest, push2 ⟨1912⟩, dup2, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd1912 := rd1894.erc20Routine0766 erc20_jd (by evm_ov)
-  have hclean : UInt256.eq (transferValueWord I) (transferValueWord I) = ⟨1⟩ :=
-    uInt256_eq_self (transferValueWord I)
-  have rd1939 := evm_run rd1912 with [
-    jumpdest, dup2, eq, push2 ⟨1922⟩, jumpiT (by rw [hclean]; decide) erc20_jd,
-    jumpdest, pop, jump erc20_jd ]
-  exact ⟨_, _, evm_run rd1939 with [
-    jumpdest, swap3, swap2, pop, pop, jump erc20_jd,
-    jumpdest, swap2, pop, pop, swap3, pop, swap3, swap1, pop, jump erc20_jd,
-    jumpdest, push2 ⟨1365⟩, jump erc20_jd ]⟩
+  have r1 := erc20_block_1903 (by rd_stack) r0
+  have r2 := erc20_block_1894 (by rd_stack) (by jump_dest) r1
+  have r3 := erc20_block_1912_taken (by rd_stack)
+    (by erw [uInt256_eq_self (transferValueWord I)]; decide) r2
+  have r4 := erc20_block_1922 (by rd_stack) (by jump_dest) r3
+  have r5 := erc20_block_1939 (by rd_stack) (by jump_dest) r4
+  have r6 := erc20_block_1997 (by rd_stack) (by jump_dest) r5
+  exact ⟨_, _, erc20_block_295 (by rd_stack) r6⟩
 
-/-- The transfer body computes `balanceOf[msg.sender]`, checks `value <= fromBalance`, and
-    reaches the success branch with the scratch false return word still on the stack. -/
+/-- The address-mask cleanup of `msg.sender` (`AND` with the 160-bit mask) is the identity. -/
+theorem transferSenderClean (I : ExecutionEnv) :
+    UInt256.land (UInt256.ofNat 1461501637330902918203684832716283019655932542975)
+      (transferSenderWord I) = transferSenderWord I :=
+  solcAddrMask_clean_left (approveOwnerWord_canonical I)
+
+/-- The solc `balanceOf[owner]` hash: `owner` at `0x00` and base slot `0` at `0x20`, over the
+    scratch memory of an earlier `balanceOf` hash. -/
+theorem balanceOfHashMem_rehash (old owner : UInt256) :
+    (⟨0⟩ : UInt256).toByteArray.write 0 (owner.toByteArray.write 0 (balanceOfHashMem old) 0 32)
+      32 32 = balanceOfHashMem owner := by
+  rw [balanceOfHashMem_writeOwner, balanceOfHashMem_writeSlot_self]
+
+theorem transferFromBalanceWord_eq {σ A I} {g : Sat256} :
+    (σ.get? I.codeOwner |>.option ⟨0⟩ fun ac => ac.storage.getD (transferSenderSlotI I) ⟨0⟩)
+      = transferFromBalanceWord (initState σ g A I) := by
+  simp [transferFromBalanceWord, transferSenderSlot, transferSenderSlotI, initState,
+    Stele.EVM.storageLoad, State.lookupAccount, Account.lookupStorage]
+
+theorem transferToBalanceWord_eq {σ A I} {g : Sat256} :
+    ((sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
+        (transferDebitWord (initState σ g A I) I)).get? I.codeOwner |>.option ⟨0⟩
+        fun ac => ac.storage.getD (transferToSlot I) ⟨0⟩)
+      = transferToBalanceWord (initState σ g A I) I := by
+  simp [transferToBalanceWord, transferAfterDebitState, transferSenderSlot,
+    transferSenderSlotI, initState, Stele.EVM.storageLoad, State.lookupAccount,
+    Account.lookupStorage, storageStore_accountMap]
+
+open erc20Blocks in
+/-- The transfer body (pc 1365) loads `balanceOf[msg.sender]`, checks `value <= fromBalance` and
+    jumps to the debit at pc 1493. -/
 theorem erc20TransferX_afterRequire {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1126,36 +951,26 @@ theorem erc20TransferX_afterRequire {σ A I} {g : Sat256} {sel : UInt256}
       (transferFromBalanceWord (initState σ g A I)).toNat)
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1493⟩
+    ∃ aw k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1493⟩
         [⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
-        (balanceOfHashMem (transferSenderWord I)) (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-  obtain ⟨k, C, rd1365⟩ := erc20TransferX_decoded
+        (balanceOfHashMem (transferSenderWord I)) aw ByteArray.empty σ k C := by
+  obtain ⟨k, C, r0⟩ := erc20TransferX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo hreach
-  have hsenderCleanL : UInt256.land erc20AddrMask (transferSenderWord I) = transferSenderWord I :=
-    solcAddrMask_clean_left (approveOwnerWord_canonical I)
-  have hslot := transferSenderKeccakSlot I
-  have rd1415₀ := evm_run rd1365 with [
-    jumpdest, push0, dup2, push0, push0, caller, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd1415 := rd1415₀
-  rw [hsenderCleanL, hsenderCleanL] at rd1415
-  obtain ⟨_, _, rd1428⟩ := RD.erc20MappingHashSuffix rd1415 erc20_mapping_hash_wf
-    (by rfl) (transferBalanceOwnerMem_writeSlot (transferSenderWord I)) hslot (by evm_ov)
-  obtain ⟨k1, C1, rd1429₀⟩ := rd1428.sload (by decide) (by evm_ov)
-  have rd1429 : RD fork erc20Bytecode I g (initState σ g A I) ⟨1429⟩
-      [transferFromBalanceWord (initState σ g A I), transferValueWord I,
-        ⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
-      (balanceOfHashMem (transferSenderWord I)) (UInt256.ofNat 3) ByteArray.empty σ
-      k1 C1 := by
-    simpa [transferFromBalanceWord, transferSenderSlot, transferSenderSlotI, initState]
-      using! rd1429₀
+  have hm : (⟨0⟩ : UInt256).toByteArray.write 0
+      ((transferSenderWord I).toByteArray.write 0 solcFreePtrMem 0 32) 32 32
+      = balanceOfHashMem (transferSenderWord I) := transferBalanceOwnerMem_writeSlot _
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) (balanceOfHashMem (transferSenderWord I))
+      = transferSenderSlotI I := transferSenderKeccakSlot I
   have hlt : UInt256.lt (transferFromBalanceWord (initState σ g A I))
       (transferValueWord I) = ⟨0⟩ := ult_zero henough
-  exact ⟨_, _, evm_run rd1429 with [
-    lt, iszero, push2 ⟨1493⟩, jumpiT (by rw [hlt]; decide) erc20_jd ]⟩
+  obtain ⟨_, _, r1⟩ := erc20_block_1365_taken (by rd_stack)
+    (by simp only [erc20_lit0, erc20_lit32', erc20_lit64, transferSenderClean, hm, hk,
+          transferFromBalanceWord_eq (A := A) (g := g), hlt]; decide) r0
+  exact ⟨_, _, _, r1.erc20Cast rfl
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', transferSenderClean, hm]) rfl⟩
 
+open erc20Blocks in
 theorem erc20TransferX_insufficient {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1165,239 +980,27 @@ theorem erc20TransferX_insufficient {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc20Bytecode g (initState σ g A I) := by
-  obtain ⟨k, C, rd1365⟩ := erc20TransferX_decoded
+  obtain ⟨k, C, r0⟩ := erc20TransferX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo hreach
-  have hsenderCleanL : UInt256.land erc20AddrMask (transferSenderWord I) = transferSenderWord I :=
-    solcAddrMask_clean_left (approveOwnerWord_canonical I)
-  have hslot := transferSenderKeccakSlot I
-  have rd1415₀ := evm_run rd1365 with [
-    jumpdest, push0, dup2, push0, push0, caller, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd1415 := rd1415₀
-  rw [hsenderCleanL, hsenderCleanL] at rd1415
-  obtain ⟨_, _, rd1428⟩ := RD.erc20MappingHashSuffix rd1415 erc20_mapping_hash_wf
-    (by rfl) (transferBalanceOwnerMem_writeSlot (transferSenderWord I)) hslot (by evm_ov)
-  obtain ⟨k1, C1, rd1429₀⟩ := rd1428.sload (by decide) (by evm_ov)
-  have rd1429 : RD fork erc20Bytecode I g (initState σ g A I) ⟨1429⟩
-      [transferFromBalanceWord (initState σ g A I), transferValueWord I,
-        ⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
-      (balanceOfHashMem (transferSenderWord I)) (UInt256.ofNat 3) ByteArray.empty σ
-      k1 C1 := by
-    simpa [transferFromBalanceWord, transferSenderSlot, transferSenderSlotI, initState]
-      using! rd1429₀
+  have hm : (⟨0⟩ : UInt256).toByteArray.write 0
+      ((transferSenderWord I).toByteArray.write 0 solcFreePtrMem 0 32) 32 32
+      = balanceOfHashMem (transferSenderWord I) := transferBalanceOwnerMem_writeSlot _
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) (balanceOfHashMem (transferSenderWord I))
+      = transferSenderSlotI I := transferSenderKeccakSlot I
   have hltw : UInt256.lt (transferFromBalanceWord (initState σ g A I))
       (transferValueWord I) = ⟨1⟩ := ult_one hlt
-  have rd1430₀ := evm_run rd1429 with [ lt ]
-  have rd1430 := rd1430₀
-  rw [hltw] at rd1430
-  have rd1431₀ := evm_run rd1430 with [ iszero ]
-  have rd1431 := rd1431₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd1431
-  have rd1435 := evm_run rd1431 with [
-    push2 ⟨1493⟩, jumpiNT (by decide) ]
-  have rd1438 := evm_run rd1435 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (balanceOfHashMem_mload64 (transferSenderWord I))
-      (by decide) (by evm_ov) ]
-  have rd1471 := rd1438.pushConst transferErrorSelector (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd1473 := evm_run rd1471 with [
-    dup2,
-    raw mstore 6 (transferInsufficientSelectorMem (transferSenderWord I)) (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov) ]
-  have rd2477 := evm_run rd1473 with [
-    push1 ⟨4⟩, add, push2 ⟨1484⟩, swap1, push2 ⟨2477⟩, jump erc20_jd ]
-  have rd2492 := evm_run rd2477 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, dup2, dup2, sub,
-    push0, dup4, add,
-    raw mstore 3 (transferInsufficientOffsetMem (transferSenderWord I)) (UInt256.ofNat 6)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov) ]
-  have rd2443 := evm_run rd2492 with [
-    push2 ⟨2500⟩, dup2, push2 ⟨2443⟩, jump erc20_jd ]
-  have rd2283 := evm_run rd2443 with [
-    jumpdest, push0, push2 ⟨2455⟩, push1 ⟨27⟩, dup4, push2 ⟨2283⟩,
-    jump erc20_jd ]
-  have rd2455 := evm_run rd2283 with [
-    jumpdest, push0, dup3, dup3,
-    raw mstore 3 (transferInsufficientLengthMem (transferSenderWord I)) (UInt256.ofNat 7)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup3, add, swap1, pop, swap3, swap2, pop, pop,
-    jump erc20_jd ]
-  have rd2403 := evm_run rd2455 with [
-    jumpdest, swap2, pop, push2 ⟨2466⟩, dup3, push2 ⟨2403⟩, jump erc20_jd ]
-  have rd2404 := evm_run rd2403 with [ jumpdest ]
-  have rd2437 := rd2404.pushConst transferInsufficientBalanceWord
-    (width := 32) (op := .PUSH32) (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd2466 := evm_run rd2437 with [
-    push0, dup3, add,
-    raw mstore 3 (transferInsufficientStringMem (transferSenderWord I)) (UInt256.ofNat 8)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    pop, jump erc20_jd ]
-  have rd2500 := evm_run rd2466 with [
-    jumpdest, push1 ⟨32⟩, dup3, add, swap1, pop, swap2, swap1, pop,
-    jump erc20_jd ]
-  have rd1484 := evm_run rd2500 with [
-    jumpdest, swap1, pop, swap2, swap1, pop, jump erc20_jd ]
-  have rd1492 := evm_run rd1484 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost
-      (transferInsufficientStringMem_mload64 (transferSenderWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1 ]
-  exact rd1492.rev 0 (by decide) mem_cost (by evm_ov)
+  -- `require` fails: the `Error(string)` revert
+  obtain ⟨_, _, r1⟩ := erc20_block_1365_fallthrough (by rd_stack)
+    (by simp only [erc20_lit0, erc20_lit32', erc20_lit64, transferSenderClean, hm, hk,
+          transferFromBalanceWord_eq (A := A) (g := g), hltw]; decide) r0
+  obtain ⟨_, _, _, _, _, r2⟩ := erc20ErrorInsufficientBalance (by simp [rd_block]) (by jump_dest)
+    (erc20_block_1435 (by rd_stack) r1)
+  exact erc20_block_1484 (by rd_stack) r2
 
-theorem erc20RoutineCheckedSub {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {a b ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2552⟩ (a :: b :: ret :: R) mem aw rdata acc k C)
-    (hle : b.toNat ≤ a.toNat)
-    (hret : (D_J erc20Bytecode 0).contains ret = true) (hov : R.length + 9 ≤ 1024) :
-    ∃ k' C', RD fork erc20Bytecode ee g s0 ret (UInt256.sub a b :: R) mem aw rdata acc k' C' := by
-  have rd2562₀ := evm_run h with [
-    jumpdest, push0, push2 ⟨2562⟩, dup3, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2562 := rd2562₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have rd2573₀ := evm_run rd2562 with [
-    jumpdest, swap2, pop, push2 ⟨2573⟩, dup4, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2573 := rd2573₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have hsubNat : (UInt256.sub a b).toNat = a.toNat - b.toNat := usub_toNat hle
-  have hgt : UInt256.gt (UInt256.sub a b) a = ⟨0⟩ :=
-    Reasoning.Theory.ugt_zero (by rw [hsubNat]; omega)
-  have rd2583 := evm_run rd2573 with [
-    jumpdest, swap3, pop, dup3, dup3, sub, swap1, pop, dup2, dup2 ]
-  have rd2584₀ := evm_run rd2583 with [ gt ]
-  have rd2584 := rd2584₀
-  rw [hgt] at rd2584
-  have rd2585₀ := evm_run rd2584 with [ iszero ]
-  have rd2585 := rd2585₀
-  rw [show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd2585
-  have rd2597 := evm_run rd2585 with [
-    push2 ⟨2597⟩, jumpiT one_ne_zero_uint erc20_jd ]
-  exact ⟨_, _, evm_run rd2597 with [
-    jumpdest, swap3, swap2, pop, pop, jump hret ]⟩
-
-theorem erc20RoutineCheckedSub_underflow {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {a b ret : UInt256} {R : List UInt256} {mem : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2552⟩ (a :: b :: ret :: R) mem (UInt256.ofNat 3)
-      rdata acc k C)
-    (hlt : a.toNat < b.toNat) (hov : R.length + 9 ≤ 1024) :
-    RDrev fork erc20Bytecode g s0 := by
-  have rd2562₀ := evm_run h with [
-    jumpdest, push0, push2 ⟨2562⟩, dup3, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2562 := rd2562₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have rd2573₀ := evm_run rd2562 with [
-    jumpdest, swap2, pop, push2 ⟨2573⟩, dup4, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2573 := rd2573₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have hsubNat : (UInt256.sub a b).toNat = UInt256.size + a.toNat - b.toNat :=
-    usub_toNat_underflow hlt
-  have hgt : UInt256.gt (UInt256.sub a b) a = ⟨1⟩ := by
-    show UInt256.fromBool (decide (UInt256.sub a b > a)) = ⟨1⟩
-    rw [decide_eq_true]
-    · rfl
-    · show (UInt256.sub a b).toNat > a.toNat
-      rw [hsubNat]
-      have hb : b.toNat < UInt256.size := b.val.isLt
-      omega
-  have rd2583 := evm_run rd2573 with [
-    jumpdest, swap3, pop, dup3, dup3, sub, swap1, pop, dup2, dup2 ]
-  have rd2584₀ := evm_run rd2583 with [ gt ]
-  have rd2584 := rd2584₀
-  rw [hgt] at rd2584
-  have rd2585₀ := evm_run rd2584 with [ iszero ]
-  have rd2585 := rd2585₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd2585
-  have rd2589 := evm_run rd2585 with [
-    push2 ⟨2597⟩, jumpiNT (by decide) ]
-  have rd2507 := evm_run rd2589 with [
-    push2 ⟨2596⟩, push2 ⟨2507⟩, jump erc20_jd ]
-  exact rd2507.erc20PanicOverflowRevert (by evm_ov)
-
-theorem erc20RoutineCheckedAdd {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {a b ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2603⟩ (a :: b :: ret :: R) mem aw rdata acc k C)
-    (hfit : a.toNat + b.toNat < UInt256.size)
-    (hret : (D_J erc20Bytecode 0).contains ret = true) (hov : R.length + 9 ≤ 1024) :
-    ∃ k' C', RD fork erc20Bytecode ee g s0 ret ((a + b) :: R) mem aw rdata acc k' C' := by
-  have rd2613₀ := evm_run h with [
-    jumpdest, push0, push2 ⟨2613⟩, dup3, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2613 := rd2613₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have rd2624₀ := evm_run rd2613 with [
-    jumpdest, swap2, pop, push2 ⟨2624⟩, dup4, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2624 := rd2624₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have haddNat : (a + b).toNat = a.toNat + b.toNat := by
-    rw [uadd_toNat, Nat.mod_eq_of_lt hfit]
-  have hgt : UInt256.gt a (a + b) = ⟨0⟩ :=
-    Reasoning.Theory.ugt_zero (by rw [haddNat]; omega)
-  have rd2634 := evm_run rd2624 with [
-    jumpdest, swap3, pop, dup3, dup3, add, swap1, pop, dup1, dup3 ]
-  have rd2635₀ := evm_run rd2634 with [ gt ]
-  have rd2635 := rd2635₀
-  rw [hgt] at rd2635
-  have rd2636₀ := evm_run rd2635 with [ iszero ]
-  have rd2636 := rd2636₀
-  rw [show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd2636
-  have rd2648 := evm_run rd2636 with [
-    push2 ⟨2648⟩, jumpiT one_ne_zero_uint erc20_jd ]
-  exact ⟨_, _, evm_run rd2648 with [
-    jumpdest, swap3, swap2, pop, pop, jump hret ]⟩
-
-theorem erc20RoutineCheckedAdd_overflow {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {a b ret : UInt256} {R : List UInt256} {mem : ByteArray}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork erc20Bytecode ee g s0 ⟨2603⟩ (a :: b :: ret :: R) mem (UInt256.ofNat 3)
-      rdata acc k C)
-    (hover : UInt256.size ≤ a.toNat + b.toNat) (hov : R.length + 9 ≤ 1024) :
-    RDrev fork erc20Bytecode g s0 := by
-  have rd2613₀ := evm_run h with [
-    jumpdest, push0, push2 ⟨2613⟩, dup3, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2613 := rd2613₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have rd2624₀ := evm_run rd2613 with [
-    jumpdest, swap2, pop, push2 ⟨2624⟩, dup4, push2 ⟨1894⟩, jump erc20_jd ]
-  have rd2624 := rd2624₀.erc20Routine0766 erc20_jd (by evm_ov)
-  have hsum_lt2 : a.toNat + b.toNat < 2 * UInt256.size := by
-    have ha : a.toNat < UInt256.size := a.val.isLt
-    have hb : b.toNat < UInt256.size := b.val.isLt
-    omega
-  have hmod : (a.toNat + b.toNat) % UInt256.size =
-      a.toNat + b.toNat - UInt256.size := by
-    rw [Nat.mod_eq_sub_mod hover]
-    rw [Nat.mod_eq_of_lt (by omega)]
-  have haddNat : (a + b).toNat = a.toNat + b.toNat - UInt256.size := by
-    rw [uadd_toNat, hmod]
-  have hgt : UInt256.gt a (a + b) = ⟨1⟩ := by
-    show UInt256.fromBool (decide (a > a + b)) = ⟨1⟩
-    rw [decide_eq_true]
-    · rfl
-    · show a.toNat > (a + b).toNat
-      rw [haddNat]
-      have hb : b.toNat < UInt256.size := b.val.isLt
-      omega
-  have rd2634 := evm_run rd2624 with [
-    jumpdest, swap3, pop, dup3, dup3, add, swap1, pop, dup1, dup3 ]
-  have rd2635₀ := evm_run rd2634 with [ gt ]
-  have rd2635 := rd2635₀
-  rw [hgt] at rd2635
-  have rd2636₀ := evm_run rd2635 with [ iszero ]
-  have rd2636 := rd2636₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd2636
-  have rd2640 := evm_run rd2636 with [
-    push2 ⟨2648⟩, jumpiNT (by decide) ]
-  have rd2507 := evm_run rd2640 with [
-    push2 ⟨2647⟩, push2 ⟨2507⟩, jump erc20_jd ]
-  exact rd2507.erc20PanicOverflowRevert (by evm_ov)
-
-/-- Up to and through the sender-debit `SSTORE` (the path's first forbidden opcode): with write
-    permission the store happens; in static mode the run halts there. -/
-theorem erc20TransferX_afterDebit {σ A I} {g : Sat256} {sel : UInt256}
+open erc20Blocks in
+/-- After the checked subtraction `fromBalance - value`, at the sender-debit `SSTORE` block. -/
+theorem erc20TransferX_afterSub {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hcanonTo : (transferToWord I).toNat < EVM.addressModulus)
@@ -1405,42 +1008,26 @@ theorem erc20TransferX_afterDebit {σ A I} {g : Sat256} {sel : UInt256}
       (transferFromBalanceWord (initState σ g A I)).toNat)
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1576⟩
-        [⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
-        (balanceOfHashMem (transferSenderWord I)) (UInt256.ofNat 3)
-        ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
-          (transferDebitWord (initState σ g A I) I)) k C)
-    ∨ (I.perm = false ∧ RDstatic fork erc20Bytecode g (initState σ g A I)) := by
-  obtain ⟨k, C, rd1493⟩ := erc20TransferX_afterRequire
+    ∃ aw k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1568⟩
+        [transferDebitWord (initState σ g A I) I, ⟨0⟩, transferSenderSlotI I,
+          transferValueWord I, ⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
+        (balanceOfHashMem (transferSenderWord I)) aw ByteArray.empty σ k C := by
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_afterRequire
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonTo henough hreach
-  have hsenderCleanL : UInt256.land erc20AddrMask (transferSenderWord I) = transferSenderWord I :=
-    solcAddrMask_clean_left (approveOwnerWord_canonical I)
-  have hslot := transferSenderKeccakSlot I
-  have rd1517₀ := evm_run rd1493 with [
-    jumpdest, dup2, push0, push0, caller, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd1517 := rd1517₀
-  rw [hsenderCleanL, hsenderCleanL] at rd1517
-  obtain ⟨_, _, rd1530₀⟩ := RD.erc20MappingHashSuffix rd1517 erc20_mapping_hash_wf
-    (balanceOfHashMem_writeOwner_self (transferSenderWord I))
-    (balanceOfHashMem_writeSlot_self (transferSenderWord I)) hslot (by evm_ov)
-  have rd1530 := evm_run rd1530₀ with [ push0, dup3, dup3 ]
-  obtain ⟨k1, C1, rd1559₀⟩ := rd1530.sload (by decide) (by evm_ov)
-  have rd1559 : RD fork erc20Bytecode I g (initState σ g A I) ⟨1559⟩
-      [transferFromBalanceWord (initState σ g A I), transferValueWord I,
-        ⟨0⟩, transferSenderSlotI I, transferValueWord I, ⟨0⟩, transferValueWord I,
-        transferToWord I, ⟨300⟩, sel]
-      (balanceOfHashMem (transferSenderWord I)) (UInt256.ofNat 3) ByteArray.empty σ
-      k1 C1 := by
-    simpa [transferFromBalanceWord, transferSenderSlot, transferSenderSlotI, initState,
-      Stele.EVM.storageLoad]
-      using! rd1559₀
-  have rd2552 := evm_run rd1559 with [
-    push2 ⟨1568⟩, swap2, swap1, push2 ⟨2552⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd1568₀⟩ := erc20RoutineCheckedSub rd2552 henough erc20_jd
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) (balanceOfHashMem (transferSenderWord I))
+      = transferSenderSlotI I := transferSenderKeccakSlot I
+  obtain ⟨_, _, r1⟩ := erc20_block_1493 (by rd_stack) r0
+  have r1 := r1.erc20Cast
+    (stk' := [transferFromBalanceWord (initState σ g A I), transferValueWord I, ⟨1568⟩, ⟨0⟩,
+      transferSenderSlotI I, transferValueWord I, ⟨0⟩, transferValueWord I, transferToWord I,
+      ⟨300⟩, sel])
+    (mem' := balanceOfHashMem (transferSenderWord I))
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', erc20_lit64, transferSenderClean,
+          balanceOfHashMem_rehash, hk, transferFromBalanceWord_eq (A := A) (g := g)]; rfl)
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', transferSenderClean,
+          balanceOfHashMem_rehash]) rfl
+  obtain ⟨_, _, r2⟩ := erc20CheckedSub r1 henough (by jump_dest) (by simp)
   have hdebit :
       UInt256.sub (transferFromBalanceWord (initState σ g A I))
           (transferValueWord I) =
@@ -1452,15 +1039,81 @@ theorem erc20TransferX_afterDebit {σ A I} {g : Sat256} {sel : UInt256}
       (Nat.sub_le (transferFromBalanceWord (initState σ g A I)).toNat
         (transferValueWord I).toNat)
       (transferFromBalanceWord (initState σ g A I)).val.isLt)]
-  have rd1568 := rd1568₀
-  rw [hdebit] at rd1568
-  have rd1575 := evm_run rd1568 with [
-    jumpdest, swap3, pop, pop, dup2, swap1 ]
-  by_cases hp : I.perm = true
-  · obtain ⟨k3, C3, rd1575s⟩ := rd1575.sstore hp (by decide) (by evm_ov)
-    exact Or.inl ⟨hp, _, _, evm_run rd1575s with [ pop ]⟩
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd1575.sstoreStatic hpf (by decide) (by evm_ov)⟩
+  rw [hdebit] at r2
+  exact ⟨_, _, _, r2⟩
+
+/-- The transfer sender-debit block (pc 1568) up to its `SSTORE`, which halts in static mode:
+    the first steps of the generated summary `erc20_block_1568`, ending in `RD.sstoreStatic`. -/
+theorem erc20TransferStatic1568 {ee : ExecutionEnv} {g : Sat256} {s0 : State} {mem : ByteArray}
+    {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ}
+    {x0 x1 x2 x3 x4 x5 x6 : UInt256} {R : List UInt256}
+    (hstack : R.length + 10 ≤ 1024)
+    (hperm : ee.perm = false)
+    (h : RD fork erc20Bytecode ee g s0 (UInt256.ofNat 1568)
+      (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: R) mem aw rdata σ k C) :
+    RDstatic fork erc20Bytecode g s0 := by
+  let r0 := h
+  have d0 := Examples.ERC20.Bytecode.decodes_code (t := 1568) rfl
+  have r1 := r0.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.swap3 d1.head (by evm_ov)
+  have d2 := d1.next 1 rfl
+  have r3 := r2.pop d2.head (by evm_ov)
+  have d3 := d2.next 1 rfl
+  have r4 := r3.pop d3.head (by evm_ov)
+  have d4 := d3.next 1 rfl
+  have r5 := r4.dup2 d4.head (by evm_ov)
+  have d5 := d4.next 1 rfl
+  have r6 := r5.swap1 d5.head (by evm_ov)
+  have d6 := d5.next 1 rfl
+  exact RD.sstoreStatic r6 hperm d6.head (by evm_ov)
+
+/-- In static mode the run halts at the sender-debit `SSTORE`. -/
+theorem erc20TransferX_static {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hpf : I.perm = false)
+    (hcanonTo : (transferToWord I).toNat < EVM.addressModulus)
+    (henough : (transferValueWord I).toNat ≤
+      (transferFromBalanceWord (initState σ g A I)).toNat)
+    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    RDstatic fork erc20Bytecode g (initState σ g A I) := by
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_afterSub
+    (σ := σ) (A := A) (g := g) (sel := sel)
+    hsz68 hsize hszhi hcanonTo henough hreach
+  exact erc20TransferStatic1568 (by rd_stack) hpf r0
+
+open erc20Blocks in
+/-- The sender debit is stored, `balanceOf[to]` is loaded and the checked addition is entered. -/
+theorem erc20TransferX_toAdd {σ A I} {g : Sat256} {sel : UInt256}
+    (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
+    (hszhi : I.calldata.size < 2 ^ 255 + 4)
+    (hperm : I.perm = true)
+    (hcanonTo : (transferToWord I).toNat < EVM.addressModulus)
+    (henough : (transferValueWord I).toNat ≤
+      (transferFromBalanceWord (initState σ g A I)).toNat)
+    (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
+    ∃ aw k C, RD fork erc20Bytecode I g (initState σ g A I) (UInt256.ofNat 2603)
+        [transferToBalanceWord (initState σ g A I) I, transferValueWord I, ⟨1650⟩, ⟨0⟩,
+          transferToSlot I, transferValueWord I, ⟨0⟩, transferValueWord I, transferToWord I,
+          ⟨300⟩, sel]
+        (balanceOfHashMem (transferToWord I)) aw ByteArray.empty
+        (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
+          (transferDebitWord (initState σ g A I) I)) k C := by
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_afterSub
+    (σ := σ) (A := A) (g := g) (sel := sel)
+    hsz68 hsize hszhi hcanonTo henough hreach
+  have htoClean : UInt256.land (UInt256.ofNat 1461501637330902918203684832716283019655932542975)
+      (transferToWord I) = transferToWord I := solcAddrMask_clean_left hcanonTo
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) (balanceOfHashMem (transferToWord I))
+      = transferToSlot I := transferToKeccakSlot I hcanonTo
+  obtain ⟨_, _, r1⟩ := erc20_block_1568 (by rd_stack) hperm r0
+  exact ⟨_, _, _, r1.erc20Cast
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', erc20_lit64, htoClean,
+          balanceOfHashMem_rehash, hk, transferToBalanceWord_eq (A := A) (g := g)]; rfl)
+    (by simp only [rd_block, erc20_lit0, erc20_lit32', htoClean, balanceOfHashMem_rehash]) rfl⟩
 
 theorem erc20TransferX_afterCredit {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1472,46 +1125,17 @@ theorem erc20TransferX_afterCredit {σ A I} {g : Sat256} {sel : UInt256}
     (hfit : transferNewToNat (initState σ g A I) I < UInt256.size)
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1658⟩
-        [⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
-        (balanceOfHashMem (transferToWord I)) (UInt256.ofNat 3)
-        ByteArray.empty
-        (sstoreAccountMap I.codeOwner
-          (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
-            (transferDebitWord (initState σ g A I) I))
-          (transferToSlot I) (transferNewToWord (initState σ g A I) I)) k C := by
-  obtain ⟨k, C, rd1576⟩ := permSplit_true hperm (erc20TransferX_afterDebit
+    ∃ aw k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨1650⟩
+        [transferNewToWord (initState σ g A I) I, ⟨0⟩, transferToSlot I, transferValueWord I,
+          ⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel]
+        (balanceOfHashMem (transferToWord I)) aw ByteArray.empty
+        (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
+          (transferDebitWord (initState σ g A I) I)) k C := by
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_toAdd
     (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonTo henough hreach)
-  have htoCleanL : UInt256.land erc20AddrMask (transferToWord I) = transferToWord I :=
-    solcAddrMask_clean_left hcanonTo
-  have hslot := transferToKeccakSlot I hcanonTo
-  have rd1624₀ := evm_run rd1576 with [
-    dup2, push0, push0, dup6, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd1624 := rd1624₀
-  rw [htoCleanL, htoCleanL] at rd1624
-  obtain ⟨_, _, rd1640₀⟩ := RD.erc20MappingHashSuffix rd1624 erc20_mapping_hash_wf
-    (balanceOfHashMem_writeOwner (transferSenderWord I) (transferToWord I))
-    (balanceOfHashMem_writeSlot_self (transferToWord I)) hslot (by evm_ov)
-  have rd1640 := evm_run rd1640₀ with [ push0, dup3, dup3 ]
-  obtain ⟨k1, C1, rd1641₀⟩ := rd1640.sload (by decide) (by evm_ov)
-  have rd1641 : RD fork erc20Bytecode I g (initState σ g A I) ⟨1641⟩
-      [transferToBalanceWord (initState σ g A I) I, transferValueWord I,
-        ⟨0⟩, transferToSlot I, transferValueWord I, ⟨0⟩, transferValueWord I,
-        transferToWord I, ⟨300⟩, sel]
-      (balanceOfHashMem (transferToWord I)) (UInt256.ofNat 3) ByteArray.empty
-      (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
-        (transferDebitWord (initState σ g A I) I)) k1 C1 := by
-    simpa [transferToBalanceWord, transferAfterDebitState, transferSenderSlot,
-      transferSenderSlotI, initState, Stele.EVM.storageLoad, State.lookupAccount,
-      Account.lookupStorage, storageStore_accountMap]
-      using! rd1641₀
-  have rd2603 := evm_run rd1641 with [
-    push2 ⟨1650⟩, swap2, swap1, push2 ⟨2603⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd1650₀⟩ := erc20RoutineCheckedAdd rd2603
-    (by simpa [transferNewToNat] using hfit)
-    erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
+    hsz68 hsize hszhi hperm hcanonTo henough hreach
+  obtain ⟨_, _, r1⟩ := erc20CheckedAdd r0 (by simpa [transferNewToNat] using hfit)
+    (by jump_dest) (by simp)
   have hnew :
       transferToBalanceWord (initState σ g A I) I + transferValueWord I =
         transferNewToWord (initState σ g A I) I := by
@@ -1520,12 +1144,8 @@ theorem erc20TransferX_afterCredit {σ A I} {g : Sat256} {sel : UInt256}
     unfold transferNewToWord
     rw [ulit_toNat' _ hfit]
     rfl
-  have rd1650 := rd1650₀
-  rw [hnew] at rd1650
-  have rd1656 := evm_run rd1650 with [
-    jumpdest, swap3, pop, pop, dup2, swap1 ]
-  obtain ⟨k3, C3, rd1656s⟩ := rd1656.sstore hperm (by decide) (by evm_ov)
-  exact ⟨_, _, evm_run rd1656s with [ pop ]⟩
+  rw [hnew] at r1
+  exact ⟨_, _, _, r1⟩
 
 theorem erc20TransferX_overflow {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1538,39 +1158,12 @@ theorem erc20TransferX_overflow {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork erc20Bytecode I g (initState σ g A I) ⟨274⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork erc20Bytecode g (initState σ g A I) := by
-  obtain ⟨k, C, rd1576⟩ := permSplit_true hperm (erc20TransferX_afterDebit
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_toAdd
     (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz68 hsize hszhi hcanonTo henough hreach)
-  have htoCleanL : UInt256.land erc20AddrMask (transferToWord I) = transferToWord I :=
-    solcAddrMask_clean_left hcanonTo
-  have hslot := transferToKeccakSlot I hcanonTo
-  have rd1624₀ := evm_run rd1576 with [
-    dup2, push0, push0, dup6, push20 erc20AddrMask, and,
-    push20 erc20AddrMask, and ]
-  have rd1624 := rd1624₀
-  rw [htoCleanL, htoCleanL] at rd1624
-  obtain ⟨_, _, rd1640₀⟩ := RD.erc20MappingHashSuffix rd1624 erc20_mapping_hash_wf
-    (balanceOfHashMem_writeOwner (transferSenderWord I) (transferToWord I))
-    (balanceOfHashMem_writeSlot_self (transferToWord I)) hslot (by evm_ov)
-  have rd1640 := evm_run rd1640₀ with [ push0, dup3, dup3 ]
-  obtain ⟨k1, C1, rd1641₀⟩ := rd1640.sload (by decide) (by evm_ov)
-  have rd1641 : RD fork erc20Bytecode I g (initState σ g A I) ⟨1641⟩
-      [transferToBalanceWord (initState σ g A I) I, transferValueWord I,
-        ⟨0⟩, transferToSlot I, transferValueWord I, ⟨0⟩, transferValueWord I,
-        transferToWord I, ⟨300⟩, sel]
-      (balanceOfHashMem (transferToWord I)) (UInt256.ofNat 3) ByteArray.empty
-      (sstoreAccountMap I.codeOwner σ (transferSenderSlotI I)
-        (transferDebitWord (initState σ g A I) I)) k1 C1 := by
-    simpa [transferToBalanceWord, transferAfterDebitState, transferSenderSlot,
-      transferSenderSlotI, initState, Stele.EVM.storageLoad, State.lookupAccount,
-      Account.lookupStorage, storageStore_accountMap]
-      using! rd1641₀
-  have rd2603 := evm_run rd1641 with [
-    push2 ⟨1650⟩, swap2, swap1, push2 ⟨2603⟩, jump erc20_jd ]
-  exact erc20RoutineCheckedAdd_overflow rd2603
-    (by simpa [transferNewToNat] using hover)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+    hsz68 hsize hszhi hperm hcanonTo henough hreach
+  exact erc20CheckedAdd_overflow r0 (by simpa [transferNewToNat] using hover) (by simp)
 
+open erc20Blocks in
 theorem erc20X_transfer {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1587,68 +1180,31 @@ theorem erc20X_transfer {σ A I} {g : Sat256} {sel : UInt256}
           (transferDebitWord (initState σ g A I) I))
         (transferToSlot I) (transferNewToWord (initState σ g A I) I))
       (UInt256.toByteArray (⟨1⟩ : UInt256)) := by
-  obtain ⟨k, C, rd1658⟩ := erc20TransferX_afterCredit
+  obtain ⟨_, _, _, r0⟩ := erc20TransferX_afterCredit
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hperm hcanonTo henough hfit hreach
-  have hsenderCleanL : UInt256.land erc20AddrMask (transferSenderWord I) = transferSenderWord I :=
-    solcAddrMask_clean_left (approveOwnerWord_canonical I)
-  have htoCleanL : UInt256.land erc20AddrMask (transferToWord I) = transferToWord I :=
-    solcAddrMask_clean_left hcanonTo
-  have rd1704₀ := evm_run rd1658 with [
-    dup3, push20 erc20AddrMask, and, caller, push20 erc20AddrMask, and ]
-  have rd1704 := rd1704₀
-  rw [htoCleanL, hsenderCleanL] at rd1704
-  have rd1737₀ := rd1704.pushConst transferTransferTopic (width := 32) (op := .PUSH32)
-    (by decide +kernel) (by decide +kernel) (by evm_ov)
-  have rd2073 := evm_run rd1737₀ with [
-    dup5, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (balanceOfHashMem_mload64 (transferToWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨1750⟩, swap2, swap1, push2 ⟨2073⟩, jump erc20_jd ]
-  obtain ⟨k1, C1, rd1750⟩ := erc20RoutineEncodeUint256FromMem
-    (val := transferValueWord I) (ret := ⟨1750⟩)
-    (R := [transferTransferTopic, transferSenderWord I, transferToWord I, ⟨0⟩,
-      transferValueWord I, transferToWord I, ⟨300⟩, sel])
-    rd2073 (by rfl) erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd1758 := evm_run rd1750 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (balanceOfReturnMem_mload64 (transferToWord I) (transferValueWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1 ]
-  have rd1759 := rd1758.log3 0 (UInt256.ofNat 5) (by decide) hperm mem_cost
-    (by decide) (by evm_ov)
-  have rd300 := evm_run rd1759 with [
-    push1 ⟨1⟩, swap1, pop, swap3, swap2, pop, pop, jump erc20_jd ]
-  have rd2033 := evm_run rd300 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (balanceOfReturnMem_mload64 (transferToWord I) (transferValueWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨313⟩, swap2, swap1, push2 ⟨2033⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd313⟩ := erc20RoutineEncodeBoolFromMem
-    (val := (⟨1⟩ : UInt256)) (ret := ⟨313⟩) (R := [sel])
-    rd2033
-    (by
-      rw [show UInt256.isZero (UInt256.isZero (⟨1⟩ : UInt256)) = ⟨1⟩ from by decide])
-    erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  exact evm_run rd313 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (transferReturnMem_mload64 (transferToWord I) (transferValueWord I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (⟨1⟩ : UInt256)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, erc20SubRet32_toNat]
-        exact transferReturnMem_read128 (transferToWord I) (transferValueWord I))
-      (by evm_ov) ]
+  have htoClean : UInt256.land (UInt256.ofNat 1461501637330902918203684832716283019655932542975)
+      (transferToWord I) = transferToWord I := solcAddrMask_clean_left hcanonTo
+  have hml : memLoad (UInt256.ofNat 64) (balanceOfHashMem (transferToWord I)) = ⟨128⟩ :=
+    memLoad64_of_read (by rw [balanceOfHashMem_size]; decide) (balanceOfHashMem_read64 _)
+  obtain ⟨_, _, r1⟩ := erc20_block_1650 (by rd_stack) hperm r0
+  have r1 := r1.erc20Cast
+    (stk' := [⟨128⟩, transferValueWord I, ⟨1750⟩, transferTransferTopic, transferSenderWord I,
+      transferToWord I, ⟨0⟩, transferValueWord I, transferToWord I, ⟨300⟩, sel])
+    (by simp only [rd_block, hml, transferSenderClean, htoClean]; rfl) rfl rfl
+  obtain ⟨_, _, _, r2⟩ := erc20EncodeUint256 r1 (by jump_dest) (by simp)
+  have r3 := erc20_block_1750 (by rd_stack) hperm (by jump_dest) r2
+  have r4 := erc20_block_300 (by rd_stack) r3
+  obtain ⟨_, _, _, r5⟩ := erc20EncodeBool r4 (by jump_dest) (by simp)
+  have r6 := erc20_block_313 (by rd_stack) r5
+  have hw2 := erc20Write128 (transferValueWord I) (⟨128⟩ + ⟨0⟩) (by decide)
+    (Or.inl (balanceOfHashMem_size (transferToWord I))) (balanceOfHashMem_read64 _)
+  rw [memLoad64_of_read (by omega) hw2.2.1] at r6
+  have hw3 := erc20Write128 (UInt256.isZero (UInt256.isZero (UInt256.ofNat 1))) (⟨128⟩ + ⟨0⟩)
+    (by decide) (Or.inr hw2.1) hw2.2.1
+  rw [erc20ReturnData _ hw3.1 hw3.2.1 hw3.2.2,
+    show UInt256.isZero (UInt256.isZero (UInt256.ofNat 1)) = ⟨1⟩ from by decide] at r6
+  exact r6
 
 theorem erc20TransferX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1660,11 +1216,8 @@ theorem erc20TransferX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
   obtain ⟨k, C, rd⟩ := erc20TransferX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨1966⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_1959 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20TransferX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1676,11 +1229,8 @@ theorem erc20TransferX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckHuge_4_64 hbig hsize
   obtain ⟨k, C, rd⟩ := erc20TransferX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1967⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨1966⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_1959 (by rd_stack)
+    (erc20Blocks.erc20_block_1945_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20TransferX_noncanon_to {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1740,8 +1290,8 @@ theorem erc20TransferBodyCore
             have hbody := erc20TransferBodyStatic (fork := fork) evmS I
               (by simp only [evmS, initState]; exact hwv) (by simpa [evmS] using henough)
               (by simp only [evmS, initState]; exact hpf)
-            exact (permSplit_false hpf (erc20TransferX_afterDebit (g := Sat256.ofUInt256 g)
-                hsz68 hsize hbig hcanonTo henough hreach))
+            exact (erc20TransferX_static (g := Sat256.ofUInt256 g)
+                hsz68 hsize hbig hpf hcanonTo henough hreach)
               |>.reEquivStaticHalt hcode hd hdec hbody
           by_cases hfit :
             transferNewToNat

@@ -357,15 +357,6 @@ theorem allowanceOuterHashMem_read64 (owner spender : UInt256) :
       (by omega) (by rw [allowanceOuterBaseMem_size]),
     allowanceOuterBaseMem_read64]
 
-theorem allowanceOuterHashMem_mload64 (owner spender : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (allowanceOuterHashMem owner spender).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((allowanceOuterHashMem owner spender).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [allowanceOuterHashMem_size]; decide)
-    (allowanceOuterHashMem_read64 owner spender)
-
 theorem allowanceOuterHashMem_read0_64 (owner spender : UInt256) :
     (allowanceOuterHashMem owner spender).readWithPadding 0 64 =
       UInt256.toByteArray spender ++ UInt256.toByteArray (allowanceInnerSlot owner) := by
@@ -416,71 +407,6 @@ theorem allowanceOuterKeccakSlot (I : ExecutionEnv)
   exact mappingSlot_single (allowanceSpenderWord I)
     (erc20MappingSlot (allowanceOwnerWord I) ⟨1⟩)
 
-/-- Memory after the shared uint256 encoder writes the `allowance` return word at `0x80`. -/
-def allowanceReturnMem (owner spender val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 (allowanceOuterHashMem owner spender) 128 32
-
-theorem allowanceReturnMem_size (owner spender val : UInt256) :
-    (allowanceReturnMem owner spender val).size = 160 := by
-  unfold allowanceReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [allowanceOuterHashMem_size]; omega)
-      (by rw [allowanceOuterHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, allowanceOuterHashMem_size, ByteArray_zeroes_size,
-    toByteArray_size]
-
-theorem allowanceReturnMem_read64 (owner spender val : UInt256) :
-    (allowanceReturnMem owner spender val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold allowanceReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [allowanceOuterHashMem_size]; omega)
-      (by rw [allowanceOuterHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, allowanceOuterHashMem_size,
-        ByteArray_zeroes_size,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-      rw [ByteArray.size_append, allowanceOuterHashMem_size, ByteArray_zeroes_size,
-        ]
-      omega)]
-  rw [extract_append_left _ _ _ _ (by rw [allowanceOuterHashMem_size]),
-    ← readWithPadding_eq_extract _ 64 (by rw [allowanceOuterHashMem_size]),
-    allowanceOuterHashMem_read64]
-
-theorem allowanceReturnMem_mload64 (owner spender val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (allowanceReturnMem owner spender val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((allowanceReturnMem owner spender val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [allowanceReturnMem_size]; decide)
-    (allowanceReturnMem_read64 owner spender val)
-
-theorem allowanceReturnMem_read128 (owner spender val : UInt256) :
-    (allowanceReturnMem owner spender val).readWithPadding 128 32 = UInt256.toByteArray val := by
-  unfold allowanceReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [allowanceOuterHashMem_size]; omega)
-      (by rw [allowanceOuterHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 128 (by
-      rw [ByteArray.size_append, ByteArray.size_append, allowanceOuterHashMem_size,
-        ByteArray_zeroes_size,
-        toByteArray_size]
-      )]
-  rw [extract_append_right_window
-      (allowanceOuterHashMem owner spender ++
-        ByteArray.zeroes (128 - (allowanceOuterHashMem owner spender).size))
-      (UInt256.toByteArray val) 128 160 (by
-        rw [ByteArray.size_append, allowanceOuterHashMem_size, ByteArray_zeroes_size,
-          ]
-        )]
-  rw [ByteArray.size_append, allowanceOuterHashMem_size, ByteArray_zeroes_size,
-    ]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray val).size ≤ 32
-    rw [toByteArray_size])
-
 /-! ## EVM trace for `allowance(address,address)` -/
 
 /-- Wrapper pc 322 sets up calldata bounds for `allowance(address,address)` and jumps to the
@@ -493,11 +419,10 @@ theorem erc20AllowanceX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
         [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨343⟩, ⟨348⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := hreach
-  have rd' := evm_run rd with [
-    jumpdest, push2 ⟨348⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-    push2 ⟨343⟩, swap2, swap1, push2 ⟨2221⟩, jump erc20_jd ]
-  rw [uadd_word_usub_ofNat_word (c := (⟨4⟩ : UInt256))
-    (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; exact hsz4) hsize] at rd'
+  have rd' := erc20Blocks.erc20_block_322 (by rd_stack) rd
+  simp only [rd_block] at rd'
+  rw [uadd_word_usub_ofNat_word (c := UInt256.ofNat 4)
+    (by rw [show (UInt256.ofNat 4).toNat = 4 from rfl]; exact hsz4) hsize] at rd'
   exact ⟨_, _, rd'⟩
 
 /-- The two-address tuple decoder accepts two static words and jumps to the address decoder for
@@ -515,14 +440,11 @@ theorem erc20AllowanceX_dec1874_owner {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckOk_4_64 hsz68 hszhi hsize
   obtain ⟨k, C, rd⟩ := erc20AllowanceX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) (by omega) hsize hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨2243⟩, jumpiT (by rw [hslt]; decide) erc20_jd,
-    jumpdest, push0, push2 ⟨2256⟩, dup6, dup3, dup7, add, push2 ⟨1874⟩,
-    jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_2243 (by rd_stack)
+    (erc20Blocks.erc20_block_2221_taken (by rd_stack) (by erw [hslt]; decide) rd)⟩
 
 /-- The `owner` address decode (success): one application of the shared `RD.erc20DecodeAddrOk`
-    routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec2256` chain. -/
+    routine. -/
 theorem erc20AllowanceX_dec2256 {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -551,13 +473,10 @@ theorem erc20AllowanceX_dec1874_spender {σ A I} {g : Sat256} {sel : UInt256}
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨k, C, rd⟩ := erc20AllowanceX_dec2256
     (σ := σ) (A := A) (g := g) (sel := sel) hsz68 hsize hszhi hcanonOwner hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap3, pop, pop, push1 ⟨32⟩, push2 ⟨2273⟩, dup6, dup3, dup7,
-    add, push2 ⟨1874⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_2256 (by rd_stack) rd⟩
 
 /-- The `spender` address decode (success): a second application of the shared
-    `RD.erc20DecodeAddrOk` routine, replacing the former `dec1852`/`dec1835`/`dec1861`/`dec2273`
-    chain. -/
+    `RD.erc20DecodeAddrOk` routine. -/
 theorem erc20AllowanceX_dec2273 {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -588,10 +507,10 @@ theorem erc20AllowanceX_decoded {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨k, C, rd⟩ := erc20AllowanceX_dec2273
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonOwner hcanonSpender hreach
-  exact ⟨_, _, evm_run rd with [
-    jumpdest, swap2, pop, pop, swap3, pop, swap3, swap1, pop, jump erc20_jd,
-    jumpdest, push2 ⟨1768⟩, jump erc20_jd ]⟩
+  exact ⟨_, _, erc20Blocks.erc20_block_343 (by rd_stack)
+    (erc20Blocks.erc20_block_2273 (by rd_stack) (by jump_dest) rd)⟩
 
+open erc20Blocks in
 /-- The EVM `allowance(address,address)` path loads the explicit nested mapping slot and returns
     it as a single ABI word. -/
 theorem erc20X_allowance {σ A I} {g : Sat256} {sel : UInt256}
@@ -603,64 +522,24 @@ theorem erc20X_allowance {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork erc20Bytecode g (initState σ g A I) σ
       (UInt256.toByteArray (allowanceWord σ I)) := by
-  obtain ⟨k, C, rd1768⟩ := erc20AllowanceX_decoded
+  obtain ⟨k, C, r0⟩ := erc20AllowanceX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz68 hsize hszhi hcanonOwner hcanonSpender hreach
-  have hslot := allowanceOuterKeccakSlot I hcanonOwner hcanonSpender
-  have rd1797 := evm_run rd1768 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨32⟩,
-    raw mstore 0 allowanceInnerBaseMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup2, push0,
-    raw mstore 0 (allowanceInnerHashMem (allowanceOwnerWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (allowanceInnerSlot (allowanceOwnerWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩,
-    raw mstore 0 (allowanceOuterBaseMem (allowanceOwnerWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup1, push0,
-    raw mstore 0 (allowanceOuterHashMem (allowanceOwnerWord I) (allowanceSpenderWord I))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (allowanceSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    push0, swap2, pop, swap2, pop, pop ]
-  obtain ⟨k1, C1, rd1798⟩ := rd1797.sload (by decide) (by evm_ov)
-  have rd348 := evm_run rd1798 with [
-    dup2, jump erc20_jd ]
-  have rd2073 := evm_run rd348 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (allowanceOuterHashMem_mload64 (allowanceOwnerWord I) (allowanceSpenderWord I))
-      (by decide) (by evm_ov),
-    push2 ⟨361⟩, swap2, swap1, push2 ⟨2073⟩, jump erc20_jd ]
-  obtain ⟨k2, C2, rd361⟩ := erc20RoutineEncodeUint256FromMem
-    (val := allowanceWord σ I) (ret := ⟨361⟩) (R := [⟨348⟩, sel])
-    rd2073 (by rfl) erc20_jd (by simp only [List.length_cons, List.length_nil]; omega)
-  exact evm_run rd361 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (allowanceReturnMem_mload64 (allowanceOwnerWord I) (allowanceSpenderWord I)
-        (allowanceWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (allowanceWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, erc20SubRet32_toNat]
-        change (allowanceReturnMem (allowanceOwnerWord I) (allowanceSpenderWord I)
-            (allowanceWord σ I)).readWithPadding 128 32 =
-          UInt256.toByteArray (allowanceWord σ I)
-        exact allowanceReturnMem_read128 (allowanceOwnerWord I) (allowanceSpenderWord I)
-          (allowanceWord σ I))
-      (by evm_ov) ]
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64)
+      (allowanceOuterHashMem (allowanceOwnerWord I) (allowanceSpenderWord I))
+      = allowanceSlot I := allowanceOuterKeccakSlot I hcanonOwner hcanonSpender
+  obtain ⟨_, _, r1⟩ := erc20_block_1768 (by rd_stack) (by jump_dest) r0
+  have r1 := r1.erc20Cast (stk' := [allowanceWord σ I, ⟨348⟩, sel])
+    (mem' := allowanceOuterHashMem (allowanceOwnerWord I) (allowanceSpenderWord I))
+    (by simp only [rd_block, allowanceWord]; rw [← hk]; rfl) rfl rfl
+  have r2 := erc20_block_348 (by rd_stack) r1
+  obtain ⟨_, _, _, r3⟩ := erc20EncodeUint256 r2 (by jump_dest) (by simp)
+  have r4 := erc20_block_361 (by rd_stack) r3
+  rw [memLoad64_of_read (by rw [allowanceOuterHashMem_size]; decide)
+      (allowanceOuterHashMem_read64 _ _),
+    erc20ReturnRead _ _ (by decide) (allowanceOuterHashMem_size _ _)
+      (allowanceOuterHashMem_read64 _ _)] at r4
+  exact r4
 
 /-! ## Decode-failure traces and top-level body theorem -/
 
@@ -674,11 +553,8 @@ theorem erc20AllowanceX_shortarg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
   obtain ⟨k, C, rd⟩ := erc20AllowanceX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨2243⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2242⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_2235 (by rd_stack)
+    (erc20Blocks.erc20_block_2221_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20AllowanceX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -690,11 +566,8 @@ theorem erc20AllowanceX_hugearg {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckHuge_4_64 hbig hsize
   obtain ⟨k, C, rd⟩ := erc20AllowanceX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hsz4 hsize hreach
-  exact evm_run rd with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨2243⟩, jumpiNT (by rw [hslt]; decide),
-    push2 ⟨2242⟩, push2 ⟨1800⟩, jump erc20_jd,
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact erc20Blocks.erc20_block_1800 (by rd_stack) (erc20Blocks.erc20_block_2235 (by rd_stack)
+    (erc20Blocks.erc20_block_2221_fallthrough (by rd_stack) (by erw [hslt]; decide) rd))
 
 theorem erc20AllowanceX_noncanon_owner {σ A I} {g : Sat256} {sel : UInt256}
     (hsz68 : 68 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
