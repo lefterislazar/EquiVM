@@ -1,4 +1,7 @@
 import Examples.UniswapV2Pair.Storage
+import Examples.UniswapV2Pair.RuntimeBlocks_013
+import Examples.UniswapV2Pair.RuntimeBlocks_025
+import Examples.UniswapV2Pair.RuntimeBlocks_026
 
 variable {fork : Ethereum.Fork}
 
@@ -107,7 +110,7 @@ routine while preserving the caller-supplied return/continuation pc.
 macro "uniswap_two_address_external_entry_wf" : term =>
   `(by
     unfold UniswapV2Pair.uniswapTwoAddressExternalEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapTwoAddressExternalLenOk {σ A I} {g : Sat256} {sel : UInt256}
@@ -242,7 +245,7 @@ The wrapper checks that two static ABI words are present, masks the address word
 macro "uniswap_address_uint256_external_entry_wf" : term =>
   `(by
     unfold UniswapV2Pair.uniswapAddressUint256ExternalEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.addressUint256ExternalLenOk {σ A I} {g : Sat256}
@@ -417,7 +420,7 @@ leaves the `uint256` word raw, and jumps to a routine while preserving the retur
 macro "uniswap_address_address_uint256_external_entry_wf" : term =>
   `(by
     unfold UniswapV2Pair.uniswapAddressAddressUint256ExternalEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.addressAddressUint256ExternalLenOk {σ A I} {g : Sat256}
@@ -486,7 +489,7 @@ theorem RD.uniswapSafeMathSubSuccess {g : Sat256} {s0 : State} {ee : ExecutionEn
   exact RD.solcCheckedSubSuccess (pc := ⟨6879⟩) (okPc := ⟨2911⟩) h
     (by
       unfold solcCheckedSubSuccessWf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     hle hret (by jump_dest) hov
 
 set_option maxHeartbeats 1000000 in
@@ -497,8 +500,8 @@ theorem RD.uniswapSafeMathSubUnderflow_aw6_size164_shared {g : Sat256} {s0 : Sta
     (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨6879⟩ (b :: a :: ret :: R)
       mem (UInt256.ofNat 6) rdata acc k C)
     (hlt : a.toNat < b.toNat)
-    (hmem : mem.size = 164)
-    (hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩)
+    (_hmem : mem.size = 164)
+    (_hread64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩)
     (hov : R.length + 9 ≤ 1024) :
     RDrev fork UniswapV2Pair.uniswapV2PairBytecode g s0 := by
   have hsubNat : (UInt256.sub a b).toNat = UInt256.size + a.toNat - b.toNat :=
@@ -511,59 +514,9 @@ theorem RD.uniswapSafeMathSubUnderflow_aw6_size164_shared {g : Sat256} {s0 : Sta
       rw [hsubNat]
       have hb : b.toNat < UInt256.size := b.val.isLt
       omega
-  have rd6886 := evm_run h with [jumpdest, dup1, dup3, sub, dup3, dup2]
-  have rd6887₀ := evm_run rd6886 with [gt]
-  have rd6887 := rd6887₀
-  rw [hgt] at rd6887
-  have rd6888₀ := evm_run rd6887 with [iszero]
-  have rd6888 := rd6888₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd6888
-  have rd6891 := evm_run rd6888 with [
-    push2 ⟨2911⟩, jumpiNT (by decide)]
-  have rd6895 := evm_run rd6891 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (mloadFreePtrValue (by rw [hmem]; decide) hread64)
-      (by decide) (by evm_ov)]
-  have rd6899 := rd6895.pushConst (⟨4594637⟩ : UInt256) (width := 3) (op := .PUSH3)
-    (by decide) (by decide) (by evm_ov)
-  have rd6918 := evm_run rd6899 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 0 (solcErrorStringMem0 mem) (UInt256.ofNat 6)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 0 (solcErrorStringMem1 mem) (UInt256.ofNat 6)
-      (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨21⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3
-      (solcErrorStringMem2 (⟨21⟩ : UInt256) mem)
-      (UInt256.ofNat 7) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov)]
-  have rd6940 := rd6918.pushConst
-    (⟨146807710733670254765134916515197633279875231805303⟩ : UInt256)
-    (width := 21) (op := .PUSH21) (by decide) (by decide) (by evm_ov)
-  exact evm_run rd6940 with [
-    push1 ⟨88⟩, shl, push1 ⟨68⟩, dup3, add,
-    raw mstore 3
-      (solcErrorStringMem3 (⟨21⟩ : UInt256)
-        (UInt256.shiftLeft
-          (⟨146807710733670254765134916515197633279875231805303⟩ : UInt256)
-          ⟨88⟩) mem)
-      (UInt256.ofNat 8) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost
-      (solcErrorStringMem3_mload64_of_size164 (⟨21⟩ : UInt256)
-        (UInt256.shiftLeft
-          (⟨146807710733670254765134916515197633279875231805303⟩ : UInt256)
-          ⟨88⟩) hmem hread64)
-      (by decide) (by evm_ov),
-    swap1, dup2, swap1, sub, push1 ⟨100⟩, add, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_6879_fallthrough (x0 := b) (x1 := a)
+    (by rd_stack) (by rw [hgt]; decide) h
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_6891 (by simp [rd_block]; omega) r1
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeMathAddSuccess {g : Sat256} {s0 : State} {ee : ExecutionEnv}
@@ -579,7 +532,7 @@ theorem RD.uniswapSafeMathAddSuccess {g : Sat256} {s0 : State} {ee : ExecutionEn
   exact RD.solcCheckedAddSuccess (pc := ⟨8515⟩) (okPc := ⟨2911⟩) h
     (by
       unfold solcCheckedAddSuccessWf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     hfit hret (by jump_dest) hov
 
 set_option maxHeartbeats 1000000 in
@@ -593,21 +546,18 @@ theorem RD.uniswapSafeMathMulSuccess {g : Sat256} {s0 : State} {ee : ExecutionEn
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ret
       (UInt256.mul a b :: R) mem aw rdata acc k' C' := by
+  open uniswapV2PairBlocks in
   by_cases hb : b = ⟨0⟩
   · subst b
     have hmulZero : UInt256.mul a (⟨0⟩ : UInt256) = ⟨0⟩ := by
       apply u256_inj
       rw [u256_mul_toNat]
       simp
-    have rd6807pre := evm_run h with [jumpdest, push1 ⟨0⟩, dup2, iszero, dup1,
-      push2 ⟨6807⟩]
-    rw [show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd6807pre
-    have rdRet := evm_run rd6807pre with [
-      jumpiT one_ne_zero_uint (by jump_dest),
-      jumpdest, push2 ⟨2911⟩, jumpiT one_ne_zero_uint (by jump_dest),
-      jumpdest, swap3, swap2, pop, pop, jump hret]
+    have r1 := uniswapV2Pair_block_6780_taken (x0 := ⟨0⟩) (by rd_stack) (by decide) h
+    have r2 := uniswapV2Pair_block_6807_taken (by rd_stack) (by decide) r1
+    have r3 := uniswapV2Pair_block_2911 (by rd_stack) hret r2
     rw [hmulZero]
-    exact ⟨_, _, rdRet⟩
+    exact ⟨_, _, r3⟩
   · have hmulDiv : UInt256.div (UInt256.mul a b) b = a := by
       apply u256_inj
       rw [udiv_toNat]
@@ -621,17 +571,13 @@ theorem RD.uniswapSafeMathMulSuccess {g : Sat256} {s0 : State} {ee : ExecutionEn
     have heq : UInt256.eq (UInt256.div (UInt256.mul a b) b) a = ⟨1⟩ := by
       rw [hmulDiv]
       exact uInt256_eq_self a
-    have rd6804pre := evm_run h with [jumpdest, push1 ⟨0⟩, dup2, iszero, dup1,
-      push2 ⟨6807⟩]
-    rw [isZero_eq_zero_of_ne hb] at rd6804pre
-    have rd6804 := evm_run rd6804pre with [
-      jumpiNT (by native_decide), pop, pop, dup1, dup3, mul, dup3, dup3, dup3,
-      dup2, push2 ⟨6804⟩, jumpiT hb (by jump_dest)]
-    have rd6807 := evm_run rd6804 with [jumpdest, div, eq]
-    rw [heq] at rd6807
-    exact ⟨_, _, evm_run rd6807 with [
-      jumpdest, push2 ⟨2911⟩, jumpiT one_ne_zero_uint (by jump_dest),
-      jumpdest, swap3, swap2, pop, pop, jump hret]⟩
+    have r1 := uniswapV2Pair_block_6780_fallthrough (x0 := b) (by rd_stack)
+      (isZero_eq_zero_of_ne hb) h
+    have r2 := uniswapV2Pair_block_6790_taken (by rd_stack) hb r1
+    have r3 := uniswapV2Pair_block_6804 (by rd_stack) r2
+    have r4 := uniswapV2Pair_block_6807_taken (by rd_stack)
+      (by rw [heq]; decide) r3
+    exact ⟨_, _, uniswapV2Pair_block_2911 (by rd_stack) hret r4⟩
 
 /-! ## Shared internal `_transfer` routine prefix -/
 
@@ -669,7 +615,7 @@ theorem RD.uniswapTransferInternalFromBalanceLoadMem {g : Sat256} {s0 : State}
       (ret := ret) (R := R) h
       (by
         unfold solcSingleMappingLoadToRoutineMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       hmem hcanonSrc (by jump_dest) (by decide) hov
 
 set_option maxHeartbeats 1000000 in
@@ -716,10 +662,10 @@ theorem RD.uniswapTransferInternalAfterDebitMem {g : Sat256} {s0 : State}
       (value := value) (aux := toWord) (key := src) (ret := ret) (R := R) h
       (by
         unfold solcSingleMappingLoadToRoutineMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (by
         unfold solcCheckedSubSuccessWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       hmem hcanonSrc hbalance (by jump_dest) (by decide) (by jump_dest) (by jump_dest) hov
 
 set_option maxHeartbeats 1000000 in
@@ -783,7 +729,7 @@ theorem RD.uniswapTransferInternalStoreDebitMem {g : Sat256} {s0 : State}
       (value := value) (aux := toWord) (key := src) (ret := ret) (R := R) h
       (by
         unfold solcSingleMappingStoreDebitMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       hmem hperm hcanonSrc hov
 
 set_option maxHeartbeats 4000000 in
@@ -821,7 +767,7 @@ theorem RD.uniswapTransferInternalStoreDebitStatic {g : Sat256} {s0 : State}
     (RD.solcSingleMappingStoreDebitMemSplit (pc := ⟨7551⟩) (baseSlot := ⟨1⟩) h
       (by
         unfold solcSingleMappingStoreDebitMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       hmem hcanonSrc hov)
 
 abbrev uniswapTransferToHashMemOf (src toWord : UInt256) (mem : ByteArray) :
@@ -950,7 +896,7 @@ theorem RD.uniswapTransferInternalToBalanceLoadMem {g : Sat256} {s0 : State}
       (ret := ret) (R := R) h
       (by
         unfold solcPreparedSingleMappingLoadToRoutineMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (uniswapTransferToHashMemOf_slot src toWord hmem)
       hcanonTo (by jump_dest) (by decide) hov
 
@@ -997,10 +943,10 @@ theorem RD.uniswapTransferInternalAfterCreditCalcMem {g : Sat256} {s0 : State}
       (value := value) (key := toWord) (other := src) (ret := ret) (R := R) h
       (by
         unfold solcPreparedSingleMappingLoadToRoutineMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (by
         unfold solcCheckedAddSuccessWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (uniswapTransferToHashMemOf_slot src toWord hmem)
       hcanonTo hfit (by jump_dest) (by decide) (by jump_dest) (by jump_dest) hov
 
@@ -1066,7 +1012,7 @@ theorem RD.uniswapTransferInternalStoreCredit {g : Sat256} {s0 : State}
       h
       (by
         unfold solcSingleMappingStoreCreditMemWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (by
         simpa [uniswapTransferCreditHashMem, mapSlot, solcMappingSlot] using
           uniswapTransferCreditHashMem_slot src toWord)
@@ -1130,7 +1076,7 @@ theorem uniswapTransferLogMem_read64 (src toWord value : UInt256) :
   rw [readWithPadding_eq_extract _ 64 (by
       rw [ByteArray.size_append, ByteArray.size_append, uniswapTransferCreditHashMem_size,
         ByteArray_zeroes_size, toByteArray_size]
-      native_decide)]
+      decide)]
   rw [extract_append_left _ _ _ _ (by
       rw [ByteArray.size_append, uniswapTransferCreditHashMem_size, ByteArray_zeroes_size]
       omega)]
@@ -1239,7 +1185,7 @@ theorem RD.uniswapTransferInternalEmitAndJump {g : Sat256} {s0 : State}
       (mem := uniswapTransferCreditHashMem src toWord) h
       (by
         unfold solcMaskedTransferLog3AndJumpWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (uniswapTransferCreditHashMem_mload64 src toWord)
       (by simpa [uniswapTransferLogMem] using uniswapTransferLogMem_mload64 src toWord value)
       hperm hcanonSrc hret hov
@@ -1258,7 +1204,7 @@ theorem RD.uniswapInternalTransferReturnTrue {g : Sat256} {s0 : State}
   exact RD.solcDiscard2ReturnTrue (pc := ⟨2907⟩) h
     (by
       unfold solcDiscard2ReturnTrueWf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     hret hov
 
 /-! ## Shared internal `_approve` routine prefix -/
@@ -1330,7 +1276,7 @@ theorem RD.uniswapTransferFromAllowanceMaxBranch {g : Sat256} {s0 : State}
     (ret := ret) (R := R) (mem := solcFreePtrMem) h
     (by
       unfold solcNestedMappingCallerLoadWf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     solcFreePtrMem_size hcanonSrc hov
   obtain ⟨_, _, rd3071⟩ := RD.solcUintMaxEqBranchTrue
     (code := UniswapV2Pair.uniswapV2PairBytecode)
@@ -1343,7 +1289,7 @@ theorem RD.uniswapTransferFromAllowanceMaxBranch {g : Sat256} {s0 : State}
     rd2975
     (by
       unfold solcUintMaxEqBranchWf solcNestedMappingCallerLoadOutPc
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     hmax' (by jump_dest) (by simp only [List.length_cons]; omega)
   exact ⟨_, _, by
     simpa [solcNestedMappingCallerLoadOutPc, solcNestedMappingCallerHashMem,
@@ -1365,7 +1311,7 @@ theorem RD.uniswapTransferFromMaxAllowanceToInternal {g : Sat256} {s0 : State}
     (pc := ⟨3071⟩) (contPc := ⟨3082⟩) (routinePc := ⟨7510⟩) h
     (by
       unfold solcInternalCallSetup3Wf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     (by jump_dest) hov
 
 theorem uniswapApproveLogMem_size (owner spender value : UInt256) :
@@ -1386,7 +1332,7 @@ theorem uniswapApproveLogMem_read64 (owner spender value : UInt256) :
   rw [readWithPadding_eq_extract _ 64 (by
       rw [ByteArray.size_append, ByteArray.size_append, uniswapApproveHashMem_size,
         ByteArray_zeroes_size, toByteArray_size]
-      native_decide)]
+      decide)]
   rw [extract_append_left _ _ _ _ (by
       rw [ByteArray.size_append, uniswapApproveHashMem_size, ByteArray_zeroes_size]
       omega)]
@@ -1489,7 +1435,7 @@ theorem RD.uniswapApproveInternalInnerHash {g : Sat256} {s0 : State} {ee : Execu
       (owner := owner) (ret := ret) (R := R) (mem := solcFreePtrMem) h
       (by
         unfold solcNestedMappingStoreInnerHashWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       solcFreePtrMem_size hcanonOwner hov
 
 set_option maxHeartbeats 1000000 in
@@ -1519,7 +1465,7 @@ theorem RD.uniswapApproveInternalStore {g : Sat256} {s0 : State} {ee : Execution
       (mem := twoWordHashMem owner ⟨2⟩ solcFreePtrMem) h
       (by
         unfold solcNestedMappingStoreOuterSstoreWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (twoWordHashMem_size_96 owner ⟨2⟩ solcFreePtrMem_size)
       hperm hcanonSpender hov
 
@@ -1540,7 +1486,7 @@ theorem RD.uniswapApproveInternalStoreStatic {g : Sat256} {s0 : State} {ee : Exe
     (RD.solcNestedMappingStoreOuterSstoreSplit (pc := ⟨7441⟩) h
       (by
         unfold solcNestedMappingStoreOuterSstoreWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (twoWordHashMem_size_96 owner ⟨2⟩ solcFreePtrMem_size) hcanonSpender hov)
 
 set_option maxHeartbeats 1000000 in
@@ -1563,7 +1509,7 @@ theorem RD.uniswapApproveInternalEmitAndJump {g : Sat256} {s0 : State} {ee : Exe
       (mem := uniswapApproveHashMem owner spender) h
       (by
         unfold solcPlainLog3AndJumpWf
-        repeat' first | apply And.intro | native_decide)
+        uniswap_wf)
       (uniswapApproveHashMem_mload64 owner spender)
       (by simpa [uniswapApproveLogMem] using uniswapApproveLogMem_mload64 owner spender value)
       hperm hret hov
@@ -1595,7 +1541,7 @@ theorem RD.uniswapReturnBool797FromMem {g : Sat256} {s0 : State} {ee : Execution
   exact RD.solcReturnBoolFromMem h
     (by
       unfold solcReturnBoolFromMemWf
-      repeat' first | apply And.intro | native_decide)
+      uniswap_wf)
     hmload64
     hmemout
     hmemoutLoad64

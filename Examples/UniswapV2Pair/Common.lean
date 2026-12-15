@@ -21,7 +21,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
 macro "uniswap_getter_entry_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapGetterEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 theorem RD.uniswapGetterThunk {σ A I} {g : Sat256} {sel : UInt256}
     {entry returnPc routine : UInt256}
@@ -49,7 +49,7 @@ It appears at the front of `skim`, `sync`, and the larger liquidity/swap routine
 macro "uniswap_lock_enter_ok_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapLockEnterOkWf Reasoning.Reach.solcLockEnterOkWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapLockEnterOk {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
@@ -86,12 +86,12 @@ theorem RD.uniswapLockEnterOkStatic {g : Sat256} {s0 : State} {ee : ExecutionEnv
 macro "uniswap_lock_enter_guard_wf" : term =>
   `(by
     unfold solcLockEnterGuardWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 macro "uniswap_lock_revert_tail_wf" : term =>
   `(by
     unfold solcErrorStringRevertTailWf solcLockEnterRevertPc
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 /-- Bytecode shape for the lock guard after a routine-specific prelude.
 
@@ -125,12 +125,12 @@ storage-slot-12 lock check.  This predicate starts at the `PUSH1 12` guard instr
 macro "uniswap_lock_enter_body_guard_wf" : term =>
   `(by
     unfold uniswapLockEnterBodyGuardWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 macro "uniswap_lock_body_revert_tail_wf" : term =>
   `(by
     unfold solcErrorStringRevertTailWf uniswapLockEnterBodyRevertPc
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapLockEnterBodyLocked {g : Sat256} {s0 : State} {ee : ExecutionEnv}
@@ -195,7 +195,7 @@ theorem RD.uniswapLockEnterBodyLocked {g : Sat256} {s0 : State} {ee : ExecutionE
 macro "uniswap_lock_enter_body_ok_wf" : term =>
   `(by
     unfold uniswapLockEnterBodyOkWf uniswapLockEnterBodyGuardWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapLockEnterBodyOkSplit {g : Sat256} {s0 : State} {ee : ExecutionEnv}

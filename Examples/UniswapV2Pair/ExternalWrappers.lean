@@ -89,7 +89,7 @@ routine while preserving the caller-supplied return/continuation pc.
 macro "uniswap_one_address_external_entry_wf" : term =>
   `(by
     unfold UniswapV2Pair.uniswapOneAddressExternalEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapOneAddressExternalLenOk {σ A I} {g : Sat256} {sel : UInt256}

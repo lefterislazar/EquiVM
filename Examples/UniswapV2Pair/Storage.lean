@@ -224,7 +224,7 @@ macro "uniswap_single_mapping_getter_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapSingleMappingGetterWf
       Reasoning.Reach.solcSingleMappingGetterWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 /-! ## Shared nested-mapping getter routine -/
 
@@ -249,7 +249,7 @@ macro "uniswap_nested_mapping_getter_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapNestedMappingGetterWf
       Reasoning.Reach.solcNestedMappingGetterWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 /-! ## Shared one-address external getter entry -/
 
@@ -342,7 +342,7 @@ to a mapping getter routine with return wrapper pc `861`.
 macro "uniswap_one_address_getter_entry_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapOneAddressGetterEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapOneAddressGetterLenOk {σ A I} {g : Sat256} {sel : UInt256}
@@ -513,7 +513,7 @@ nested-mapping getter routine with return wrapper pc `861`.
 macro "uniswap_two_address_getter_entry_wf" : term =>
   `(by
     unfold Reasoning.Reach.uniswapTwoAddressGetterEntryWf
-    repeat' first | apply And.intro | native_decide)
+    uniswap_wf)
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapTwoAddressGetterLenOk {σ A I} {g : Sat256} {sel : UInt256}

@@ -1,6 +1,6 @@
 import Reasoning.WordArithmetic
 import Reasoning.EVMWord
-import Examples.UniswapV2Pair.Bytecode
+import Examples.UniswapV2Pair.DecodeAt
 import Examples.UniswapV2Pair.Selectors
 import Reasoning.ABI
 import Reasoning.Dispatch
@@ -115,7 +115,7 @@ theorem evalExpr_uniswap_unlocked_eq_one_false (evm : EVM.State) (locals : Store
           = UInt256.ofNat (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner ⟨12⟩).toNat := by
               exact (u256_ofNat_toNat _).symm
       _ = UInt256.ofNat 1 := by rw [hnat]
-      _ = ⟨1⟩ := by native_decide
+      _ = ⟨1⟩ := by decide
   simp only [evalExpr?, evalExpr_uniswap_unlocked evm locals hbase, EvalResult.bind, bind, pure,
     evalBinaryOp?, hval]
 
@@ -227,7 +227,7 @@ theorem uniswapStorageLocLoad_uint112_offset0 (evm : EVM.State) (slot : UInt256)
     storageLocLoad evm (uint112Loc0 slot) =
       .int (Int.ofNat (UInt256.land
         (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot) reserve112Mask).toNat) := by
-  rw [← show UInt256.ofNat (2 ^ (8 * 14) - 1) = reserve112Mask by native_decide]
+  rw [← show UInt256.ofNat (2 ^ (8 * 14) - 1) = reserve112Mask by decide]
   simpa [uint112Loc0, uint112Int] using
     storageLocLoad_uint_offset0 evm slot (14 : Fin 33) ⟨112, by decide⟩ (by decide)
       (by decide)
@@ -237,8 +237,8 @@ theorem uniswapStorageLocLoad_uint112_offset14 (evm : EVM.State) (slot : UInt256
       .int (Int.ofNat (UInt256.land
         (UInt256.div (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
           reserve112Shift) reserve112Mask).toNat) := by
-  rw [← show UInt256.ofNat (256 ^ 14) = reserve112Shift by native_decide]
-  rw [← show UInt256.ofNat (256 ^ 14 - 1) = reserve112Mask by native_decide]
+  rw [← show UInt256.ofNat (256 ^ 14) = reserve112Shift by decide]
+  rw [← show UInt256.ofNat (256 ^ 14 - 1) = reserve112Mask by decide]
   simpa [uint112Loc14, uint112Int] using
     storageLocLoad_uint_offset evm slot (14 : Fin 32) (14 : Fin 33) ⟨112, by decide⟩
       (by decide) (by decide) (by decide)
@@ -248,8 +248,8 @@ theorem uniswapStorageLocLoad_uint32_offset28 (evm : EVM.State) (slot : UInt256)
       .int (Int.ofNat (UInt256.land
         (UInt256.div (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot)
           reserve224Shift) reserve32Mask).toNat) := by
-  rw [← show UInt256.ofNat (256 ^ 28) = reserve224Shift by native_decide]
-  rw [← show UInt256.ofNat (256 ^ 4 - 1) = reserve32Mask by native_decide]
+  rw [← show UInt256.ofNat (256 ^ 28) = reserve224Shift by decide]
+  rw [← show UInt256.ofNat (256 ^ 4 - 1) = reserve32Mask by decide]
   simpa [uint32Loc28, uint32Int] using
     storageLocLoad_uint_offset evm slot (28 : Fin 32) (4 : Fin 33) ⟨32, by decide⟩
       (by decide) (by decide) (by decide)
@@ -358,7 +358,7 @@ def setUint32Offset28Word (old val : UInt256) : UInt256 :=
 theorem uniswapUint112Masked_lt (w : UInt256) :
     (UInt256.land w reserve112Mask).toNat < 2 ^ 112 := by
   rw [u256_land_toNat]
-  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by native_decide
+  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by decide
   rw [hmask]
   have hle : Nat.land w.toNat (2 ^ 112 - 1) ≤ 2 ^ 112 - 1 :=
     nat_land_le_right _ _
@@ -370,7 +370,7 @@ theorem uniswapUint112Masked_lt (w : UInt256) :
 theorem uniswapUint32Masked_lt (w : UInt256) :
     (UInt256.land w reserve32Mask).toNat < 2 ^ 32 := by
   rw [u256_land_toNat]
-  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by native_decide
+  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by decide
   rw [hmask]
   have hle : Nat.land w.toNat (2 ^ 32 - 1) ≤ 2 ^ 32 - 1 :=
     nat_land_le_right _ _
@@ -382,7 +382,7 @@ theorem uniswapUint32Masked_lt (w : UInt256) :
 theorem uniswapUint112Masked_toNat (w : UInt256) :
     (UInt256.land w reserve112Mask).toNat = w.toNat % 2 ^ 112 := by
   rw [u256_land_toNat]
-  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by native_decide
+  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by decide
   rw [hmask]
   rw [nat_land_mask_eq_mod]
   exact Nat.mod_eq_of_lt (by
@@ -397,7 +397,7 @@ theorem uint112Offset14MiddleClear_toNat (old : UInt256) :
   have hmask :
       (UInt256.lnot (UInt256.shiftLeft reserve112Mask ⟨112⟩)).toNat =
         (2 ^ 112 - 1) + (2 ^ 32 - 1) * 2 ^ 224 := by
-    native_decide
+    decide
   rw [hmask, nat_land_comm]
   rw [natLandClearMiddle112_224 old.toNat old.val.isLt]
   have hlt :
@@ -427,7 +427,7 @@ theorem setUint112Offset0Word_toNat (old val : UInt256) :
         (old.toNat / 2 ^ 112) * 2 ^ 112 := by
     rw [u256_land_toNat]
     have hlnot : (UInt256.lnot reserve112Mask).toNat = 2 ^ 256 - 2 ^ 112 := by
-      native_decide
+      decide
     rw [hlnot, nat_land_comm]
     rw [natLandClearLow old.toNat 112 (by norm_num) old.val.isLt]
     have hlt : old.toNat / 2 ^ 112 * 2 ^ 112 < UInt256.size :=
@@ -464,7 +464,7 @@ theorem setUint112Offset14Word_toNat (old val : UInt256) :
       (old.toNat / 2 ^ 224) * 2 ^ 224 := by
   unfold setUint112Offset14Word
   rw [u256_lor_toNat, u256_mul_toNat, uint112Offset14MiddleClear_toNat]
-  have hshift : reserve112Shift.toNat = 2 ^ 112 := by native_decide
+  have hshift : reserve112Shift.toNat = 2 ^ 112 := by decide
   rw [hshift]
   have hmidLt : (UInt256.land reserve112Mask val).toNat < 2 ^ 112 := by
     simpa [u256_land_comm reserve112Mask val] using uniswapUint112Masked_lt val
@@ -511,14 +511,14 @@ theorem setUint32Offset28Word_toNat (old val : UInt256) :
       old.toNat % 2 ^ 224 + (UInt256.land val reserve32Mask).toNat * 2 ^ 224 := by
   unfold setUint32Offset28Word
   rw [u256_lor_toNat, u256_mul_toNat]
-  have hshift : reserve224Shift.toNat = 2 ^ 224 := by native_decide
+  have hshift : reserve224Shift.toNat = 2 ^ 224 := by decide
   rw [hshift]
   have hlow :
       (UInt256.land (UInt256.sub reserve224Shift ⟨1⟩) old).toNat =
         old.toNat % 2 ^ 224 := by
     rw [u256_land_toNat]
     have hmask : (UInt256.sub reserve224Shift ⟨1⟩).toNat = 2 ^ 224 - 1 := by
-      native_decide
+      decide
     rw [hmask, nat_land_comm, nat_land_mask_eq_mod]
     exact Nat.mod_eq_of_lt (by
       exact lt_trans (Nat.mod_lt _ (by positivity : 0 < (2 : Nat) ^ 224))
@@ -574,7 +574,7 @@ theorem uniswapStorageLocStore_uint112_offset0 (evm : EVM.State) (slot val : UIn
   rw [show 2 ^ (8 * 14) = 2 ^ 112 by norm_num]
   rw [show 256 ^ 14 = 2 ^ 112 by norm_num]
   rw [setUint112Offset0Word_toNat]
-  rw [show UInt256.ofNat (2 ^ 112 - 1) = reserve112Mask by native_decide]
+  rw [show UInt256.ofNat (2 ^ 112 - 1) = reserve112Mask by decide]
   rw [u256_land_comm val reserve112Mask]
   ring_nf
 
@@ -622,7 +622,7 @@ theorem uniswapStorageLocStore_uint112_offset14 (evm : EVM.State) (slot val : UI
   rw [show 2 ^ (8 * 14) = 2 ^ 112 by norm_num]
   rw [show 256 ^ 28 = 2 ^ 224 by norm_num]
   rw [setUint112Offset14Word_toNat]
-  rw [show UInt256.ofNat (2 ^ 112 - 1) = reserve112Mask by native_decide]
+  rw [show UInt256.ofNat (2 ^ 112 - 1) = reserve112Mask by decide]
   rw [u256_land_comm val reserve112Mask]
   ring_nf
 
@@ -673,7 +673,7 @@ theorem uniswapStorageLocStore_uint32_offset28 (evm : EVM.State) (slot val : UIn
   rw [show (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot).toNat / 2 ^ 256 = 0 by
     exact Nat.div_eq_of_lt (Stele.EVM.storageLoad evm evm.executionEnv.codeOwner slot).val.isLt]
   rw [setUint32Offset28Word_toNat]
-  rw [show UInt256.ofNat (2 ^ 32 - 1) = reserve32Mask by native_decide]
+  rw [show UInt256.ofNat (2 ^ 32 - 1) = reserve32Mask by decide]
   ring_nf
 
 theorem uniswapAssignReserve0OfStore (evm evm' : EVM.State) (locals : Store)

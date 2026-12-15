@@ -130,7 +130,7 @@ theorem transferCalldataMem_read128_4 (recipient value : UInt256) :
       (UInt256.toByteArray transferSelectorShifted) 128 (128 + 4) (by
         simp [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size])]
   rw [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size]
-  native_decide
+  decide +kernel
 
 theorem transferCalldataMem_read132_32 (recipient value : UInt256) :
     (transferCalldataMem recipient value).readWithPadding 132 32 =
@@ -230,7 +230,7 @@ theorem balanceOfThisSelectorMem_read128_4 :
       (UInt256.toByteArray balanceOfSelectorShifted) 128 (128 + 4) (by
         simp [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size])]
   rw [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size]
-  native_decide
+  decide +kernel
 
 theorem balanceOfThisCalldataMem_read132_32 (self : UInt256) :
     (balanceOfThisCalldataMem self).readWithPadding 132 32 = UInt256.toByteArray self := by
@@ -409,7 +409,7 @@ theorem balanceOfThisRebuiltSelectorMem_read128_4_of_size_ge
   rw [write32_read_prefix_len _ _ 128 4 (by rw [toByteArray_size])
       (by rw [balanceOfThisStaticcallMem_size_of_size_ge self o hlo hhi]; omega)
       (by norm_num) (by norm_num) (by norm_num)]
-  native_decide
+  decide +kernel
 
 theorem balanceOfThisRebuiltCalldataMem_read128_4_of_size_ge
     (self : UInt256) (o : ByteArray)
@@ -662,10 +662,10 @@ theorem RD.uniswapBalanceOfReturnWordDecodeOk {code : ByteArray} {ee : Execution
       (UniswapV2Pair.balanceOfThisStaticcallMem self o)
       UniswapV2Pair.balanceOfThisStaticcallActiveWords o acc k' C' := by
   exact RD.solcUint256ReturnWordDecodeOk h hlo hhi
-    (by native_decide)
+    (by decide)
     (UniswapV2Pair.balanceOfThisStaticcallMem_mload64_of_size_ge self o hlo hhi)
     (UniswapV2Pair.balanceOfThisStaticcallMem_mload128_of_size_ge self o hlo hhi)
-    (by native_decide)
+    (by decide)
     hPop0 hPop1 hPop2 hPush64 hMload64 hReturndatasize hPush32 hDup2 hLt hIszero
     hPushOk hJumpi hjd hJumpdest hPopLen hMload128 hov
 
@@ -739,7 +739,7 @@ theorem RD.uniswapBalanceOfReturnWordDecodeShortReverts {code : ByteArray} {ee :
     (hov : R.length + 4 ≤ 1024) :
     RDrev fork code g s0 := by
   exact RD.solcUint256ReturnWordDecodeShortReverts h hshort hhi
-    (by native_decide)
+    (by decide)
     (UniswapV2Pair.balanceOfThisStaticcallMem_mload64_of_size_lt self o hshort hhi)
     hPop0 hPop1 hPop2 hPush64 hMload64 hReturndatasize hPush32 hDup2 hLt hIszero
     hPushOk hJumpi hPush0 hDupZero hRevert hov
@@ -803,12 +803,12 @@ theorem RD.uniswapRebuiltBalanceOfReturnWordDecodeOk {code : ByteArray} {ee : Ex
       (UniswapV2Pair.balanceOfThisRebuiltStaticcallMem self oPrev o)
       UniswapV2Pair.balanceOfThisStaticcallActiveWords o acc k' C' := by
   exact RD.solcUint256ReturnWordDecodeOk h hlo hhi
-    (by native_decide)
+    (by decide)
     (UniswapV2Pair.balanceOfThisRebuiltStaticcallMem_mload64_of_size_ge self oPrev o
       hprevlo hprevhi hlo hhi)
     (UniswapV2Pair.balanceOfThisRebuiltStaticcallMem_mload128_of_size_ge self oPrev o
       hprevlo hprevhi hlo hhi)
-    (by native_decide)
+    (by decide)
     hPop0 hPop1 hPop2 hPush64 hMload64 hReturndatasize hPush32 hDup2 hLt hIszero
     hPushOk hJumpi hjd hJumpdest hPopLen hMload128 hov
 
@@ -883,7 +883,7 @@ theorem RD.uniswapRebuiltBalanceOfReturnWordDecodeShortReverts
     (hov : R.length + 4 ≤ 1024) :
     RDrev fork code g s0 := by
   exact RD.solcUint256ReturnWordDecodeShortReverts h hshort hhi
-    (by native_decide)
+    (by decide)
     (UniswapV2Pair.balanceOfThisRebuiltStaticcallMem_mload64_of_size_lt self oPrev o
       hprevlo hprevhi hshort hhi)
     hPop0 hPop1 hPop2 hPush64 hMload64 hReturndatasize hPush32 hDup2 hLt hIszero
