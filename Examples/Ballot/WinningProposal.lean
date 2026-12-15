@@ -450,7 +450,7 @@ theorem winningProposalForLoopReturns (evm : EVM.State) (locals : Store)
         have hlast : L2.get? "winningVoteCount" = L1.get? "winningVoteCount" := by
           simpa [L2] using
             (store_get_ne L1 (.int (Int.ofNat (p + ⟨1⟩).toNat))
-              (by native_decide : ("p" == "winningVoteCount") = false))
+              (by decide : ("p" == "winningVoteCount") = false))
         have hmid :
             L1.get? "winningVoteCount" =
               (L.insert "winningVoteCount" (.int (Int.ofNat voteCount.toNat))).get?
@@ -458,7 +458,7 @@ theorem winningProposalForLoopReturns (evm : EVM.State) (locals : Store)
           simpa [L1] using
             (store_get_ne (L.insert "winningVoteCount" (.int (Int.ofNat voteCount.toNat)))
               (.int (Int.ofNat p.toNat))
-              (by native_decide : ("winningProposal_" == "winningVoteCount") = false))
+              (by decide : ("winningProposal_" == "winningVoteCount") = false))
         rw [hlast, hmid]
         simp
       have hbestL2 :
@@ -466,7 +466,7 @@ theorem winningProposalForLoopReturns (evm : EVM.State) (locals : Store)
         have hlast : L2.get? "winningProposal_" = L1.get? "winningProposal_" := by
           simpa [L2] using
             (store_get_ne L1 (.int (Int.ofNat (p + ⟨1⟩).toNat))
-              (by native_decide : ("p" == "winningProposal_") = false))
+              (by decide : ("p" == "winningProposal_") = false))
         rw [hlast]
         simp [L1]
       have hpropsL2 : L2.get? "proposals" = none := by
@@ -567,7 +567,7 @@ theorem ballotWinningProposalBodyReturns (evm : EVM.State) (locals : Store)
     have hlast : Lcount.get? "winningProposal_" = Lwp.get? "winningProposal_" := by
       simpa [Lcount] using
         (store_get_ne Lwp (.int (Int.ofNat (0 : Nat)))
-          (by native_decide : ("winningVoteCount" == "winningProposal_") = false))
+          (by decide : ("winningVoteCount" == "winningProposal_") = false))
     rw [hlast]
     simp [Lwp]
   obtain ⟨locals', hfor, hPfinal⟩ :=
@@ -647,122 +647,11 @@ theorem ballotDecode_winningProposal {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.
 
 /-! ### EVM memory used by `winningProposal` -/
 
-def winningProposalBaseSlotMem : ByteArray :=
-  (UInt256.toByteArray (⟨2⟩ : UInt256)).write 0 solcFreePtrMem 0 32
-
-def winningProposalReturnMem (val : UInt256) : ByteArray :=
-  (UInt256.toByteArray val).write 0 winningProposalBaseSlotMem 128 32
-
 def winningProposalStoreBaseMem (mem : ByteArray) : ByteArray :=
   (UInt256.toByteArray (⟨2⟩ : UInt256)).write 0 mem 0 32
 
 def winningProposalReturnFromMem (mem : ByteArray) (val : UInt256) : ByteArray :=
   (UInt256.toByteArray val).write 0 mem 128 32
-
-theorem winningProposalBaseSlotMem_size : winningProposalBaseSlotMem.size = 96 := by
-  unfold winningProposalBaseSlotMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, solcFreePtrMem_size, toByteArray_size]
-  omega
-
-theorem winningProposalBaseSlotMem_read0 :
-    winningProposalBaseSlotMem.readWithPadding 0 32 =
-      UInt256.toByteArray (⟨2⟩ : UInt256) := by
-  unfold winningProposalBaseSlotMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [solcFreePtrMem_size]; omega)]
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray (⟨2⟩ : UInt256)).size ≤ 32
-    rw [toByteArray_size])
-
-theorem winningProposalBaseSlotMem_read64 :
-    winningProposalBaseSlotMem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold winningProposalBaseSlotMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-      (by rw [solcFreePtrMem_size]; omega) (by omega)
-      (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
-
-theorem winningProposalBaseSlotMem_mload64 :
-    (if (⟨64⟩ : UInt256).toNat ≥ winningProposalBaseSlotMem.size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        (winningProposalBaseSlotMem.readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [winningProposalBaseSlotMem_size]; decide)
-    winningProposalBaseSlotMem_read64
-
-theorem winningProposalDataBaseKeccak :
-    UInt256.ofNat
-        (fromByteArrayBigEndian (KEC (winningProposalBaseSlotMem.readWithPadding 0 32))) =
-      proposalsDataBase := by
-  rw [winningProposalBaseSlotMem_read0]
-  unfold proposalsDataBase
-  exact keccakSlot_eq _
-
-theorem winningProposalReturnMem_size (val : UInt256) :
-    (winningProposalReturnMem val).size = 160 := by
-  unfold winningProposalReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [winningProposalBaseSlotMem_size]; omega)
-      (by rw [winningProposalBaseSlotMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, winningProposalBaseSlotMem_size,
-    ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem winningProposalReturnMem_read64 (val : UInt256) :
-    (winningProposalReturnMem val).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold winningProposalReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [winningProposalBaseSlotMem_size]; omega)
-      (by rw [winningProposalBaseSlotMem_size]; exact lt_usize _ (by norm_num))]
-  rw [ByteArray.append_assoc]
-  rw [readWithPadding_eq_extract' _ 64 32 (by norm_num) (by norm_num) (by
-    rw [ByteArray.size_append, winningProposalBaseSlotMem_size, ByteArray.size_append,
-      ByteArray_zeroes_size,
-      show 128 - 96 = 32 from by norm_num,
-      toByteArray_size]
-    omega)]
-  rw [extract_append_left winningProposalBaseSlotMem
-      (ByteArray.zeroes (128 - winningProposalBaseSlotMem.size) ++
-        UInt256.toByteArray val)
-      64 96 (by rw [winningProposalBaseSlotMem_size])]
-  rw [← readWithPadding_eq_extract' winningProposalBaseSlotMem 64 32
-      (by norm_num) (by norm_num) (by rw [winningProposalBaseSlotMem_size])]
-  exact winningProposalBaseSlotMem_read64
-
-theorem winningProposalReturnMem_mload64 (val : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (winningProposalReturnMem val).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((winningProposalReturnMem val).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [winningProposalReturnMem_size]; decide)
-    (winningProposalReturnMem_read64 val)
-
-theorem winningProposalReturnMem_read128 (val : UInt256) :
-    (winningProposalReturnMem val).readWithPadding 128 32 = UInt256.toByteArray val := by
-  rw [readWithPadding_eq_extract' _ 128 32 (by norm_num) (by norm_num)
-      (by rw [winningProposalReturnMem_size])]
-  unfold winningProposalReturnMem
-  rw [toByteArray_write_eq _ _ _ (by rw [winningProposalBaseSlotMem_size]; omega)
-      (by rw [winningProposalBaseSlotMem_size]; exact lt_usize _ (by norm_num))]
-  rw [extract_append_right_window
-      (winningProposalBaseSlotMem ++
-        ByteArray.zeroes (128 - winningProposalBaseSlotMem.size))
-      (UInt256.toByteArray val) 128 160 (by
-        rw [ByteArray.size_append, winningProposalBaseSlotMem_size, ByteArray_zeroes_size,
-          show 128 - 96 = 32 from by norm_num])]
-  rw [ByteArray.size_append, winningProposalBaseSlotMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num]
-  norm_num
-  apply ByteArray.ext
-  rw [ByteArray.data_extract]
-  exact Array.extract_eq_self_of_le (by
-    change (UInt256.toByteArray val).size ≤ 32
-    rw [toByteArray_size])
 
 theorem winningProposalStoreBaseMem_size (mem : ByteArray) (hsize : mem.size = 96) :
     (winningProposalStoreBaseMem mem).size = 96 := by
@@ -880,6 +769,7 @@ theorem winningProposalVoteCountSlot_evm (p : UInt256) :
   unfold winningProposalVoteCountSlot
   exact u256_add_comm _ _
 
+open ballotBlocks in
 theorem ballotWinningProposalLoop {σ I} {g : Sat256} {s0 : State}
     {ret : UInt256} {R : List UInt256} {rdata : ByteArray}
     (hret : (D_J ballotBytecode 0).contains ret = true)
@@ -925,19 +815,9 @@ theorem ballotWinningProposalLoop {σ I} {g : Sat256} {s0 : State}
       ult_zero hnotlt
     have hbestTarget : a.winningProposal = target.2 := by
       simpa [winningProposalLoopAuxWord] using congrArg Prod.snd hloop
-    have rd1322 := evm_run h with [jumpdest, push1 ⟨2⟩]
-    obtain ⟨_, _, rd1323⟩ := rd1322.sload (by decide) (by evm_ov)
-    have rdret := evm_run rd1323 with [
-      dup2, lt, iszero, push2 ⟨1420⟩,
-      jumpiT (by
-        have hlt' :
-            UInt256.lt a.p
-              (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩))
-                = ⟨0⟩ := by
-          simpa [winningProposalLengthWord] using hlt
-        rw [hlt']; decide) (by jump_dest),
-      jumpdest, pop, pop, swap1, jump hret]
-    exact ⟨_, _, by simpa [exitStk, stateMem, stateAw, hbestTarget] using rdret⟩
+    obtain ⟨_, _, r1⟩ := ballot_block_1319_taken (by rd_stack) (by erw [hlt]; decide) h
+    have r2 := ballot_block_1420 (by rd_stack) hret r1
+    exact ⟨_, _, by simpa [rd_block, exitStk, stateMem, stateAw, hbestTarget] using r2⟩
   have hbody : ∀ v a, Inv (v + 1) a → ∀ k C,
       RD fork ballotBytecode I g s0 ⟨1319⟩ (stk a) (stateMem a) (stateAw a) rdata σ k C →
       ∃ a' k' C',
@@ -956,128 +836,70 @@ theorem ballotWinningProposalLoop {σ I} {g : Sat256} {s0 : State}
         (winningProposalLengthWord σ I).val.isLt
       omega
     have hp1 : (a.p + ⟨1⟩).toNat = a.p.toNat + 1 := add1_toNat hp1size
+    have hp1' : UInt256.ofNat 1 + a.p = a.p + ⟨1⟩ := u256_add_comm _ _
     let voteCount := winningProposalVoteCountWord σ I a.p
     let mem1 := winningProposalStoreBaseMem a.mem
     have hmem1 : mem1.size = 96 := by
       simpa [mem1] using winningProposalStoreBaseMem_size a.mem hmem
     have hread1 : mem1.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
       simpa [mem1] using winningProposalStoreBaseMem_read64 a.mem hmem hread64
-    have rd1322 := evm_run h with [jumpdest, push1 ⟨2⟩]
-    obtain ⟨_, _, rd1323⟩ := rd1322.sload (by decide) (by evm_ov)
-    have rd1336_prefix := evm_run rd1323 with [
-      dup2, lt, iszero, push2 ⟨1420⟩,
-      jumpiNT (by
-        have hlt' :
-            UInt256.lt a.p
-              (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩))
-                = ⟨1⟩ := by
-          simpa [winningProposalLengthWord] using hlt
-        rw [hlt']; decide),
-      dup2, push1 ⟨2⟩, dup3, dup2]
-    obtain ⟨_, _, rd1336⟩ := rd1336_prefix.sload (by decide) (by evm_ov)
-    have rdVoteSlot := evm_run rd1336 with [
-      dup2, lt, push2 ⟨1349⟩,
-      jumpiT (by
-        have hlt' :
-            UInt256.lt a.p
-              (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩))
-                = ⟨1⟩ := by
-          simpa [winningProposalLengthWord] using hlt
-        rw [hlt']; decide) (by jump_dest),
-      jumpdest, swap1, push0,
-      raw mstore 0 mem1 (UInt256.ofNat 3) (by decide) mem_cost
-        (by rfl) (by decide) (by evm_ov),
-      push1 ⟨32⟩, push0,
-      raw keccak256 0 proposalsDataBase (UInt256.ofNat 3) (by decide)
-        mem_cost (winningProposalStoreBaseMem_keccak a.mem hmem) (by decide) (by evm_ov),
-      swap1, push1 ⟨2⟩, mul, add, push1 ⟨1⟩, add]
-    obtain ⟨_, _, rdVote⟩ := rdVoteSlot.sload (by decide) (by evm_ov)
+    have hm1 : (UInt256.ofNat 2).toByteArray.write 0 a.mem (⟨0⟩ : UInt256).toNat 32 = mem1 :=
+      rfl
+    have hslot : UInt256.ofNat 1 + (UInt256.mul (UInt256.ofNat 2) a.p +
+        keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 32) mem1) =
+        winningProposalVoteCountSlot a.p := by
+      rw [show keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 32) mem1 = proposalsDataBase from
+        winningProposalStoreBaseMem_keccak a.mem hmem]
+      exact winningProposalVoteCountSlot_evm a.p
+    have haw : M (M (UInt256.ofNat 3) (⟨0⟩ : UInt256) (⟨32⟩ : UInt256)) (⟨0⟩ : UInt256)
+        (UInt256.ofNat 32) = UInt256.ofNat 3 := by decide
+    obtain ⟨_, _, r1⟩ := ballot_block_1319_fallthrough (by rd_stack) (by erw [hlt]; decide) h
+    obtain ⟨_, _, r2⟩ := ballot_block_1330_taken (by rd_stack) (by erw [hlt]; decide) r1
+    simp only [rd_block] at r2
+    have hvarNext :
+        (winningProposalLengthWord σ I).toNat - (a.p + ⟨1⟩).toNat = v := by
+      rw [hp1]
+      omega
+    have hleNext : (a.p + ⟨1⟩).toNat ≤ (winningProposalLengthWord σ I).toNat := by
+      rw [hp1]
+      omega
     by_cases hgt : a.winningVoteCount.toNat < voteCount.toNat
     · let mem2 := winningProposalStoreBaseMem mem1
       have hmem2 : mem2.size = 96 := by
         simpa [mem2] using winningProposalStoreBaseMem_size mem1 hmem1
       have hread2 : mem2.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
         simpa [mem2] using winningProposalStoreBaseMem_read64 mem1 hmem1 hread1
+      have hslot2 : UInt256.ofNat 1 + (UInt256.mul (UInt256.ofNat 2) a.p +
+          keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 32) mem2) =
+          winningProposalVoteCountSlot a.p := by
+        rw [show keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 32) mem2 = proposalsDataBase from
+          winningProposalStoreBaseMem_keccak mem1 hmem1]
+        exact winningProposalVoteCountSlot_evm a.p
       have hgtWord : UInt256.gt voteCount a.winningVoteCount = ⟨1⟩ := ugt_one hgt
-      have rd1390_prefix := evm_run rdVote with [
-        gt, iszero, push2 ⟨1412⟩,
-        jumpiNT (by
-          have hgtWord' :
-              UInt256.gt
-                (σ.get? I.codeOwner |>.option ⟨0⟩
-                  (fun acc => acc.storage.getD
-                    ((⟨1⟩ : UInt256) + (UInt256.mul ⟨2⟩ a.p + proposalsDataBase)) ⟨0⟩))
-                a.winningVoteCount = ⟨1⟩ := by
-              simpa [voteCount, winningProposalVoteCountWord,
-                winningProposalVoteCountSlot_evm] using hgtWord
-          rw [hgtWord']; decide),
-        push1 ⟨2⟩, dup2, dup2]
-      obtain ⟨_, _, rd1376⟩ := rd1390_prefix.sload (by decide) (by evm_ov)
-      have rd1412 := evm_run rd1376 with [
-        dup2, lt, push2 ⟨1390⟩,
-        jumpiT (by
-          have hlt' :
-              UInt256.lt a.p
-                (σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨2⟩ ⟨0⟩))
-                  = ⟨1⟩ := by
-            simpa [winningProposalLengthWord] using hlt
-          rw [hlt']; decide) (by jump_dest),
-        jumpdest, swap1, push0,
-        raw mstore 0 mem2 (UInt256.ofNat 3) (by decide) mem_cost
-          (by rfl) (by decide) (by evm_ov),
-        push1 ⟨32⟩, push0,
-        raw keccak256 0 proposalsDataBase (UInt256.ofNat 3) (by decide)
-          mem_cost (winningProposalStoreBaseMem_keccak mem1 hmem1) (by decide) (by evm_ov),
-        swap1, push1 ⟨2⟩, mul, add, push1 ⟨1⟩, add]
-      obtain ⟨_, _, rd1407⟩ := rd1412.sload (by decide) (by evm_ov)
-      have rdNext := evm_run rd1407 with [
-        swap2, pop, dup1, swap3, pop,
-        jumpdest, push1 ⟨1⟩, add, push2 ⟨1319⟩, jump (by jump_dest)]
-      have hvarNext :
-          (winningProposalLengthWord σ I).toNat - (a.p + ⟨1⟩).toNat = v := by
-        rw [hp1]
-        omega
-      have hleNext : (a.p + ⟨1⟩).toNat ≤ (winningProposalLengthWord σ I).toNat := by
-        rw [hp1]
-        omega
+      obtain ⟨_, _, r3⟩ := ballot_block_1349_fallthrough (by rd_stack)
+        (by rw [hm1, hslot]; erw [hgtWord]; decide) r2
+      simp only [rd_block, hm1] at r3
+      obtain ⟨_, _, r4⟩ := ballot_block_1372_taken (by rd_stack) (by erw [hlt]; decide) r3
+      simp only [rd_block] at r4
+      obtain ⟨_, _, r5⟩ := ballot_block_1390 (by rd_stack) r4
+      have hm2 : (UInt256.ofNat 2).toByteArray.write 0 mem1 (⟨0⟩ : UInt256).toNat 32 = mem2 :=
+        rfl
+      simp only [rd_block, hm2, hslot2, haw] at r5
+      have r6 := ballot_block_1412 (by rd_stack) r5
+      simp only [rd_block, hp1'] at r6
       have hloopNext :
           winningProposalLoopAuxWord σ I v (a.p + ⟨1⟩) voteCount a.p = target := by
         simpa [winningProposalLoopAuxWord, voteCount, hgt] using hloop
       let a' : WinningProposalLoopState :=
         { p := a.p + ⟨1⟩, winningVoteCount := voteCount, winningProposal := a.p, mem := mem2 }
-      have hrdNext :
-          ∃ k' C',
-            RD fork ballotBytecode I g s0 ⟨1319⟩ (stk a') (stateMem a') (stateAw a') rdata
-              σ k' C' := by
-        exact ⟨_, _, by
-          simpa [stk, stateMem, stateAw, a', voteCount, winningProposalVoteCountWord,
-            winningProposalVoteCountSlot, u256_add_comm] using rdNext⟩
-      rcases hrdNext with ⟨kNext, CNext, rdNext'⟩
-      refine ⟨a', kNext, CNext, ?_, rdNext'⟩
-      · dsimp [Inv, a']
-        exact ⟨hvarNext, hleNext, hloopNext, hmem2, hread2⟩
+      exact ⟨a', _, _, ⟨hvarNext, hleNext, hloopNext, hmem2, hread2⟩, r6⟩
     · have hgtWord : UInt256.gt voteCount a.winningVoteCount = ⟨0⟩ :=
         ugt_zero (by omega)
-      have rdNext := evm_run rdVote with [
-        gt, iszero, push2 ⟨1412⟩,
-        jumpiT (by
-          have hgtWord' :
-              UInt256.gt
-                (σ.get? I.codeOwner |>.option ⟨0⟩
-              (fun acc => acc.storage.getD
-                ((⟨1⟩ : UInt256) + (UInt256.mul ⟨2⟩ a.p + proposalsDataBase)) ⟨0⟩))
-                a.winningVoteCount = ⟨0⟩ := by
-              simpa [voteCount, winningProposalVoteCountWord,
-                winningProposalVoteCountSlot_evm] using hgtWord
-          rw [hgtWord']; decide) (by jump_dest),
-        jumpdest, push1 ⟨1⟩, add, push2 ⟨1319⟩, jump (by jump_dest)]
-      have hvarNext :
-          (winningProposalLengthWord σ I).toNat - (a.p + ⟨1⟩).toNat = v := by
-        rw [hp1]
-        omega
-      have hleNext : (a.p + ⟨1⟩).toNat ≤ (winningProposalLengthWord σ I).toNat := by
-        rw [hp1]
-        omega
+      obtain ⟨_, _, r3⟩ := ballot_block_1349_taken (by rd_stack)
+        (by rw [hm1, hslot]; erw [hgtWord]; decide) r2
+      simp only [rd_block, hm1, haw] at r3
+      have r4 := ballot_block_1412 (by rd_stack) r3
+      simp only [rd_block, hp1'] at r4
       have hloopNext :
           winningProposalLoopAuxWord σ I v (a.p + ⟨1⟩) a.winningVoteCount a.winningProposal =
             target := by
@@ -1085,15 +907,7 @@ theorem ballotWinningProposalLoop {σ I} {g : Sat256} {s0 : State}
       let a' : WinningProposalLoopState :=
         { p := a.p + ⟨1⟩, winningVoteCount := a.winningVoteCount,
           winningProposal := a.winningProposal, mem := mem1 }
-      have hrdNext :
-          ∃ k' C',
-            RD fork ballotBytecode I g s0 ⟨1319⟩ (stk a') (stateMem a') (stateAw a') rdata
-              σ k' C' := by
-        exact ⟨_, _, by simpa [stk, stateMem, stateAw, a', u256_add_comm] using rdNext⟩
-      rcases hrdNext with ⟨kNext, CNext, rdNext'⟩
-      refine ⟨a', kNext, CNext, ?_, rdNext'⟩
-      · dsimp [Inv, a']
-        exact ⟨hvarNext, hleNext, hloopNext, hmem1, hread1⟩
+      exact ⟨a', _, _, ⟨hvarNext, hleNext, hloopNext, hmem1, hread1⟩, r4⟩
   let a0 : WinningProposalLoopState :=
     { p := p, winningVoteCount := winningVoteCount, winningProposal := winningProposal, mem := mem }
   have hInv0 : Inv var a0 := by
@@ -1109,6 +923,7 @@ theorem ballotWinningProposalLoop {σ I} {g : Sat256} {s0 : State}
   exact ⟨a'.mem, k', C', hmemFinal, hreadFinal,
     by simpa [exitStk, stateMem, stateAw] using hrdFinal⟩
 
+open ballotBlocks in
 theorem ballotWinningProposalRoutine {σ I} {g : Sat256} {s0 : State}
     {ret : UInt256} {R : List UInt256} {mem : ByteArray} {rdata : ByteArray} {k C : ℕ}
     (hmem : mem.size = 96)
@@ -1124,7 +939,7 @@ theorem ballotWinningProposalRoutine {σ I} {g : Sat256} {s0 : State}
         mem' (UInt256.ofNat 3) rdata σ k' C' := by
   let target :=
     winningProposalLoopAuxWord σ I (winningProposalLengthWord σ I).toNat ⟨0⟩ ⟨0⟩ ⟨0⟩
-  have rd1319 := evm_run h with [jumpdest, push0, dup1, dup1]
+  have rd1319 := ballot_block_1315 (by rd_stack) h
   obtain ⟨mem', k', C', hmem', hread', rdret⟩ :=
     ballotWinningProposalLoop (σ := σ) (I := I) (g := g) (s0 := s0)
       (ret := ret) (R := R) (rdata := rdata)
@@ -1134,6 +949,7 @@ theorem ballotWinningProposalRoutine {σ I} {g : Sat256} {s0 : State}
   refine ⟨mem', k', C', hmem', hread', ?_⟩
   simpa [target, winningProposalResultWord] using rdret
 
+open ballotBlocks in
 theorem ballotX_winningProposal_ok {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork ballotBytecode I g
       (initState σ g A I) ⟨264⟩ [sel]
@@ -1141,8 +957,7 @@ theorem ballotX_winningProposal_ok {σ A I} {g : Sat256} {sel : UInt256}
     RDret fork ballotBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (winningProposalResultWord σ I)) := by
   obtain ⟨_, _, rd264⟩ := hreach
-  have rd1315 := evm_run rd264 with [
-    jumpdest, push2 ⟨272⟩, push2 ⟨1315⟩, jump (by jump_dest)]
+  have rd1315 := ballot_block_264 (by rd_stack) rd264
   obtain ⟨mem', _, _, hmem', hread64', rd272⟩ :=
     ballotWinningProposalRoutine (σ := σ) (I := I) (g := g)
       (s0 := initState σ g A I) (ret := ⟨272⟩) (R := [sel])
@@ -1163,18 +978,12 @@ theorem ballotX_winningProposal_ok {σ A I} {g : Sat256} {sel : UInt256}
         UInt256.toByteArray (winningProposalResultWord σ I) := by
     simpa [retMem] using
       winningProposalReturnFromMem_read128 mem' (winningProposalResultWord σ I) hmem'
-  have rd194 := evm_run rd272 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (mloadFreePtrValue (by rw [hmem']; decide) hread64')
-      (by decide) (by evm_ov),
-    swap1, dup2,
-    raw mstore 6 retMem (UInt256.ofNat 5) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨194⟩, jump (by jump_dest)]
-  exact RD.ballotReturnOneWord194OfMem rd194 hmload64 hread128
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  have r1 := ballot_block_272 (by rd_stack) rd272
+  have hfp : memLoad (UInt256.ofNat 64) mem' = ⟨128⟩ :=
+    mloadFreePtrValue (by rw [hmem']; decide) hread64'
+  simp only [rd_block, hfp] at r1
+  exact RD.ballotReturnOneWord194OfMem (r1.ballotCast (mem' := retMem) rfl rfl (by decide) rfl)
+    hmload64 hread128 (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem ballotWinningProposalBodyCore
     {σ A I} {g : UInt256} {sel : UInt256}

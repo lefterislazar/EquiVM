@@ -4,6 +4,8 @@ import Reasoning.EVMWord
 import Examples.Ballot.Bytecode
 import Examples.Ballot.Spec
 import Examples.Ballot.Common
+import Examples.Ballot.CreationBlocks_001
+import Examples.Ballot.CreationBlocks_002
 import Reasoning.Initcode
 import Reasoning.ABI
 import Reasoning.Reach
@@ -27,6 +29,10 @@ solc constructor (callvalue guard, `bytes32[]` ABI decoder, `chairperson = msg.s
 the runtime).  The embedded runtime window is pinned to the repo's trusted `ballotBytecode` (only the
 non-executable trailing metadata hash differs between solc invocations), so the deployed code returned
 by the constructor is *exactly* the runtime the existing `ballotCorrect` proof is about.
+
+The constructor's EVM steps are the generated block summaries of `CreationBlocks_*.lean`, which hold
+for `ballotCreationBytecode ++ tail` with any `tail`; `ballotInitcode_append` puts the initcode with
+its appended arguments in that form.
 -/
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
@@ -35,101 +41,32 @@ set_option maxRecDepth 10000
 
 namespace Ballot
 
-/-- The genuine solc constructor code (creation code minus the embedded runtime + metadata). -/
-def ballotCtorPrefix : ByteArray :=
-  ⟨#[
-    96, 128, 96, 64, 82, 52, 128, 21, 97, 0, 15, 87, 95, 95, 253, 91, 80, 96, 64, 81,
-    97, 9, 64, 56, 3, 128, 97, 9, 64, 131, 57, 129, 1, 96, 64, 129, 144, 82, 97, 0,
-    46, 145, 97, 0, 210, 86, 91, 95, 128, 84, 96, 1, 96, 1, 96, 160, 27, 3, 25, 22,
-    51, 144, 129, 23, 130, 85, 129, 82, 96, 1, 96, 32, 129, 144, 82, 96, 64, 130, 32, 85,
-    91, 129, 81, 129, 16, 21, 97, 0, 183, 87, 96, 2, 96, 64, 81, 128, 96, 64, 1, 96,
-    64, 82, 128, 132, 132, 129, 81, 129, 16, 97, 0, 120, 87, 97, 0, 120, 97, 1, 153, 86,
-    91, 96, 32, 144, 129, 2, 145, 144, 145, 1, 129, 1, 81, 130, 82, 95, 145, 129, 1, 130,
-    144, 82, 131, 84, 96, 1, 129, 129, 1, 134, 85, 148, 131, 82, 145, 129, 144, 32, 131, 81,
-    96, 2, 144, 147, 2, 1, 145, 130, 85, 145, 144, 145, 1, 81, 144, 130, 1, 85, 1, 97,
-    0, 80, 86, 91, 80, 80, 97, 1, 173, 86, 91, 99, 78, 72, 123, 113, 96, 224, 27, 95,
-    82, 96, 65, 96, 4, 82, 96, 36, 95, 253, 91, 95, 96, 32, 130, 132, 3, 18, 21, 97,
-    0, 226, 87, 95, 95, 253, 91, 129, 81, 96, 1, 96, 1, 96, 64, 27, 3, 129, 17, 21,
-    97, 0, 247, 87, 95, 95, 253, 91, 130, 1, 96, 31, 129, 1, 132, 19, 97, 1, 7, 87,
-    95, 95, 253, 91, 128, 81, 96, 1, 96, 1, 96, 64, 27, 3, 129, 17, 21, 97, 1, 32,
-    87, 97, 1, 32, 97, 0, 190, 86, 91, 96, 64, 81, 96, 5, 130, 144, 27, 144, 96, 63,
-    130, 1, 96, 31, 25, 22, 129, 1, 96, 1, 96, 1, 96, 64, 27, 3, 129, 17, 130, 130,
-    16, 23, 21, 97, 1, 78, 87, 97, 1, 78, 97, 0, 190, 86, 91, 96, 64, 82, 145, 130,
-    82, 96, 32, 129, 132, 1, 129, 1, 146, 144, 129, 1, 135, 132, 17, 21, 97, 1, 107, 87,
-    95, 95, 253, 91, 96, 32, 133, 1, 148, 80, 91, 131, 133, 16, 21, 97, 1, 142, 87, 132,
-    81, 128, 130, 82, 96, 32, 149, 134, 1, 149, 144, 147, 80, 1, 97, 1, 114, 86, 91, 80,
-    150, 149, 80, 80, 80, 80, 80, 80, 86, 91, 99, 78, 72, 123, 113, 96, 224, 27, 95, 82,
-    96, 50, 96, 4, 82, 96, 36, 95, 253, 91, 97, 7, 134, 128, 97, 1, 186, 95, 57, 95,
-    243, 254
-  ]⟩
+/-- The genuine solc constructor code (creation code minus the embedded runtime + metadata): the
+    bytes of `creation.hex`, listed with their disassembly in `CreationBytecode.lean`. -/
+abbrev ballotCtorPrefix : ByteArray := ballotCreationBytecode
 
 /-- Full creation/initcode: real constructor prefix followed by the deployed runtime. -/
 def ballotInitcode : ByteArray := ballotCtorPrefix ++ ballotBytecode
 
-theorem ballotCtorPrefix_size : ballotCtorPrefix.size = 442 := by native_decide
+theorem ballotCtorPrefix_size : ballotCtorPrefix.size = 442 := by decide +kernel
 
-theorem ballotBytecode_size : ballotBytecode.size = 1926 := by native_decide
+theorem ballotBytecode_size : ballotBytecode.size = 1926 := by decide +kernel
 
-theorem ballotInitcode_size : ballotInitcode.size = 2368 := by native_decide
+theorem ballotInitcode_size : ballotInitcode.size = 2368 := by
+  rw [ballotInitcode, ByteArray.size_append, ballotCtorPrefix_size, ballotBytecode_size]
 
 /-- The constructor copies the embedded runtime window — which is *exactly* `ballotBytecode`. -/
 theorem ballotInitcode_runtime_window :
-    ballotInitcode.extract 442 (442 + 1926) = ballotBytecode := by native_decide
+    ballotInitcode.extract 442 (442 + 1926) = ballotBytecode := by
+  unfold ballotInitcode
+  exact extract_append_right' ballotCtorPrefix ballotBytecode 442 (442 + 1926)
+    ballotCtorPrefix_size.symm (by rw [ballotCtorPrefix_size, ballotBytecode_size])
 
-/-! ## Decode automation for the symbolic argument tail
-
-`I.code` is `ballotInitcode ++ argBytes` where `argBytes` is the (symbolic) ABI-encoded constructor
-argument.  Every instruction lives in the concrete `ballotInitcode` prefix (`pc < 442`), so each
-`decode (ballotInitcode ++ argBytes) pc` is tail-independent and reduces to a concrete
-`decode ballotInitcode pc`.  The `ctor_decode` tactic discharges these decode obligations inside
-`evm_run … with [raw … (by ctor_decode) …]` steps. -/
-
-theorem ballotInitcode_decode_append (tail : ByteArray) (pc : UInt256) (hpc : pc.toNat < 442) :
-    decode (ballotInitcode ++ tail) pc = decode ballotInitcode pc :=
-  Reasoning.Theory.decode_append_left_window ballotInitcode tail pc
-    (by rw [ballotInitcode_size]; omega) (by rw [ballotInitcode_size]; norm_num)
-
-/-- Discharge `decode (ballotInitcode ++ argBytes) ⟨pc⟩ = op` for a concrete `pc < 442`. -/
-macro "ctor_decode" : tactic =>
-  `(tactic| (rw [ballotInitcode_decode_append _ _ (by decide)]; native_decide))
-
-/-- Discharge `(D_J (ballotInitcode ++ argBytes) 0).contains ⟨pc⟩ = true` for an in-prefix
-    `JUMPDEST`: the destination is valid in the concrete `ballotInitcode` and survives the symbolic
-    argument tail via `D_J_contains_append_left`. -/
-macro "ctor_jd" : tactic =>
-  `(tactic| (apply Reasoning.Theory.D_J_contains_append_left; unfold ballotInitcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel))
-
-/-- Smoke test: the callvalue-guard target (`pc 15`) and the decoder entry (`pc 0xd2`) are valid
-    jump destinations regardless of the appended argument bytes. -/
-example (tail : ByteArray) : (D_J (ballotInitcode ++ tail) 0).contains ⟨15⟩ = true := by ctor_jd
-
-example (tail : ByteArray) : (D_J (ballotInitcode ++ tail) 0).contains ⟨210⟩ = true := by ctor_jd
-
-open Lean in
-/-- `ctor_run` mirrors `evm_run` but discharges the decode obligation with `ctor_decode` (which
-    handles the symbolic argument tail) instead of `native_decide`.  Identical threading otherwise. -/
-macro "ctor_run " base:term " with " "[" steps:evmStep,* "]" : term => do
-  let mut acc := base
-  for s in steps.getElems do
-    match s with
-    | `(evmStep| raw $op:ident $args*) =>
-        acc ← `($(acc).$op $args*)
-    | `(evmStep| $op:ident $args*) =>
-        match op.getId with
-        | `jump    => acc ← `($(acc).jump (by ctor_decode) $(args[0]!) (by evm_ov))
-        | `jumpiT  => acc ← `($(acc).jumpiT (by ctor_decode) $(args[0]!) $(args[1]!) (by evm_ov))
-        | `jumpiNT => acc ← `($(acc).jumpiNT (by ctor_decode) $(args[0]!) (by evm_ov))
-        | _        => acc ← `($(acc).$op $args* (by ctor_decode) (by evm_ov))
-    | _ => Macro.throwUnsupported
-  return acc
-
-/-- Smoke test: the decode of the very first instruction (`PUSH1 0x80`) and the first `CODECOPY`
-    resolve regardless of the appended argument bytes. -/
-example (tail : ByteArray) :
-    decode (ballotInitcode ++ tail) ⟨0⟩ = some (.Push .PUSH1, some (⟨128⟩, 1)) := by ctor_decode
-
-example (tail : ByteArray) :
-    decode (ballotInitcode ++ tail) ⟨30⟩ = some (.CODECOPY, .none) := by ctor_decode
+/-- The initcode followed by the constructor arguments, as the generated creation-block summaries
+    (`CreationBlocks_*.lean`, over `ballotCreationBytecode ++ tail`) take it. -/
+theorem ballotInitcode_append (tail : ByteArray) :
+    ballotInitcode ++ tail = ballotCreationBytecode ++ (ballotBytecode ++ tail) :=
+  ByteArray.append_assoc
 
 /-! ## Deployment shape
 
@@ -192,7 +129,7 @@ def ballotDecoderMem (argBytes : ByteArray) : ByteArray :=
   (⟨128⟩ + ballotArgLen argBytes).toByteArray.write 0
     ((ballotInitcode ++ argBytes).write 2368 solcFreePtrMem 128 (ballotArgLen argBytes).toNat) 64 32
 
-set_option maxHeartbeats 2000000 in
+open ballotCreationBlocks in
 /-- The genuine solc prologue drives from `initState` (pc 0) to the ABI-decoder entry (pc 210),
     provided the creation message carries no value (`weiValue = 0`; the non-payable guard reverts
     otherwise). -/
@@ -203,45 +140,22 @@ theorem ballotReachDecoder
     ∃ k C, RD fork (ballotInitcode ++ argBytes) I g (initState σ g A I) ⟨210⟩
       [⟨128⟩, ⟨128⟩ + ballotArgLen argBytes, ⟨46⟩]
       (ballotDecoderMem argBytes) (ballotDecoderAW argBytes) ByteArray.empty σ k C := by
-  simp only [ballotDecoderMem, ballotDecoderAW, ballotArgLen]
   have rd0 : RD fork (ballotInitcode ++ argBytes) I g (initState σ g A I) ⟨0⟩ []
       ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
     RD.initState hcode
-  set code := ballotInitcode ++ argBytes with hcodeDef
-  have h128 : ((⟨128⟩ : UInt256)).toNat = 128 := by decide
-  have h64 : ((⟨64⟩ : UInt256)).toNat = 64 := by decide
-  set aL := ((UInt256.ofNat code.size).sub ⟨2368⟩).toNat with haL
-  have rd30 := ctor_run rd0 with [
-    push1 ⟨128⟩, push1 ⟨64⟩,
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) (by ctor_decode) mem_cost
-      (by rw [h64]; rfl) (by decide) (by evm_ov),
-    callvalue, dup1, iszero, push2 ⟨15⟩,
-    jumpiT (by rw [hwv]; decide) (by ctor_jd),
-    jumpdest, pop, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by ctor_decode) mem_cost solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push2 ⟨2368⟩, codesize, sub, dup1, push2 ⟨2368⟩, dup4,
-    raw codecopy
-      (Cₘ (UInt256.ofNat (MachineState.M (UInt256.ofNat 3).toNat 128 aL)) - Cₘ (UInt256.ofNat 3))
-      (code.write 2368 solcFreePtrMem 128 aL)
-      (UInt256.ofNat (MachineState.M (UInt256.ofNat 3).toNat 128 aL))
-      (by ctor_decode)
-      (by simpa only [M, h128, haL])
-      rfl (by rw [h128]) (by evm_ov) ]
-  set AW1 := UInt256.ofNat (MachineState.M (UInt256.ofNat 3).toNat 128 aL) with hAW1
-  have rd45 := ctor_run rd30 with [
-    dup2, add, push1 ⟨64⟩, dup2, swap1,
-    raw mstore
-      (Cₘ (UInt256.ofNat (MachineState.M AW1.toNat 64 32)) - Cₘ AW1)
-      ((⟨128⟩ + ((UInt256.ofNat code.size).sub ⟨2368⟩)).toByteArray.write 0
-        (code.write 2368 solcFreePtrMem 128 aL) 64 32)
-      (UInt256.ofNat (MachineState.M AW1.toNat 64 32))
-      (by ctor_decode)
-      (by simpa only [M, h64,
-        show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-      (by rw [h64]) (by rw [h64]) (by evm_ov),
-    push2 ⟨46⟩, swap2, push2 ⟨210⟩, jump (by ctor_jd) ]
-  exact ⟨_, _, rd45⟩
+  rw [ballotInitcode_append] at rd0
+  have r := ballotCreation_block_15 (by rd_stack)
+    (ballotCreation_block_0_taken (by rd_stack) (by rw [hwv]; decide) rd0)
+  simp only [rd_block] at r
+  have hfp : (UInt256.ofNat 128).toByteArray.write 0 ByteArray.empty (UInt256.ofNat 64).toNat 32
+      = solcFreePtrMem := rfl
+  rw [hfp, ballot_memLoad64_solcFreePtrMem] at r
+  have h3 : M (M (UInt256.ofNat 0) (UInt256.ofNat 64) ⟨32⟩) (UInt256.ofNat 64) ⟨32⟩
+      = UInt256.ofNat 3 := by decide
+  rw [h3] at r
+  unfold ballotDecoderMem ballotDecoderAW ballotArgLen
+  rw [ballotInitcode_append]
+  exact ⟨_, _, r.ballotCast rfl rfl rfl rfl⟩
 
 /-! ## Decoder memory — clean characterization
 
@@ -500,7 +414,7 @@ theorem ballotDecoderValid2 (argBytes : ByteArray)
   rw [hlit, sgt_lit_one (by decide) (by rw [hde]; omega) (by rw [hde]; omega)]
   decide
 
-set_option maxHeartbeats 8000000 in
+open ballotCreationBlocks in
 /-- **Decoder validations** (pc `0xd2 → 0x120`): drives the four `bytes32[]` ABI bounds checks
     (length-available `SLT`, offset `≤ 2^64-1`, data-room `SGT`, length `≤ 2^64-1`), reading the
     offset (`0x20`) and length (`n`) words out of the copied calldata.  All four guard `JUMPI`s are
@@ -523,39 +437,31 @@ theorem ballotDecoderValidations
   have h255' : argBytes.size < 2 ^ 255 := by
     have : (2:ℕ) ^ 255 - 128 < 2 ^ 255 := by norm_num
     omega
-  have rd := ctor_run rd210 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨0xe2⟩,
-    jumpiT (ballotDecoderValid1 argBytes hszH h64 h255') (by ctor_jd),
-    jumpdest, dup2,
-    raw mload 0 (UInt256.ofNat 32) (ballotDecoderAW argBytes) (by ctor_decode)
-      (by
-        simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, show (⟨128⟩:UInt256).toNat = 128 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 128 (by omega), u256_ofNat_toNat,
-          Nat.sub_self])
-      (mloadWordValue_of_readWithPadding
-        (by rw [ballotDecoderMem_size argBytes hszH hpos]; show 128 < 128 + argBytes.size; omega)
-        (ballotDecoderOffsetRead argBytes (ABI.natBytes n ++ elemBytes) hstruct hszH hpos))
-      (by rw [show (⟨128⟩:UInt256).toNat = 128 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 128 (by omega), u256_ofNat_toNat])
-      (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨0x40⟩, shl, sub, dup2, gt, iszero, push2 ⟨0xf7⟩,
-    jumpiT decoderValidOff (by ctor_jd),
-    jumpdest, dup3, add, push1 ⟨0x1f⟩, dup2, add, dup5, sgt, push2 ⟨0x107⟩,
-    jumpiT (ballotDecoderValid2 argBytes hszH h64 h255) (by ctor_jd),
-    jumpdest, dup1,
-    raw mload 0 (UInt256.ofNat n) (ballotDecoderAW argBytes) (by ctor_decode)
-      (by
-        simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, arrayHead_toNat,
-          ballotDecoderAW_mloadStable argBytes hszH h64 160 (by omega), u256_ofNat_toNat,
-          Nat.sub_self])
-      (mloadWordValue_of_readWithPadding
-        (by rw [ballotDecoderMem_size argBytes hszH hpos, arrayHead_toNat]; omega)
-        (by rw [arrayHead_toNat]; exact ballotDecoderLengthRead argBytes n elemBytes hstruct hszH hpos))
-      (by rw [arrayHead_toNat, ballotDecoderAW_mloadStable argBytes hszH h64 160 (by omega), u256_ofNat_toNat])
-      (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨0x40⟩, shl, sub, dup2, gt, iszero, push2 ⟨0x120⟩,
-    jumpiT (decoderValidLen n hn) (by ctor_jd) ]
-  exact ⟨_, _, rd⟩
+  have hoff : memLoad ⟨128⟩ (ballotDecoderMem argBytes) = UInt256.ofNat 32 :=
+    mloadWordValue_of_readWithPadding
+      (by rw [ballotDecoderMem_size argBytes hszH hpos]; show 128 < 128 + argBytes.size; omega)
+      (ballotDecoderOffsetRead argBytes (ABI.natBytes n ++ elemBytes) hstruct hszH hpos)
+  have hlen : memLoad (⟨128⟩ + UInt256.ofNat 32) (ballotDecoderMem argBytes) = UInt256.ofNat n :=
+    mloadWordValue_of_readWithPadding
+      (by rw [ballotDecoderMem_size argBytes hszH hpos, arrayHead_toNat]; omega)
+      (by rw [arrayHead_toNat]; exact ballotDecoderLengthRead argBytes n elemBytes hstruct hszH hpos)
+  have haw1 : M (ballotDecoderAW argBytes) ⟨128⟩ ⟨32⟩ = ballotDecoderAW argBytes := by
+    rw [M, show (⟨128⟩ : UInt256).toNat = 128 from by decide, show (⟨32⟩ : UInt256).toNat = 32 from by decide,
+      ballotDecoderAW_mloadStable argBytes hszH h64 128 (by omega), u256_ofNat_toNat]
+  have haw2 : M (ballotDecoderAW argBytes) (⟨128⟩ + UInt256.ofNat 32) ⟨32⟩
+      = ballotDecoderAW argBytes := by
+    rw [M, arrayHead_toNat, show (⟨32⟩ : UInt256).toNat = 32 from by decide,
+      ballotDecoderAW_mloadStable argBytes hszH h64 160 (by omega), u256_ofNat_toNat]
+  rw [ballotInitcode_append] at rd210 ⊢
+  have r1 := ballotCreation_block_226_taken (by rd_stack)
+    (by rw [hoff]; exact decoderValidOff)
+    (ballotCreation_block_210_taken (by rd_stack) (ballotDecoderValid1 argBytes hszH h64 h255') rd210)
+  simp only [rd_block, hoff, haw1] at r1
+  have r2 := ballotCreation_block_263_taken (by rd_stack)
+    (by rw [hlen]; exact decoderValidLen n hn)
+    (ballotCreation_block_247_taken (by rd_stack) (ballotDecoderValid2 argBytes hszH h64 h255) r1)
+  simp only [rd_block, hlen, haw2] at r2
+  exact ⟨_, _, r2⟩
 
 /-! ### Allocation segment support (pc `0x120 → 0x172`)
 
@@ -685,8 +591,7 @@ def ballotAllocMem (argBytes : ByteArray) (n : ℕ) (fp : UInt256) : ByteArray :
       0 (ballotDecoderMem argBytes) 64 32)
     fp.toNat 32
 
-set_option maxRecDepth 10000 in
-set_option maxHeartbeats 12000000 in
+open ballotCreationBlocks in
 /-- **Allocation** (pc `0x120 → 0x172`): from the decoder-validations exit, drives the array allocation
     to the copy-loop header.  All four arithmetic guards (the two overflow `OR` checks and the data-fits
     `GT`) are taken; memory becomes `ballotAllocMem` and active-words grow to `7 + n`.  The free pointer
@@ -709,66 +614,37 @@ theorem ballotDecoderAlloc
         ⟨128⟩ + UInt256.ofNat 32 + ⟨32⟩, ⟨0⟩, ⟨128⟩, ⟨128⟩ + ballotArgLen argBytes, ⟨46⟩]
       (ballotAllocMem argBytes n fp) (UInt256.ofNat (7 + n)) ByteArray.empty σ k' C' := by
   have hpos : 0 < argBytes.size := by omega
-  -- part 1: freeptr MLOAD (abstract fp) + rounded-size computation through the AND
-  have rd1 := ctor_run rd288 with [
-    jumpdest, push1 ⟨0x40⟩,
-    raw mload 0 fp (ballotDecoderAW argBytes) (by ctor_decode)
-      (by
-        simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, show (⟨64⟩:UInt256).toNat = 64 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 64 (by omega), u256_ofNat_toNat,
-          Nat.sub_self])
-      (mloadWordValue_of_readWithPadding
-        (by rw [ballotDecoderMem_size argBytes hszH hpos]; show 64 < 128 + argBytes.size; omega)
-        (show (ballotDecoderMem argBytes).readWithPadding (⟨64⟩ : UInt256).toNat 32
-            = UInt256.toByteArray fp by
-          rw [hfp, show (⟨64⟩ : UInt256).toNat = 64 from by decide]
-          exact ballotDecoderFreeptrRead argBytes hszH hpos))
-      (by rw [show (⟨64⟩:UInt256).toNat = 64 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 64 (by omega), u256_ofNat_toNat])
-      (by evm_ov),
-    push1 ⟨5⟩, dup3, swap1, shl, swap1, push1 ⟨63⟩, dup3, add, push1 ⟨31⟩, not, and ]
-  -- part 2: newFP + overflow check
-  have rd2 := ctor_run rd1 with [
-    dup2, add,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨0x40⟩, shl, sub, dup2, gt, dup3, dup3, lt, or, iszero, push2 ⟨0x14e⟩,
-    jumpiT (by rw [hfp]; exact ballotAllocOverflow n elemBytes argBytes hstruct helems hszH h64 hn64)
-      (by ctor_jd) ]
-  -- part 3: MSTORE M[0x40] := newFP  (aw stable)
-  have rd3 := ctor_run rd2 with [
-    jumpdest, push1 ⟨0x40⟩,
-    raw mstore 0
-      ((fp + UInt256.land (UInt256.lnot ⟨31⟩) (UInt256.shiftLeft (UInt256.ofNat n) ⟨5⟩ + ⟨63⟩)).toByteArray.write
-        0 (ballotDecoderMem argBytes) 64 32)
-      (ballotDecoderAW argBytes) (by ctor_decode)
-      (by simp only [M, show (⟨64⟩:UInt256).toNat = 64 from by decide,
-          show (⟨32⟩:UInt256).toNat = 32 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 64 (by omega), u256_ofNat_toNat, Nat.sub_self])
-      (by rfl)
-      (by rw [show (⟨64⟩:UInt256).toNat = 64 from by decide,
-          ballotDecoderAW_mloadStable argBytes hszH h64 64 (by omega), u256_ofNat_toNat])
-      (by evm_ov) ]
-  -- part 4: MSTORE M[fp] := n  (aw grows 6+n → 7+n)
-  have rd4 := ctor_run rd3 with [
-    swap2, dup3,
-    raw mstore
-      (Cₘ (UInt256.ofNat (MachineState.M (ballotDecoderAW argBytes).toNat fp.toNat 32))
-        - Cₘ (ballotDecoderAW argBytes))
-      ((UInt256.ofNat n).toByteArray.write 0
-        ((fp + UInt256.land (UInt256.lnot ⟨31⟩) (UInt256.shiftLeft (UInt256.ofNat n) ⟨5⟩ + ⟨63⟩)).toByteArray.write
-          0 (ballotDecoderMem argBytes) 64 32)
-        fp.toNat 32)
-      (UInt256.ofNat (7 + n)) (by ctor_decode)
-      (by rfl)
-      (by rfl)
-      (by rw [hfp, ballotAllocAW n elemBytes argBytes hstruct helems hszH h64])
-      (by evm_ov) ]
-  -- part 5: array-head/srcEnd computation + data-fits check → loop header 0x172
-  have rd5 := ctor_run rd4 with [
-    push1 ⟨0x20⟩, dup2, dup5, add, dup2, add, swap3, swap1, dup2, add, dup8, dup5, gt, iszero,
-    push2 ⟨0x16b⟩,
-    jumpiT (ballotAllocDataFits n elemBytes argBytes hstruct helems hszH h64 hn64) (by ctor_jd),
-    jumpdest, push1 ⟨0x20⟩, dup6, add, swap5, pop ]
-  exact ⟨_, _, rd5⟩
+  have hfpRead : memLoad (UInt256.ofNat 64) (ballotDecoderMem argBytes) = fp :=
+    mloadWordValue_of_readWithPadding
+      (by rw [ballotDecoderMem_size argBytes hszH hpos]; show 64 < 128 + argBytes.size; omega)
+      (show (ballotDecoderMem argBytes).readWithPadding (UInt256.ofNat 64).toNat 32
+          = UInt256.toByteArray fp by
+        rw [hfp, show (UInt256.ofNat 64).toNat = 64 from rfl]
+        exact ballotDecoderFreeptrRead argBytes hszH hpos)
+  have haw1 : M (ballotDecoderAW argBytes) (UInt256.ofNat 64) ⟨32⟩ = ballotDecoderAW argBytes := by
+    rw [M, show (UInt256.ofNat 64).toNat = 64 from rfl, show (⟨32⟩ : UInt256).toNat = 32 from rfl,
+      ballotDecoderAW_mloadStable argBytes hszH h64 64 (by omega), u256_ofNat_toNat]
+  have haw2 : M (ballotDecoderAW argBytes) fp ⟨32⟩ = UInt256.ofNat (7 + n) := by
+    rw [M, show (⟨32⟩ : UInt256).toNat = 32 from rfl, hfp,
+      ballotAllocAW n elemBytes argBytes hstruct helems hszH h64]
+  rw [ballotInitcode_append] at rd288 ⊢
+  have r1 := ballotCreation_block_288_taken (by rd_stack)
+    (by rw [hfpRead, hfp]; exact ballotAllocOverflow n elemBytes argBytes hstruct helems hszH h64 hn64)
+    rd288
+  simp only [rd_block, hfpRead, haw1] at r1
+  have r2 := ballotCreation_block_334_taken (by rd_stack)
+    (ballotAllocDataFits n elemBytes argBytes hstruct helems hszH h64 hn64) r1
+  simp only [rd_block, haw1, haw2] at r2
+  have r3 := ballotCreation_block_363 (by rd_stack) r2
+  simp only [rd_block] at r3
+  have l32 : UInt256.ofNat 32 = ⟨32⟩ := by decide
+  have l31 : UInt256.ofNat 31 = ⟨31⟩ := by decide
+  have l5 : UInt256.ofNat 5 = ⟨5⟩ := by decide
+  have l63 : UInt256.ofNat 63 = ⟨63⟩ := by decide
+  have l64 : (UInt256.ofNat 64).toNat = 64 := by decide
+  refine ⟨_, _, r3.ballotCast ?_ ?_ rfl rfl⟩
+  · simp only [l32]
+  · unfold ballotAllocMem; simp only [l31, l5, l63, l64]
 
 /-! ### Copy loop (pc `0x172 → 0x18e`) — memory foundation
 
@@ -848,7 +724,7 @@ theorem ballotAllocMem_size (n : ℕ) (elemBytes : List UInt8) (argBytes : ByteA
   omega
 
 set_option maxRecDepth 10000
-set_option maxHeartbeats 8000000 in
+open ballotCreationBlocks in
 theorem ballotDecoderCopyLoop
     {σ : AccountMap} {A : Substate} {I : ExecutionEnv} {g : Sat256}
     {k C : ℕ} (n : ℕ) (elemBytes : List UInt8) (argBytes : ByteArray)
@@ -909,10 +785,8 @@ theorem ballotDecoderCopyLoop
     dsimp only [stk, stateMem, stateAw] at hh
     have hltz : UInt256.lt a.src srcEnd = ⟨0⟩ := by
       apply ult_zero; rw [hsrcEndNat, hsrc]; omega
-    have res := ctor_run hh with [
-      jumpdest, dup4, dup6, lt, iszero, push2 ⟨0x18e⟩,
-      jumpiT (by rw [hltz]; decide) (by ctor_jd) ]
-    exact ⟨_, _, res⟩
+    rw [ballotInitcode_append] at hh ⊢
+    exact ⟨_, _, ballotCreation_block_370_taken (by rd_stack) (by rw [hltz]; decide) hh⟩
   have hbody : ∀ v a, Inv (v + 1) a → ∀ kk CC,
       RD fork (ballotInitcode ++ argBytes) I g (initState σ g A I) ⟨370⟩
         (stk a) (stateMem a) (stateAw a) ByteArray.empty σ kk CC →
@@ -939,28 +813,17 @@ theorem ballotDecoderCopyLoop
         Nat.mod_eq_of_lt (by omega)] at hge'
       omega
     have hdmend : a.dst.toNat = a.mem.size := by rw [hdst, hsize]
-    have res := ctor_run hh with [
-      jumpdest, dup4, dup6, lt, iszero, push2 ⟨0x18e⟩,
-      jumpiNT (by rw [hlt1]; decide),
-      dup5,
-      raw mload 0 (srcWords a.i) (UInt256.ofNat (7 + n + a.i)) (by ctor_decode)
-        (by
-          simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, hsrc, hawN, m_copy_stable, Nat.sub_self])
-        (mloadWordValue_of_readWithPadding hsrcLt hread)
-        (by rw [hawN, hsrc, m_copy_stable])
-        (by evm_ov),
-      dup1, dup3,
-      raw mstore
-        (Cₘ (UInt256.ofNat (MachineState.M (UInt256.ofNat (7 + n + a.i)).toNat a.dst.toNat 32))
-          - Cₘ (UInt256.ofNat (7 + n + a.i)))
-        ((UInt256.toByteArray (srcWords a.i)).write 0 a.mem a.dst.toNat 32)
-        (UInt256.ofNat (7 + n + a.i + 1)) (by ctor_decode)
-        (by rfl)
-        (by rfl)
-        (by rw [hawN, hdst, m_copy_grow]; congr 1; omega)
-        (by evm_ov),
-      push1 ⟨0x20⟩, swap6, dup7, add, swap6, swap1, swap4, pop, add, push2 ⟨0x172⟩,
-      jump (by ctor_jd) ]
+    rw [ballotInitcode_append] at hh
+    have hm : memLoad a.src a.mem = srcWords a.i := mloadWordValue_of_readWithPadding hsrcLt hread
+    have haw1 : M (UInt256.ofNat (7 + n + a.i)) a.src ⟨32⟩ = UInt256.ofNat (7 + n + a.i) := by
+      rw [M, hawN, hsrc, show (⟨32⟩ : UInt256).toNat = 32 from rfl, m_copy_stable]
+    have haw2 : M (UInt256.ofNat (7 + n + a.i)) a.dst ⟨32⟩ = UInt256.ofNat (7 + n + a.i + 1) := by
+      rw [M, hawN, hdst, show (⟨32⟩ : UInt256).toNat = 32 from rfl, m_copy_grow]; congr 1; omega
+    have res := ballotCreation_block_379 (by rd_stack)
+      (ballotCreation_block_370_fallthrough (by rd_stack) (by rw [hlt1]; decide) hh)
+    simp only [rd_block, hm, haw1, haw2] at res
+    have l32 : UInt256.ofNat 32 = ⟨32⟩ := by decide
+    simp only [l32] at res
     set a' : CopyState := ⟨⟨32⟩ + a.dst, ⟨32⟩ + a.src, srcWords a.i,
       (UInt256.toByteArray (srcWords a.i)).write 0 a.mem a.dst.toNat 32, a.i + 1⟩ with ha'
     have hInvA' : Inv v a' := by
@@ -999,7 +862,7 @@ theorem ballotDecoderCopyLoop
     obtain ⟨k', C', res'⟩ :
         ∃ k' C', RD fork (ballotInitcode ++ argBytes) I g (initState σ g A I) ⟨370⟩
           (stk a') (stateMem a') (stateAw a') ByteArray.empty σ k' C' :=
-      ⟨_, _, by dsimp only [stk, stateMem, stateAw, a']; exact res⟩
+      ⟨_, _, by dsimp only [stk, stateMem, stateAw, a']; rw [ballotInitcode_append]; exact res⟩
     exact ⟨a', k', C', hInvA', res'⟩
   obtain ⟨a', k', C', hInvF, hrdF⟩ :=
     RD.whileLoopCarry (code := ballotInitcode ++ argBytes) (ee := I) (g := g)
@@ -1031,6 +894,7 @@ theorem ballotDecoderCopyLoop
   · intro j hj; exact hdstR' j (by rw [hin]; exact hj)
   · dsimp only [exitStk, stateMem, stateAw] at hrdF; rw [hin] at hrdF; exact hrdF
 
+open ballotCreationBlocks in
 /-- Cleanup (pc `0x18e → 0x2e`): pop/swap the loop scratch off the stack and JUMP to the body entry. -/
 theorem ballotDecoderCleanup
     {σ : AccountMap} {A : Substate} {I : ExecutionEnv} {g : Sat256}
@@ -1041,9 +905,8 @@ theorem ballotDecoderCleanup
       memv awv ByteArray.empty σ k C) :
     ∃ k' C', RD fork (ballotInitcode ++ argBytes) I g (initState σ g A I) ⟨46⟩
       [fp] memv awv ByteArray.empty σ k' C' := by
-  have res := ctor_run h with [
-    jumpdest, pop, swap7, swap6, pop, pop, pop, pop, pop, pop, jump (by ctor_jd) ]
-  exact ⟨_, _, res⟩
+  rw [ballotInitcode_append] at h ⊢
+  exact ⟨_, _, ballotCreation_block_398 (by rd_stack) (by decide +kernel) h⟩
 
 /-- Compose the constructor prologue and ABI decoder: after validating and materializing the
     `bytes32[]` constructor argument, execution returns to the constructor body entry at pc `0x2e`
@@ -1116,7 +979,7 @@ def ballotCtorPreludeMap (σ : AccountMap) (I : ExecutionEnv)
     (sstoreAccountMap I.codeOwner σ ⟨0⟩ (ballotCtorChairWord σ I))
     (ballotCtorVoterSlot I mem) ⟨1⟩
 
-set_option maxHeartbeats 2000000 in
+open ballotCreationBlocks in
 /-- The constructor body prefix writes `chairperson` and `voters[chairperson].weight`, then reaches
     the proposal loop header at pc `0x50`. -/
 theorem ballotConstructorPrelude
@@ -1131,7 +994,6 @@ theorem ballotConstructorPrelude
       (initState σ g A I) ⟨80⟩ [⟨0⟩, fp]
       (ballotCtorScratchMem I mem) (UInt256.ofNat (7 + n + n)) ByteArray.empty
       (ballotCtorPreludeMap σ I mem) k' C' := by
-  have hnSmall : n < 2 ^ 64 := by omega
   have hawLt : 7 + n + n < UInt256.size := by
     unfold UInt256.size
     omega
@@ -1143,66 +1005,30 @@ theorem ballotConstructorPrelude
     unfold MachineState.M; simp only []; omega
   have hM64 : MachineState.M (7 + n + n) 0 64 = 7 + n + n := by
     unfold MachineState.M; simp only []; omega
-  have hM0w :
-      MachineState.M (7 + n + n) ({ val := 0 } : UInt256).toNat 32 = 7 + n + n := by
-    simpa using hM0
-  have hM32w :
-      MachineState.M (7 + n + n) ({ val := 32 } : UInt256).toNat 32 = 7 + n + n := by
-    simpa using! hM32
-  have hM64w :
-      MachineState.M (7 + n + n) ({ val := 0 } : UInt256).toNat ({ val := 64 } : UInt256).toNat =
-        7 + n + n := by
-    simpa using! hM64
-  obtain ⟨k52, C52, rd52⟩ :=
-    (ctor_run h with [
-      jumpdest, push0, dup1 ]).sload (by ctor_decode) (by evm_ov)
-  have rd65 := ctor_run rd52 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨0xa0⟩, shl, sub, not, and, caller, swap1, dup2 ]
-  have rd66 := RD.or rd65 (by ctor_decode) (by evm_ov)
-  have rd67 := ctor_run rd66 with [dup3]
+  have haw : M (M (M (UInt256.ofNat (7 + n + n)) ⟨0⟩ ⟨32⟩) (UInt256.ofNat 32) ⟨32⟩) ⟨0⟩
+      (UInt256.ofNat 64) = UInt256.ofNat (7 + n + n) := by
+    simp only [M, show (⟨0⟩ : UInt256).toNat = 0 from rfl, show (⟨32⟩ : UInt256).toNat = 32 from rfl,
+      show (UInt256.ofNat 32).toNat = 32 from rfl, show (UInt256.ofNat 64).toNat = 64 from rfl,
+      hawN, hM0, hM32, hM64]
+  have hmem : (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.ofNat I.source.val).toByteArray.write 0 mem (⟨0⟩ : UInt256).toNat 32)
+      (UInt256.ofNat 32).toNat 32 = ballotCtorScratchMem I mem := rfl
+  have hslot : keccakWord ⟨0⟩ (UInt256.ofNat 64) (ballotCtorScratchMem I mem) =
+      ballotCtorVoterSlot I mem := rfl
   have hchair :
-      UInt256.lor (ballotSourceWord I)
+      UInt256.lor (UInt256.ofNat I.source.val)
           (UInt256.land
-            (UInt256.lnot (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩))
-            (ballotStorageWord σ I ⟨0⟩)) =
+            (UInt256.lnot (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+              (UInt256.ofNat 1)))
+            (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+              (fun ac => ac.storage.getD (⟨0⟩ : UInt256) (⟨0⟩ : UInt256)))) =
         ballotCtorChairWord σ I := by
-    have hmask :
-        UInt256.lnot (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩) =
-          UInt256.lnot solcAddrMask := by
-      decide
+    rw [ballot_addrMask]
     unfold ballotCtorChairWord
-    rw [hmask, u256_land_comm, u256_lor_comm]
-  obtain ⟨k66, C66, rd66⟩ :=
-    rd67.sstore hperm (by ctor_decode) (by evm_ov)
-  have rd68 := ctor_run rd66 with [
-    dup2,
-    raw mstore 0 ((UInt256.toByteArray (ballotSourceWord I)).write 0 mem 0 32)
-      (UInt256.ofNat (7 + n + n)) (by ctor_decode)
-        (by simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide,
-          hawN, hM0w, Nat.sub_self])
-        (by rfl)
-        (by rw [hawN, hM0w])
-        (by evm_ov),
-      push1 ⟨1⟩, push1 ⟨0x20⟩, dup2, swap1 ]
-  have rd75 := ctor_run rd68 with [
-    raw mstore 0 (ballotCtorScratchMem I mem) (UInt256.ofNat (7 + n + n)) (by ctor_decode)
-      (by simp only [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide,
-            hawN, hM32, Nat.sub_self])
-        (by rfl)
-        (by rw [hawN, hM32w])
-        (by evm_ov),
-      push1 ⟨0x40⟩, dup3 ]
-  have rd79 := ctor_run rd75 with [
-    raw keccak256 0 (ballotCtorVoterSlot I mem) (UInt256.ofNat (7 + n + n)) (by ctor_decode)
-        (by simp only [M, hawN, hM64w, Nat.sub_self])
-        (by rfl)
-        (by rw [hawN, hM64w])
-        (by evm_ov) ]
-  obtain ⟨k80, C80, rd80⟩ := rd79.sstore hperm (by ctor_decode) (by evm_ov)
-  have hchairRaw := hchair
-  simp [-Std.ExtTreeMap.get?_eq_getElem?, ballotStorageWord, ballotSourceWord] at hchairRaw
-  rw [hchairRaw] at rd80
-  simpa [ballotCtorPreludeMap, ballotCtorVoterSlot, ballotCtorScratchMem,
-    ballotSourceWord] using ⟨k80, C80, rd80⟩
+    rw [u256_land_comm, u256_lor_comm]; rfl
+  rw [ballotInitcode_append] at h ⊢
+  obtain ⟨_, _, r⟩ := ballotCreation_block_46 (by rd_stack) hperm h
+  simp only [rd_block, hmem, hslot, haw, hchair] at r
+  exact ⟨_, _, r⟩
 
 end Ballot

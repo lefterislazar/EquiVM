@@ -463,40 +463,12 @@ theorem giveRightKeyMem_read0 (voter : UInt256) :
         change (UInt256.toByteArray voter).size ≤ 32
         rw [toByteArray_size])]
 
-theorem giveRightKeyMem_read64 (voter : UInt256) :
-    (giveRightKeyMem voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightKeyMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-      (by rw [solcFreePtrMem_size]; omega) (by omega)
-      (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
-
 theorem giveRightHashMem_read0 (voter : UInt256) :
     (giveRightHashMem voter).readWithPadding 0 32 = UInt256.toByteArray voter := by
   unfold giveRightHashMem
   rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
       (by rw [giveRightKeyMem_size]; omega) (by omega),
     giveRightKeyMem_read0]
-
-theorem giveRightHashMem_read32 (voter : UInt256) :
-    (giveRightHashMem voter).readWithPadding 32 32 = UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold giveRightHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by rw [giveRightKeyMem_size]; omega),
-    show (UInt256.toByteArray (⟨1⟩ : UInt256)).extract 0 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) from by
-        apply ByteArray.ext
-        rw [ByteArray.data_extract]
-        exact Array.extract_eq_self_of_le (by
-          change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-          rw [toByteArray_size])]
-
-theorem giveRightHashMem_read64 (voter : UInt256) :
-    (giveRightHashMem voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightHashMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-      (by rw [giveRightKeyMem_size]; omega) (by omega)
-      (by rw [giveRightKeyMem_size]),
-    giveRightKeyMem_read64]
 
 theorem giveRightHashMem_writeKey (voter : UInt256) :
     (UInt256.toByteArray voter).write 0 (giveRightHashMem voter) 0 32 =
@@ -608,15 +580,6 @@ theorem giveRightHashMem_writeBase (voter : UInt256) :
     exact hread
   rw [hkey0, hbaseFull]
 
-theorem giveRightHashMem_mload64 (voter : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (giveRightHashMem voter).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((giveRightHashMem voter).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [giveRightHashMem_size]; decide)
-    (giveRightHashMem_read64 voter)
-
 theorem giveRightHashMem_read0_64 (voter : UInt256) :
     (giveRightHashMem voter).readWithPadding 0 64 =
       UInt256.toByteArray voter ++ UInt256.toByteArray (⟨1⟩ : UInt256) := by
@@ -667,314 +630,13 @@ theorem giveRightVoterKeccakSlot (I : ExecutionEnv)
   rw [keyValueToWord_address_of_canonical _ hcanon]
   exact mappingSlot_single (giveRightVoterWord I) ⟨1⟩
 
-def ballotErrorSelector : UInt256 :=
-  ⟨3963877391197344453575983046348115674221700746820753546331534351508065746944⟩
-
-def giveRightChairStringWord0 : UInt256 :=
-  ⟨35927816869373554368071784171645232280972250106481666977407709596751531373600⟩
-
-def giveRightChairStringWord1 : UInt256 :=
-  UInt256.shiftLeft ⟨0x3a37903b37ba3297⟩ ⟨193⟩
-
-def giveRightVotedStringWord : UInt256 :=
-  ⟨38178729327303347999353090858815437626006740157220245089528091632167991377920⟩
-
-def giveRightChairErrorMem0 : ByteArray :=
-  (UInt256.toByteArray ballotErrorSelector).write 0 solcFreePtrMem 128 32
-
-def giveRightChairErrorMem1 : ByteArray :=
-  (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0 giveRightChairErrorMem0 132 32
-
-def giveRightChairErrorMem2 : ByteArray :=
-  (UInt256.toByteArray (⟨40⟩ : UInt256)).write 0 giveRightChairErrorMem1 164 32
-
-def giveRightChairErrorMem3 : ByteArray :=
-  (UInt256.toByteArray giveRightChairStringWord0).write 0 giveRightChairErrorMem2 196 32
-
-def giveRightChairErrorMem4 : ByteArray :=
-  (UInt256.toByteArray giveRightChairStringWord1).write 0 giveRightChairErrorMem3 228 32
-
-def giveRightVotedErrorMem0 (voter : UInt256) : ByteArray :=
-  (UInt256.toByteArray ballotErrorSelector).write 0 (giveRightHashMem voter) 128 32
-
-def giveRightVotedErrorMem1 (voter : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0 (giveRightVotedErrorMem0 voter) 132 32
-
-def giveRightVotedErrorMem2 (voter : UInt256) : ByteArray :=
-  (UInt256.toByteArray (⟨24⟩ : UInt256)).write 0 (giveRightVotedErrorMem1 voter) 164 32
-
-def giveRightVotedErrorMem3 (voter : UInt256) : ByteArray :=
-  (UInt256.toByteArray giveRightVotedStringWord).write 0 (giveRightVotedErrorMem2 voter) 196 32
-
-theorem giveRightChairErrorMem0_size : giveRightChairErrorMem0.size = 160 := by
-  unfold giveRightChairErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [solcFreePtrMem_size]; omega)
-      (by rw [solcFreePtrMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem giveRightChairErrorMem1_size : giveRightChairErrorMem1.size = 164 := by
-  unfold giveRightChairErrorMem1
-  rw [write32_eq _ _ 132 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem0_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightChairErrorMem0_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightChairErrorMem2_size : giveRightChairErrorMem2.size = 196 := by
-  unfold giveRightChairErrorMem2
-  rw [write32_eq _ _ 164 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem1_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightChairErrorMem1_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightChairErrorMem3_size : giveRightChairErrorMem3.size = 228 := by
-  unfold giveRightChairErrorMem3
-  rw [write32_eq _ _ 196 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem2_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightChairErrorMem2_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightChairErrorMem4_size : giveRightChairErrorMem4.size = 260 := by
-  unfold giveRightChairErrorMem4
-  rw [write32_eq _ _ 228 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem3_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightChairErrorMem3_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightChairErrorMem0_read64 :
-    giveRightChairErrorMem0.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightChairErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [solcFreePtrMem_size]; omega)
-      (by rw [solcFreePtrMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, solcFreePtrMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-    rw [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size,
-      show 128 - 96 = 32 from by norm_num]
-    omega)]
-  rw [extract_append_left _ _ _ _ (by rw [solcFreePtrMem_size])]
-  rw [← readWithPadding_eq_extract _ 64 (by rw [solcFreePtrMem_size])]
-  exact solcFreePtrMem_read64
-
-theorem giveRightChairErrorMem1_read64 :
-    giveRightChairErrorMem1.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightChairErrorMem1
-  rw [write32_read_below _ _ 132 64 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem0_size]; omega) (by omega),
-    giveRightChairErrorMem0_read64]
-
-theorem giveRightChairErrorMem2_read64 :
-    giveRightChairErrorMem2.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightChairErrorMem2
-  rw [write32_read_below _ _ 164 64 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem1_size]) (by omega),
-    giveRightChairErrorMem1_read64]
-
-theorem giveRightChairErrorMem3_read64 :
-    giveRightChairErrorMem3.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightChairErrorMem3
-  rw [write32_read_below _ _ 196 64 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem2_size]) (by omega),
-    giveRightChairErrorMem2_read64]
-
-theorem giveRightChairErrorMem4_read64 :
-    giveRightChairErrorMem4.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightChairErrorMem4
-  rw [write32_read_below _ _ 228 64 (by rw [toByteArray_size])
-      (by rw [giveRightChairErrorMem3_size]) (by omega),
-    giveRightChairErrorMem3_read64]
-
-theorem giveRightChairErrorMem4_mload64 :
-    (if (⟨64⟩ : UInt256).toNat ≥ giveRightChairErrorMem4.size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian (giveRightChairErrorMem4.readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [giveRightChairErrorMem4_size]; decide)
-    giveRightChairErrorMem4_read64
-
-theorem giveRightVotedErrorMem0_size (voter : UInt256) :
-    (giveRightVotedErrorMem0 voter).size = 160 := by
-  unfold giveRightVotedErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [giveRightHashMem_size]; omega)
-      (by rw [giveRightHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, giveRightHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem giveRightVotedErrorMem1_size (voter : UInt256) :
-    (giveRightVotedErrorMem1 voter).size = 164 := by
-  unfold giveRightVotedErrorMem1
-  rw [write32_eq _ _ 132 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem0_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightVotedErrorMem0_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightVotedErrorMem2_size (voter : UInt256) :
-    (giveRightVotedErrorMem2 voter).size = 196 := by
-  unfold giveRightVotedErrorMem2
-  rw [write32_eq _ _ 164 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem1_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightVotedErrorMem1_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightVotedErrorMem3_size (voter : UInt256) :
-    (giveRightVotedErrorMem3 voter).size = 228 := by
-  unfold giveRightVotedErrorMem3
-  rw [write32_eq _ _ 196 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem2_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, giveRightVotedErrorMem2_size,
-    toByteArray_size]
-  omega
-
-theorem giveRightVotedErrorMem0_read64 (voter : UInt256) :
-    (giveRightVotedErrorMem0 voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightVotedErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [giveRightHashMem_size]; omega)
-      (by rw [giveRightHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, giveRightHashMem_size,
-        ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-    rw [ByteArray.size_append, giveRightHashMem_size, ByteArray_zeroes_size,
-      show 128 - 96 = 32 from by norm_num]
-    omega)]
-  rw [extract_append_left _ _ _ _ (by rw [giveRightHashMem_size])]
-  rw [← readWithPadding_eq_extract _ 64 (by rw [giveRightHashMem_size])]
-  exact giveRightHashMem_read64 voter
-
-theorem giveRightVotedErrorMem1_read64 (voter : UInt256) :
-    (giveRightVotedErrorMem1 voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightVotedErrorMem1
-  rw [write32_read_below _ _ 132 64 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem0_size]; omega) (by omega),
-    giveRightVotedErrorMem0_read64]
-
-theorem giveRightVotedErrorMem2_read64 (voter : UInt256) :
-    (giveRightVotedErrorMem2 voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightVotedErrorMem2
-  rw [write32_read_below _ _ 164 64 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem1_size]) (by omega),
-    giveRightVotedErrorMem1_read64]
-
-theorem giveRightVotedErrorMem3_read64 (voter : UInt256) :
-    (giveRightVotedErrorMem3 voter).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold giveRightVotedErrorMem3
-  rw [write32_read_below _ _ 196 64 (by rw [toByteArray_size])
-      (by rw [giveRightVotedErrorMem2_size]) (by omega),
-    giveRightVotedErrorMem2_read64]
-
-theorem giveRightVotedErrorMem3_mload64 (voter : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (giveRightVotedErrorMem3 voter).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((giveRightVotedErrorMem3 voter).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [giveRightVotedErrorMem3_size]; decide)
-    (giveRightVotedErrorMem3_read64 voter)
-
 end Ballot
-
-namespace Reasoning.Reach
-
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
-
-/-! ### Ballot-local decoder routines -/
-
--- SHARED HELPER CANDIDATE: `Examples/Ballot/Common.lean` or a future `Routines.lean`.
-theorem RD.ballotDecodeAddrOk1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
-    {off csize ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork ballotBytecode ee g s0 ⟨1770⟩ (off :: csize :: ret :: R) mem aw rdata acc k C)
-    (hslt : UInt256.slt (UInt256.sub csize off) ⟨32⟩ = ⟨0⟩)
-    (hcanon : (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32)).toNat
-      < EVM.addressModulus)
-    (hret : (D_J ballotBytecode 0).contains ret = true) (hov : R.length + 12 ≤ 1024) :
-    ∃ k' C', RD fork ballotBytecode ee g s0 ret
-        (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32) :: R) mem aw rdata acc k' C' := by
-  have rd1786 := evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest) ]
-  have hclean : UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-      (UInt256.land (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32)) solcAddrMask) =
-        ⟨1⟩ :=
-    solcAddrCanon_eq hcanon
-  exact ⟨_, _, evm_run rd1786 with [
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨1808⟩,
-    jumpiT (by
-      change UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-          (UInt256.land (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-            solcAddrMask) ≠ ⟨0⟩
-      rw [hclean]
-      decide) (by jump_dest),
-    jumpdest, swap4, swap3, pop, pop, pop, jump hret ]⟩
-
-theorem RD.ballotDecodeAddrLenRevert1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {off csize ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork ballotBytecode ee g s0 ⟨1770⟩ (off :: csize :: ret :: R) mem aw rdata acc k C)
-    (hslt : UInt256.slt (UInt256.sub csize off) ⟨32⟩ = ⟨1⟩)
-    (hov : R.length + 10 ≤ 1024) :
-    RDrev fork ballotBytecode g s0 :=
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by
-      have hR : R.length ≤ 1024 - 10 := Nat.le_sub_of_add_le hov
-      simp only [List.length_cons]
-      omega) ]
-
-theorem RD.ballotDecodeAddrNoncanonRevert1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {off csize ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
-    {rdata : ByteArray} {acc : AccountMap}
-    (h : RD fork ballotBytecode ee g s0 ⟨1770⟩ (off :: csize :: ret :: R) mem aw rdata acc k C)
-    (hslt : UInt256.slt (UInt256.sub csize off) ⟨32⟩ = ⟨0⟩)
-    (hnc : UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-      (UInt256.land (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32)) solcAddrMask) =
-        ⟨0⟩)
-    (hov : R.length + 12 ≤ 1024) :
-    RDrev fork ballotBytecode g s0 := by
-  have rd1786 := evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest) ]
-  exact (evm_run rd1786 with [
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨1808⟩,
-    jumpiNT (by
-      change UInt256.eq (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-          (UInt256.land (uInt256OfByteArray (ee.calldata.readBytes off.toNat 32))
-            solcAddrMask) = ⟨0⟩
-      exact hnc),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ] :
-    RDrev fork ballotBytecode g s0)
-
-end Reasoning.Reach
 
 namespace Ballot
 
 /-! ### EVM traces -/
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨286⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
@@ -982,10 +644,9 @@ theorem ballotGiveRightToVoteX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
         [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨300⟩, ⟨156⟩, sel]
         solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd286⟩ := hreach
-  exact ⟨_, _, evm_run rd286 with [
-    jumpdest, push2 ⟨156⟩, push2 ⟨300⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨1770⟩, jump (by jump_dest) ]⟩
+  exact ⟨_, _, ballot_block_286 (by rd_stack) rd286⟩
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1001,7 +662,7 @@ theorem ballotGiveRightToVoteX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (σ := σ) (A := A) (g := g) (sel := sel) hreach
   obtain ⟨_, _, rd300⟩ := RD.ballotDecodeAddrOk1770
     (R := [⟨156⟩, sel]) rd1770 hslt hcanon (by jump_dest) (by norm_num)
-  exact ⟨_, _, evm_run rd300 with [jumpdest, push2 ⟨1425⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, ballot_block_300 (by rd_stack) rd300⟩
 
 theorem ballotGiveRightToVoteX_decodeRevert_short {σ A I} {g : Sat256}
     {sel : UInt256}
@@ -1044,6 +705,37 @@ theorem ballotGiveRightToVoteX_decodeRevert_noncanon {σ A I} {g : Sat256}
   exact RD.ballotDecodeAddrNoncanonRevert1770
     (R := [⟨156⟩, sel]) rd1770 hslt hnc (by norm_num)
 
+/-- `land voter mask` of a canonical voter is the voter itself. -/
+theorem giveRightMasked {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    UInt256.land (giveRightVoterWord I) (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+      (UInt256.ofNat 160)) (UInt256.ofNat 1)) = giveRightVoterWord I := by
+  rw [ballot_addrMask]; exact solcAddrMask_clean hcanon
+
+theorem giveRightMaskedL {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1)) (giveRightVoterWord I) = giveRightVoterWord I := by
+  rw [ballot_addrMask]; exact solcAddrMask_clean_left hcanon
+
+theorem giveRightHashMem_keccak {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 64) (giveRightHashMem (giveRightVoterWord I)) =
+      giveRightVoterSlot I :=
+  giveRightVoterKeccakSlot I hcanon
+
+theorem ballotGiveRightChairEq {σ I}
+    (hchair : UInt256.land (giveRightChairWord σ I) solcAddrMask = giveRightSourceWord I) :
+    UInt256.eq (UInt256.ofNat I.source.val)
+      (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+        (UInt256.ofNat 1)) (giveRightChairWord σ I)) = ⟨1⟩ := by
+  rw [ballot_addrMask]
+  change UInt256.eq (giveRightSourceWord I)
+    (UInt256.land solcAddrMask (giveRightChairWord σ I)) = ⟨1⟩
+  rw [u256_land_comm solcAddrMask (giveRightChairWord σ I), hchair]
+  exact uInt256_eq_self (giveRightSourceWord I)
+
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_afterChair {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1057,27 +749,10 @@ theorem ballotGiveRightToVoteX_afterChair {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd1425⟩ := ballotGiveRightToVoteX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hreach
-  have rd1427 := evm_run rd1425 with [jumpdest, push0]
-  obtain ⟨_, _, rd1428₀⟩ := rd1427.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1428⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1428⟩
-      [giveRightChairWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [giveRightChairWord, initState] using! rd1428₀⟩
-  have heq : UInt256.eq (UInt256.ofNat I.source.val)
-      (UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-        (giveRightChairWord σ I)) = ⟨1⟩ := by
-    change UInt256.eq (giveRightSourceWord I)
-      (UInt256.land solcAddrMask (giveRightChairWord σ I)) = ⟨1⟩
-    rw [u256_land_comm solcAddrMask (giveRightChairWord σ I), hchair]
-    exact uInt256_eq_self (giveRightSourceWord I)
-  have rd1439 := evm_run rd1428 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq ]
-  have rd1439' := rd1439
-  rw [heq] at rd1439'
-  exact ⟨_, _, evm_run rd1439' with [
-    push2 ⟨1531⟩, jumpiT (by decide) (by jump_dest) ]⟩
+  exact ballot_block_1425_taken (by rd_stack)
+    (by erw [ballotGiveRightChairEq hchair]; decide) rd1425
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_chairRevert {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1089,16 +764,10 @@ theorem ballotGiveRightToVoteX_chairRevert {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd1425⟩ := ballotGiveRightToVoteX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hreach
-  have rd1427 := evm_run rd1425 with [jumpdest, push0]
-  obtain ⟨_, _, rd1428₀⟩ := rd1427.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1428⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1428⟩
-      [giveRightChairWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [giveRightChairWord, initState] using! rd1428₀⟩
   have heq : UInt256.eq (UInt256.ofNat I.source.val)
-      (UInt256.land (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)
-        (giveRightChairWord σ I)) = ⟨0⟩ := by
+      (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+        (UInt256.ofNat 1)) (giveRightChairWord σ I)) = ⟨0⟩ := by
+    rw [ballot_addrMask]
     change UInt256.eq (giveRightSourceWord I)
       (UInt256.land solcAddrMask (giveRightChairWord σ I)) = ⟨0⟩
     apply u256_eq_of_ne
@@ -1106,47 +775,44 @@ theorem ballotGiveRightToVoteX_chairRevert {σ A I} {g : Sat256} {sel : UInt256}
     apply hchair
     rw [u256_land_comm (giveRightChairWord σ I) solcAddrMask]
     exact h.symm
-  have rd1439 := evm_run rd1428 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, caller, eq ]
-  have rd1439' := rd1439
-  rw [heq] at rd1439'
-  have rd1443 := evm_run rd1439' with [push2 ⟨1531⟩, jumpiNT (by decide)]
-  have rd1446 := evm_run rd1443 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov) ]
-  have rd1450 := rd1446.pushConst ⟨0x461bcd⟩ (width := 3) (op := .PUSH3)
-    (by decide) (by decide) (by evm_ov)
-  have rd1454 := evm_run rd1450 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 6 giveRightChairErrorMem0 (UInt256.ofNat 5) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 giveRightChairErrorMem1 (UInt256.ofNat 6) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨40⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3 giveRightChairErrorMem2 (UInt256.ofNat 7) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd1502 := rd1454.pushConst giveRightChairStringWord0 (width := 32) (op := .PUSH32)
-    (by decide) (by decide) (by evm_ov)
-  have rd1507 := evm_run rd1502 with [
-    push1 ⟨68⟩, dup3, add,
-    raw mstore 3 giveRightChairErrorMem3 (UInt256.ofNat 8) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd1516 := rd1507.pushConst ⟨0x3a37903b37ba3297⟩ (width := 8) (op := .PUSH8)
-    (by decide) (by decide) (by evm_ov)
-  have rd507 := evm_run rd1516 with [
-    push1 ⟨193⟩, shl, push1 ⟨100⟩, dup3, add,
-    raw mstore 3 giveRightChairErrorMem4 (UInt256.ofNat 9) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨132⟩, add, push2 ⟨507⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 9) (by decide)
-      mem_cost giveRightChairErrorMem4_mload64 (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov) ]
-  exact rd507
+  obtain ⟨_, _, r1⟩ := ballot_block_1425_fallthrough (by rd_stack) heq rd1425
+  exact ballot_block_507 (by rd_stack) (ballot_block_1443 (by rd_stack) r1)
 
+/-- The voter-slot hashing memory of the `voters[voter]` lookups, over the scratch memory `m`. -/
+theorem giveRightHashMem_eq {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.land (giveRightVoterWord I) (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+        (UInt256.ofNat 160)) (UInt256.ofNat 1))).toByteArray.write 0 solcFreePtrMem
+        (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 32).toNat 32 =
+      giveRightHashMem (giveRightVoterWord I) := by
+  rw [giveRightMasked hcanon]; rfl
+
+theorem giveRightHashMem_rehash {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.land (giveRightVoterWord I) (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+        (UInt256.ofNat 160)) (UInt256.ofNat 1))).toByteArray.write 0
+        (giveRightHashMem (giveRightVoterWord I)) (⟨0⟩ : UInt256).toNat 32)
+        (UInt256.ofNat 32).toNat 32 =
+      giveRightHashMem (giveRightVoterWord I) := by
+  rw [giveRightMasked hcanon]
+  exact (congrArg (fun m => (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 m 32 32)
+    (giveRightHashMem_writeKey _)).trans (giveRightHashMem_writeBase _)
+
+theorem giveRightHashMem_rehashL {I : ExecutionEnv}
+    (hcanon : (giveRightVoterWord I).toNat < EVM.addressModulus) :
+    (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+        (UInt256.ofNat 1)) (giveRightVoterWord I)).toByteArray.write 0
+        (giveRightHashMem (giveRightVoterWord I)) (⟨0⟩ : UInt256).toNat 32)
+        (UInt256.ofNat 32).toNat 32 =
+      giveRightHashMem (giveRightVoterWord I) := by
+  rw [giveRightMaskedL hcanon]
+  exact (congrArg (fun m => (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 m 32 32)
+    (giveRightHashMem_writeKey _)).trans (giveRightHashMem_writeBase _)
+
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_afterNotVoted {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1161,49 +827,15 @@ theorem ballotGiveRightToVoteX_afterNotVoted {σ A I} {g : Sat256} {sel : UInt25
   obtain ⟨_, _, rd1531⟩ := ballotGiveRightToVoteX_afterChair
     (σ := σ) (A := A) (I := I) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hchair hreach
-  have hclean : UInt256.land (giveRightVoterWord I) solcAddrMask = giveRightVoterWord I :=
-    solcAddrMask_clean hcanon
-  have hcleanL : UInt256.land solcAddrMask (giveRightVoterWord I) = giveRightVoterWord I :=
-    solcAddrMask_clean_left hcanon
-  have hslot := giveRightVoterKeccakSlot I hcanon
-  have rd1558₀ := evm_run rd1531 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    push0, swap1, dup2,
-    raw mstore 0 (giveRightKeyMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [show UInt256.land (giveRightVoterWord I) solcAddrMask =
-            UInt256.land solcAddrMask (giveRightVoterWord I) from
-          u256_land_comm (giveRightVoterWord I) solcAddrMask]
-        rw [hcleanL]
-        rfl) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩, dup2, swap1,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1, swap2,
-    raw keccak256 0 (giveRightVoterSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    add ]
-  obtain ⟨_, _, rd1560₀⟩ := rd1558₀.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1560⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1560⟩
-      [giveRightVotedPackedWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [giveRightVotedPackedWord, giveRightVotedSlot, giveRightVoterSlot, initState]
-        using! rd1560₀⟩
-  have rd1564 := evm_run rd1560 with [push1 ⟨255⟩, and, iszero]
-  have hzero : UInt256.isZero (UInt256.land ⟨255⟩ (giveRightVotedPackedWord σ I)) = ⟨1⟩ := by
-    change UInt256.isZero (giveRightVotedByte σ I) = ⟨1⟩
-    rw [hvoted]
-    decide
-  have rd1564' := rd1564
-  rw [hzero] at rd1564'
-  exact ⟨_, _, evm_run rd1564' with [
-    push2 ⟨1639⟩, jumpiT (by decide) (by jump_dest) ]⟩
+  obtain ⟨_, _, r1⟩ := ballot_block_1531_taken (by rd_stack)
+    (by
+      rw [giveRightHashMem_eq hcanon, giveRightHashMem_keccak hcanon]
+      change UInt256.isZero (giveRightVotedByte σ I) ≠ _
+      rw [hvoted]; decide) rd1531
+  simp only [rd_block, giveRightHashMem_eq hcanon] at r1
+  exact ⟨_, _, r1.ballotCast rfl rfl (by decide) rfl⟩
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_votedRevert {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1216,76 +848,14 @@ theorem ballotGiveRightToVoteX_votedRevert {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd1531⟩ := ballotGiveRightToVoteX_afterChair
     (σ := σ) (A := A) (I := I) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hchair hreach
-  have hclean : UInt256.land (giveRightVoterWord I) solcAddrMask = giveRightVoterWord I :=
-    solcAddrMask_clean hcanon
-  have hcleanL : UInt256.land solcAddrMask (giveRightVoterWord I) = giveRightVoterWord I :=
-    solcAddrMask_clean_left hcanon
-  have hslot := giveRightVoterKeccakSlot I hcanon
-  have rd1558₀ := evm_run rd1531 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    push0, swap1, dup2,
-    raw mstore 0 (giveRightKeyMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [show UInt256.land (giveRightVoterWord I) solcAddrMask =
-            UInt256.land solcAddrMask (giveRightVoterWord I) from
-          u256_land_comm (giveRightVoterWord I) solcAddrMask]
-        rw [hcleanL]
-        rfl) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩, dup2, swap1,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1, swap2,
-    raw keccak256 0 (giveRightVoterSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov),
-    add ]
-  obtain ⟨_, _, rd1560₀⟩ := rd1558₀.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1560⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1560⟩
-      [giveRightVotedPackedWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [giveRightVotedPackedWord, giveRightVotedSlot, giveRightVoterSlot, initState]
-        using! rd1560₀⟩
-  have rd1564 := evm_run rd1560 with [push1 ⟨255⟩, and, iszero]
-  have hzero : UInt256.isZero (UInt256.land ⟨255⟩ (giveRightVotedPackedWord σ I)) = ⟨0⟩ := by
-    change UInt256.isZero (giveRightVotedByte σ I) = ⟨0⟩
-    exact isZero_eq_zero_of_ne hvoted
-  have rd1564' := rd1564
-  rw [hzero] at rd1564'
-  have rd1568 := evm_run rd1564' with [push2 ⟨1639⟩, jumpiNT (by decide)]
-  have rd1571 := evm_run rd1568 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (giveRightHashMem_mload64 (giveRightVoterWord I)) (by decide) (by evm_ov) ]
-  have rd1575 := rd1571.pushConst ⟨0x461bcd⟩ (width := 3) (op := .PUSH3)
-    (by decide) (by decide) (by evm_ov)
-  have rd1594 := evm_run rd1575 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 6 (giveRightVotedErrorMem0 (giveRightVoterWord I)) (UInt256.ofNat 5)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (giveRightVotedErrorMem1 (giveRightVoterWord I)) (UInt256.ofNat 6)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨24⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3 (giveRightVotedErrorMem2 (giveRightVoterWord I)) (UInt256.ofNat 7)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov) ]
-  have rd1627 := rd1594.pushConst giveRightVotedStringWord (width := 32) (op := .PUSH32)
-    (by decide) (by decide) (by evm_ov)
-  have rd507 := evm_run rd1627 with [
-    push1 ⟨68⟩, dup3, add,
-    raw mstore 3 (giveRightVotedErrorMem3 (giveRightVoterWord I)) (UInt256.ofNat 8)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨100⟩, add, push2 ⟨507⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost (giveRightVotedErrorMem3_mload64 (giveRightVoterWord I)) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov) ]
-  exact rd507
+  obtain ⟨_, _, r1⟩ := ballot_block_1531_fallthrough (by rd_stack)
+    (by
+      rw [giveRightHashMem_eq hcanon, giveRightHashMem_keccak hcanon]
+      change UInt256.isZero (giveRightVotedByte σ I) = _
+      exact isZero_eq_zero_of_ne hvoted) rd1531
+  exact ballot_block_507 (by rd_stack) (ballot_block_1568 (by rd_stack) r1)
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_success {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1301,62 +871,24 @@ theorem ballotGiveRightToVoteX_success {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd1639⟩ := ballotGiveRightToVoteX_afterNotVoted
     (σ := σ) (A := A) (I := I) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hchair hvoted hreach
-  have hclean : UInt256.land (giveRightVoterWord I) solcAddrMask = giveRightVoterWord I :=
-    solcAddrMask_clean hcanon
-  have hcleanL : UInt256.land solcAddrMask (giveRightVoterWord I) = giveRightVoterWord I :=
-    solcAddrMask_clean_left hcanon
-  have hslot := giveRightVoterKeccakSlot I hcanon
-  have rd1662₀ := evm_run rd1639 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    push0, swap1, dup2,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [hclean]
-        exact giveRightHashMem_writeKey (giveRightVoterWord I)) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (giveRightHashMem_writeBase (giveRightVoterWord I))
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1,
-    raw keccak256 0 (giveRightVoterSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
-  obtain ⟨_, _, rd1664₀⟩ := rd1662₀.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1664⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1664⟩
-      [giveRightWeightWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [giveRightWeightWord, giveRightVoterSlot, initState] using! rd1664₀⟩
-  have rd1665 := evm_run rd1664 with [iszero]
-  have rd1665' := rd1665
-  rw [hweight, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd1665'
-  have rd1672 := evm_run rd1665' with [
-    push2 ⟨1672⟩, jumpiT (by decide) (by jump_dest) ]
-  have rd1698₀ := evm_run rd1672 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and,
-    push0, swap1, dup2,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [hcleanL]
-        exact giveRightHashMem_writeKey (giveRightVoterWord I)) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩, dup2, swap1,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (giveRightHashMem_writeBase (giveRightVoterWord I))
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1, swap2,
-    raw keccak256 0 (giveRightVoterSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r1⟩ := ballot_block_1639_taken (by rd_stack)
+    (by
+      rw [giveRightHashMem_rehash hcanon, giveRightHashMem_keccak hcanon]
+      change UInt256.isZero (giveRightWeightWord σ I) ≠ _
+      rw [hweight]; decide) rd1639
+  simp only [rd_block, giveRightHashMem_rehash hcanon] at r1
   by_cases hp : I.perm = true
-  · obtain ⟨_, _, rd1699⟩ := rd1698₀.sstore hp (by decide) (by evm_ov)
-    have rd156 := evm_run rd1699 with [jump (by jump_dest), jumpdest]
-    exact Or.inl ⟨hp, rd156.stop (by decide) (by evm_ov)⟩
+  · obtain ⟨_, _, r2⟩ := ballot_block_1672 (by rd_stack) hp (by jump_dest) r1
+    simp only [rd_block, giveRightHashMem_rehashL hcanon, giveRightHashMem_keccak hcanon] at r2
+    exact Or.inl ⟨hp, ballot_block_156 (by rd_stack) r2⟩
   · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd1698₀.sstoreStatic hpf (by decide) (by evm_ov)⟩
+    have r2 := ballot_seg_1672_1698 (by rd_stack) r1
+    simp only [rd_block] at r2
+    exact Or.inr ⟨hpf, r2.sstoreStatic hpf
+      ((Examples.Ballot.Bytecode.decodes_code (t := 1672) rfl).drop 20 1698 rfl).head
+      (by rd_stack)⟩
 
+open ballotBlocks in
 theorem ballotGiveRightToVoteX_weightRevert {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -1370,39 +902,12 @@ theorem ballotGiveRightToVoteX_weightRevert {σ A I} {g : Sat256} {sel : UInt256
   obtain ⟨_, _, rd1639⟩ := ballotGiveRightToVoteX_afterNotVoted
     (σ := σ) (A := A) (I := I) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hchair hvoted hreach
-  have hclean : UInt256.land (giveRightVoterWord I) solcAddrMask = giveRightVoterWord I :=
-    solcAddrMask_clean hcanon
-  have hslot := giveRightVoterKeccakSlot I hcanon
-  have rd1662₀ := evm_run rd1639 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup2, and,
-    push0, swap1, dup2,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rw [hclean]
-        exact giveRightHashMem_writeKey (giveRightVoterWord I)) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩,
-    raw mstore 0 (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      (by decide) mem_cost (giveRightHashMem_writeBase (giveRightVoterWord I))
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1,
-    raw keccak256 0 (giveRightVoterSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
-  obtain ⟨_, _, rd1664₀⟩ := rd1662₀.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1664⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨1664⟩
-      [giveRightWeightWord σ I, giveRightVoterWord I, ⟨156⟩, sel]
-      (giveRightHashMem (giveRightVoterWord I)) (UInt256.ofNat 3)
-      ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [giveRightWeightWord, giveRightVoterSlot, initState] using! rd1664₀⟩
-  have rd1665 := evm_run rd1664 with [iszero]
-  have hzero : UInt256.isZero (giveRightWeightWord σ I) = ⟨0⟩ := isZero_eq_zero_of_ne hweight
-  have rd1665' := rd1665
-  rw [hzero] at rd1665'
-  exact evm_run rd1665' with [
-    push2 ⟨1672⟩, jumpiNT (by decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r1⟩ := ballot_block_1639_fallthrough (by rd_stack)
+    (by
+      rw [giveRightHashMem_rehash hcanon, giveRightHashMem_keccak hcanon]
+      change UInt256.isZero (giveRightWeightWord σ I) = _
+      exact isZero_eq_zero_of_ne hweight) rd1639
+  exact ballot_block_1669 (by rd_stack) r1
 
 /-! ### Dispatch/decode glue -/
 
@@ -1471,7 +976,9 @@ theorem ballotGiveRightToVoteBodyCore
                   (by
                     simp [giveRightPostState, giveRightVoterSlot, initState,
                       storageStore_accountMap])
-                  (returnEquiv.fallthrough rfl rfl (by native_decide))
+                  (returnEquiv.fallthrough rfl rfl (by
+                    simp [giveRightToVoteTransition, encodeReturnValues?, encodeABIValues?,
+                      encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
               · have hpf : I.perm = false := by simpa using hperm
                 have hbody := ballotGiveRightToVoteBodyStatic (fork := fork)
                   (initState σ (Sat256.ofUInt256 g) A I) I

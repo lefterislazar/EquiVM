@@ -737,13 +737,6 @@ theorem voteHashMem_size (I : ExecutionEnv) : (voteHashMem I).size = 96 := by
     ByteArray.size_extract, ByteArray.size_extract, voteKeyMem_size, toByteArray_size]
   omega
 
-theorem voteProposalBaseMem_size (I : ExecutionEnv) : (voteProposalBaseMem I).size = 96 := by
-  unfold voteProposalBaseMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [voteHashMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteHashMem_size, toByteArray_size]
-  omega
-
 theorem voteKeyMem_read0 (I : ExecutionEnv) :
     (voteKeyMem I).readWithPadding 0 32 = UInt256.toByteArray (voteSourceWord I) := by
   unfold voteKeyMem
@@ -755,49 +748,6 @@ theorem voteKeyMem_read0 (I : ExecutionEnv) :
         exact Array.extract_eq_self_of_le (by
           change (UInt256.toByteArray (voteSourceWord I)).size ≤ 32
           rw [toByteArray_size])]
-
-theorem voteKeyMem_read64 (I : ExecutionEnv) :
-    (voteKeyMem I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteKeyMem
-  rw [write32_read_above _ _ 0 64 (by rw [toByteArray_size])
-      (by rw [solcFreePtrMem_size]; omega) (by omega)
-      (by rw [solcFreePtrMem_size]),
-    solcFreePtrMem_read64]
-
-theorem voteHashMem_read0 (I : ExecutionEnv) :
-    (voteHashMem I).readWithPadding 0 32 = UInt256.toByteArray (voteSourceWord I) := by
-  unfold voteHashMem
-  rw [write32_read_below _ _ 32 0 (by rw [toByteArray_size])
-      (by rw [voteKeyMem_size]; omega) (by omega),
-    voteKeyMem_read0]
-
-theorem voteHashMem_read32 (I : ExecutionEnv) :
-    (voteHashMem I).readWithPadding 32 32 = UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold voteHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by rw [voteKeyMem_size]; omega),
-    show (UInt256.toByteArray (⟨1⟩ : UInt256)).extract 0 32 =
-      UInt256.toByteArray (⟨1⟩ : UInt256) from by
-        apply ByteArray.ext
-        rw [ByteArray.data_extract]
-        exact Array.extract_eq_self_of_le (by
-          change (UInt256.toByteArray (⟨1⟩ : UInt256)).size ≤ 32
-          rw [toByteArray_size])]
-
-theorem voteHashMem_read64 (I : ExecutionEnv) :
-    (voteHashMem I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteHashMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-      (by rw [voteKeyMem_size]; omega) (by omega)
-      (by rw [voteKeyMem_size]),
-    voteKeyMem_read64]
-
-theorem voteHashMem_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (voteHashMem I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((voteHashMem I).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [voteHashMem_size]; decide)
-    (voteHashMem_read64 I)
 
 theorem voteProposalBaseMem_read0 (I : ExecutionEnv) :
     (voteProposalBaseMem I).readWithPadding 0 32 =
@@ -869,160 +819,6 @@ theorem voteSenderKeccakSlot (I : ExecutionEnv) :
         (KEC ((voteHashMem I).readWithPadding 0 64))) = voteSenderSlot I := by
   rw [voteHashMem_read0_64, keccakSlot_eq, ← voteSenderSlot_eq_hash I]
 
-def voteErrorSelector : UInt256 :=
-  ⟨3963877391197344453575983046348115674221700746820753546331534351508065746944⟩
-
-def voteWeightStringRaw : UInt256 :=
-  ⟨0x486173206e6f20726967687420746f20766f7465⟩
-
-def voteWeightStringWord : UInt256 :=
-  UInt256.shiftLeft voteWeightStringRaw ⟨96⟩
-
-def voteVotedStringRaw : UInt256 :=
-  ⟨0x20b63932b0b23c903b37ba32b217⟩
-
-def voteVotedStringWord : UInt256 :=
-  UInt256.shiftLeft voteVotedStringRaw ⟨145⟩
-
-def voteErrorMem0 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray voteErrorSelector).write 0 (voteHashMem I) 128 32
-
-def voteErrorMem1 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray (⟨32⟩ : UInt256)).write 0 (voteErrorMem0 I) 132 32
-
-def voteWeightErrorMem2 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray (⟨20⟩ : UInt256)).write 0 (voteErrorMem1 I) 164 32
-
-def voteWeightErrorMem3 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray voteWeightStringWord).write 0 (voteWeightErrorMem2 I) 196 32
-
-def voteVotedErrorMem2 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray (⟨14⟩ : UInt256)).write 0 (voteErrorMem1 I) 164 32
-
-def voteVotedErrorMem3 (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray voteVotedStringWord).write 0 (voteVotedErrorMem2 I) 196 32
-
-theorem voteErrorMem0_size (I : ExecutionEnv) : (voteErrorMem0 I).size = 160 := by
-  unfold voteErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [voteHashMem_size]; omega)
-      (by rw [voteHashMem_size]; exact lt_usize _ (by norm_num)),
-    ByteArray.size_append, ByteArray.size_append, voteHashMem_size, ByteArray_zeroes_size,
-    show 128 - 96 = 32 from by norm_num,
-    toByteArray_size]
-
-theorem voteErrorMem1_size (I : ExecutionEnv) : (voteErrorMem1 I).size = 164 := by
-  unfold voteErrorMem1
-  rw [write32_eq _ _ 132 (by rw [toByteArray_size])
-      (by rw [voteErrorMem0_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteErrorMem0_size, toByteArray_size]
-  omega
-
-theorem voteWeightErrorMem2_size (I : ExecutionEnv) :
-    (voteWeightErrorMem2 I).size = 196 := by
-  unfold voteWeightErrorMem2
-  rw [write32_eq _ _ 164 (by rw [toByteArray_size]) (by rw [voteErrorMem1_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteErrorMem1_size, toByteArray_size]
-  omega
-
-theorem voteWeightErrorMem3_size (I : ExecutionEnv) :
-    (voteWeightErrorMem3 I).size = 228 := by
-  unfold voteWeightErrorMem3
-  rw [write32_eq _ _ 196 (by rw [toByteArray_size])
-      (by rw [voteWeightErrorMem2_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteWeightErrorMem2_size, toByteArray_size]
-  omega
-
-theorem voteVotedErrorMem2_size (I : ExecutionEnv) :
-    (voteVotedErrorMem2 I).size = 196 := by
-  unfold voteVotedErrorMem2
-  rw [write32_eq _ _ 164 (by rw [toByteArray_size]) (by rw [voteErrorMem1_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteErrorMem1_size, toByteArray_size]
-  omega
-
-theorem voteVotedErrorMem3_size (I : ExecutionEnv) :
-    (voteVotedErrorMem3 I).size = 228 := by
-  unfold voteVotedErrorMem3
-  rw [write32_eq _ _ 196 (by rw [toByteArray_size])
-      (by rw [voteVotedErrorMem2_size]),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract, voteVotedErrorMem2_size, toByteArray_size]
-  omega
-
-theorem voteErrorMem0_read64 (I : ExecutionEnv) :
-    (voteErrorMem0 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteErrorMem0
-  rw [toByteArray_write_eq _ _ _ (by rw [voteHashMem_size]; omega)
-      (by rw [voteHashMem_size]; exact lt_usize _ (by norm_num))]
-  rw [readWithPadding_eq_extract _ 64 (by
-      rw [ByteArray.size_append, ByteArray.size_append, voteHashMem_size, ByteArray_zeroes_size,
-        show 128 - 96 = 32 from by norm_num,
-        toByteArray_size]
-      norm_num)]
-  rw [extract_append_left _ _ _ _ (by
-    rw [ByteArray.size_append, voteHashMem_size, ByteArray_zeroes_size,
-      show 128 - 96 = 32 from by norm_num]
-    omega)]
-  rw [extract_append_left _ _ _ _ (by rw [voteHashMem_size])]
-  rw [← readWithPadding_eq_extract _ 64 (by rw [voteHashMem_size])]
-  exact voteHashMem_read64 I
-
-theorem voteErrorMem1_read64 (I : ExecutionEnv) :
-    (voteErrorMem1 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteErrorMem1
-  rw [write32_read_below _ _ 132 64 (by rw [toByteArray_size])
-      (by rw [voteErrorMem0_size]; omega) (by omega),
-    voteErrorMem0_read64]
-
-theorem voteWeightErrorMem2_read64 (I : ExecutionEnv) :
-    (voteWeightErrorMem2 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteWeightErrorMem2
-  rw [write32_read_below _ _ 164 64 (by rw [toByteArray_size])
-      (by rw [voteErrorMem1_size]) (by omega),
-    voteErrorMem1_read64]
-
-theorem voteWeightErrorMem3_read64 (I : ExecutionEnv) :
-    (voteWeightErrorMem3 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteWeightErrorMem3
-  rw [write32_read_below _ _ 196 64 (by rw [toByteArray_size])
-      (by rw [voteWeightErrorMem2_size]) (by omega),
-    voteWeightErrorMem2_read64]
-
-theorem voteVotedErrorMem2_read64 (I : ExecutionEnv) :
-    (voteVotedErrorMem2 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteVotedErrorMem2
-  rw [write32_read_below _ _ 164 64 (by rw [toByteArray_size])
-      (by rw [voteErrorMem1_size]) (by omega),
-    voteErrorMem1_read64]
-
-theorem voteVotedErrorMem3_read64 (I : ExecutionEnv) :
-    (voteVotedErrorMem3 I).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold voteVotedErrorMem3
-  rw [write32_read_below _ _ 196 64 (by rw [toByteArray_size])
-      (by rw [voteVotedErrorMem2_size]) (by omega),
-    voteVotedErrorMem2_read64]
-
-theorem voteWeightErrorMem3_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (voteWeightErrorMem3 I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((voteWeightErrorMem3 I).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [voteWeightErrorMem3_size]; decide)
-    (voteWeightErrorMem3_read64 I)
-
-theorem voteVotedErrorMem3_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (voteVotedErrorMem3 I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian
-        ((voteVotedErrorMem3 I).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [voteVotedErrorMem3_size]; decide)
-    (voteVotedErrorMem3_read64 I)
-
 theorem voteProposalCountSlot_evm (I : ExecutionEnv) :
     (⟨1⟩ : UInt256) + (UInt256.mul ⟨2⟩ (voteProposalWord I) + proposalsDataBase) =
       voteProposalCountSlot I := by
@@ -1030,21 +826,42 @@ theorem voteProposalCountSlot_evm (I : ExecutionEnv) :
   rw [u256_mul_comm ⟨2⟩ (voteProposalWord I)]
   exact u256_add_comm _ _
 
-end Ballot
+/-- Generated-block form of the sender-slot hashing memory. -/
+theorem voteHashMem_evm (I : ExecutionEnv) :
+    (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.ofNat I.source.val).toByteArray.write 0 solcFreePtrMem (⟨0⟩ : UInt256).toNat 32)
+      (UInt256.ofNat 32).toNat 32 = voteHashMem I := rfl
 
-namespace Reasoning.Theory
+theorem voteSenderKeccak_evm (I : ExecutionEnv) :
+    keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 64) (voteHashMem I) = voteSenderSlot I :=
+  voteSenderKeccakSlot I
 
-open Stele ABI Ethereum Ethereum.EVM
+theorem voteProposalBaseKeccak_evm (I : ExecutionEnv) :
+    keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 32)
+      ((⟨2⟩ : UInt256).toByteArray.write 0 (voteHashMem I) (⟨0⟩ : UInt256).toNat 32) =
+        proposalsDataBase :=
+  voteProposalsDataBaseKeccak I
 
-end Reasoning.Theory
+theorem voteProposalCountSlot_evm' (I : ExecutionEnv) :
+    UInt256.ofNat 1 + (UInt256.mul (UInt256.ofNat 2) (voteProposalWord I) + proposalsDataBase) =
+      voteProposalCountSlot I :=
+  voteProposalCountSlot_evm I
 
-namespace Reasoning.Reach
+/-- The account map after the two sender stores, as the generated `586` block writes it. -/
+theorem voteAfterVoteMap_evm (σ : AccountMap) (I : ExecutionEnv) :
+    sstoreAccountMap I.codeOwner (sstoreAccountMap I.codeOwner σ
+      (UInt256.ofNat 1 + voteSenderSlot I)
+      (UInt256.lor (UInt256.ofNat 1) (UInt256.land (UInt256.lnot (UInt256.ofNat 255))
+        (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+          (fun ac => ac.storage.getD (UInt256.ofNat 1 + voteSenderSlot I) (⟨0⟩ : UInt256))))))
+      (voteSenderSlot I + UInt256.ofNat 2) (voteProposalWord I) = voteAfterVoteMap σ I := by
+  have h1 : UInt256.ofNat 1 + voteSenderSlot I = voteSenderPackedSlot I := u256_add_comm _ _
+  rw [h1]
+  unfold voteAfterVoteMap voteAfterVotedMap voteSenderVotedStoreWord
+  rw [u256_lor_comm, u256_land_comm]
+  rfl
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
-
-end Reasoning.Reach
-
-namespace Ballot
+open ballotBlocks
 
 /-! ## EVM trace: ABI decoder bridge -/
 
@@ -1055,9 +872,7 @@ theorem ballotVoteX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
       [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨151⟩, ⟨156⟩, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd137⟩ := hreach
-  exact ⟨_, _, evm_run rd137 with [
-    jumpdest, push2 ⟨156⟩, push2 ⟨151⟩, calldatasize, push1 ⟨4⟩, push2 ⟨1747⟩,
-    jump (by jump_dest) ]⟩
+  exact ⟨_, _, ballot_block_137 (by rd_stack) rd137⟩
 
 theorem ballotVoteX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1073,7 +888,7 @@ theorem ballotVoteX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (σ := σ) (A := A) (g := g) (sel := sel) hreach
   obtain ⟨_, _, rd151⟩ := RD.ballotDecodeUint256Ok1747 rd1747 hslt (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, evm_run rd151 with [jumpdest, push2 ⟨425⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, ballot_block_151 (by rd_stack) rd151⟩
 
 theorem ballotVoteX_decodeRevert_short {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1113,29 +928,17 @@ theorem ballotVoteX_afterWeight {σ A I} {g : Sat256} {sel : UInt256}
       (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd425⟩ := ballotVoteX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hreach
-  have rd440 := evm_run rd425 with [
-    jumpdest, caller, push0, swap1, dup2,
-    raw mstore 0 (voteKeyMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost (by simp [voteKeyMem, voteSourceWord]) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩,
-    raw mstore 0 (voteHashMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost (by
-        change (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 (voteKeyMem I) 32 32 =
-          voteHashMem I
-        rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup2,
-    raw keccak256 0 (voteSenderSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost (voteSenderKeccakSlot I) (by decide) (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd442₀⟩ := rd440.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd442⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨442⟩
-      [voteSenderWeightWord σ I, voteSenderSlot I, ⟨0⟩, voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [voteSenderWeightWord, initState] using! rd442₀⟩
-  have rd444 := evm_run rd442 with [swap1, swap2, sub]
-  exact ⟨_, _, evm_run rd444 with [
-    push2 ⟨516⟩, jumpiT (u256_zero_sub_ne_zero hweight) (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := ballot_block_425_taken (by rd_stack)
+    (by
+      rw [voteHashMem_evm, voteSenderKeccak_evm]
+      exact u256_zero_sub_ne_zero hweight) rd425
+  simp only [rd_block, voteHashMem_evm, voteSenderKeccak_evm] at r
+  exact ⟨_, _, r.ballotCast rfl rfl (by decide) rfl⟩
+
+theorem voteSenderPacked_evm (σ : AccountMap) (I : ExecutionEnv) :
+    (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+      (fun ac => ac.storage.getD (voteSenderSlot I + UInt256.ofNat 1) (⟨0⟩ : UInt256))) =
+        voteSenderPackedWord σ I := rfl
 
 theorem ballotVoteX_afterNotVoted {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1150,55 +953,29 @@ theorem ballotVoteX_afterNotVoted {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd516⟩ := ballotVoteX_afterWeight
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hweight hreach
-  have rd521 := evm_run rd516 with [jumpdest, push1 ⟨1⟩, dup2, add]
-  obtain ⟨_, _, rd522₀⟩ := rd521.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd522⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨522⟩
-      [voteSenderPackedWord σ I, voteSenderSlot I, voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [voteSenderPackedWord, voteSenderPackedSlot, initState] using! rd522₀⟩
-  have rd525 := evm_run rd522 with [push1 ⟨255⟩, and, iszero]
-  have hzero : UInt256.isZero (UInt256.land ⟨255⟩ (voteSenderPackedWord σ I)) = ⟨1⟩ := by
-    rw [u256_land_comm]
-    change UInt256.isZero (voteSenderVotedByte σ I) = ⟨1⟩
-    rw [hvoted]
-    decide
-  have rd525' := rd525
-  rw [hzero] at rd525'
-  exact ⟨_, _, evm_run rd525' with [push2 ⟨586⟩, jumpiT (by decide) (by jump_dest)]⟩
+  exact ballot_block_516_taken (by rd_stack)
+    (by
+      rw [voteSenderPacked_evm, u256_land_comm]
+      change UInt256.isZero (voteSenderVotedByte σ I) ≠ _
+      rw [hvoted]; decide) rd516
 
 theorem ballotVoteX_afterSenderStores {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
     (hweight : voteSenderWeightWord σ I ≠ ⟨0⟩)
     (hvoted : voteSenderVotedByte σ I = ⟨0⟩)
+    (hpf : I.perm = false)
     (hreach : ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨137⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    (I.perm = true ∧ ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨611⟩
-      [⟨2⟩, voteSenderSlot I, voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C)
-    ∨ (I.perm = false ∧ RDstatic fork ballotBytecode g (initState σ g A I)) := by
+    RDstatic fork ballotBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd586⟩ := ballotVoteX_afterNotVoted
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hweight hvoted hreach
-  have rd593 := evm_run rd586 with [jumpdest, push1 ⟨1⟩, dup2, dup2, add, dup1]
-  obtain ⟨_, _, rd594⟩ := rd593.sload (by decide) (by evm_ov)
-  have rd600 := evm_run rd594 with [push1 ⟨255⟩, not, and, swap1, swap2]
-  have rd601 := RD.or rd600 (by decide) (by evm_ov)
-  have rd602 := evm_run rd601 with [swap1]
-  by_cases hp : I.perm = true
-  swap
-  · have hpf : I.perm = false := by simpa using hp
-    exact Or.inr ⟨hpf, rd602.sstoreStatic hpf (by decide) (by evm_ov)⟩
-  refine Or.inl ⟨hp, ?_⟩
-  obtain ⟨_, _, rd603⟩ := rd602.sstore hp (by decide) (by evm_ov)
-  have rd610 := evm_run rd603 with [push1 ⟨2⟩, dup1, dup3, add, dup4, swap1]
-  obtain ⟨_, _, rd611⟩ := rd610.sstore hp (by decide) (by evm_ov)
-  exact ⟨_, _, by
-    simpa [voteAfterVoteMap, voteAfterVotedMap, voteSenderVotedStoreWord,
-      voteSenderPackedWord, voteSenderPackedSlot, voteSenderVoteSlot, u256_add_comm,
-      u256_land_comm, u256_lor_comm, initState] using! rd611⟩
+  obtain ⟨_, _, r⟩ := ballot_seg_586_602 (by rd_stack) rd586
+  simp only [rd_block] at r
+  exact r.sstoreStatic hpf
+    ((Examples.Ballot.Bytecode.decodes_code (t := 586) rfl).drop 14 602 rfl).head
+    (by rd_stack)
 
 theorem ballotVoteX_afterBounds {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1213,33 +990,20 @@ theorem ballotVoteX_afterBounds {σ A I} {g : Sat256} {sel : UInt256}
       [voteProposalWord I, ⟨2⟩, voteSenderWeightWord (voteAfterVoteMap σ I) I,
         voteSenderSlot I, voteProposalWord I, ⟨156⟩, sel]
       (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C := by
-  obtain ⟨_, _, rd611⟩ := permSplit_true hperm (ballotVoteX_afterSenderStores
+  obtain ⟨_, _, rd586⟩ := ballotVoteX_afterNotVoted
     (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz36 hsize hszhi hweight hvoted hreach)
-  have rd612 := evm_run rd611 with [dup2]
-  obtain ⟨_, _, rd613₀⟩ := rd612.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd613⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨613⟩
-      [voteSenderWeightWord (voteAfterVoteMap σ I) I, ⟨2⟩, voteSenderSlot I,
-        voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C := by
-    exact ⟨_, _, by simpa [voteSenderWeightWord, initState] using! rd613₀⟩
-  have rd614 := evm_run rd613 with [dup2]
-  obtain ⟨_, _, rd615₀⟩ := rd614.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd615⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨615⟩
-      [voteProposalsLengthWord (voteAfterVoteMap σ I) I,
-        voteSenderWeightWord (voteAfterVoteMap σ I) I, ⟨2⟩, voteSenderSlot I,
-        voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C := by
-    exact ⟨_, _, by simpa [voteProposalsLengthWord, initState] using! rd615₀⟩
+    hsz36 hsize hszhi hweight hvoted hreach
   have hlt : UInt256.lt (voteProposalWord I) (voteProposalsLengthWord (voteAfterVoteMap σ I) I)
       = ⟨1⟩ :=
     ult_one hbound
-  have rd621 := evm_run rd615 with [swap1, swap2, swap1, dup5, swap1, dup2, lt]
-  have rd621' := rd621
-  rw [hlt] at rd621'
-  exact ⟨_, _, evm_run rd621' with [push2 ⟨633⟩, jumpiT (by decide) (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := ballot_block_586_taken (by rd_stack) hperm
+    (by
+      rw [voteAfterVoteMap_evm]
+      change UInt256.lt (voteProposalWord I)
+        (voteProposalsLengthWord (voteAfterVoteMap σ I) I) ≠ _
+      rw [hlt]; decide) rd586
+  simp only [rd_block, voteAfterVoteMap_evm] at r
+  exact ⟨_, _, r⟩
 
 theorem ballotVoteX_toCheckedAdd {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1260,19 +1024,9 @@ theorem ballotVoteX_toCheckedAdd {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd633⟩ := ballotVoteX_afterBounds
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hperm hweight hvoted hbound hreach
-  have rd652 := evm_run rd633 with [
-    jumpdest, swap1, push0,
-    raw mstore 0 (voteProposalBaseMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost (by simp [voteProposalBaseMem]) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push0,
-    raw keccak256 0 proposalsDataBase (UInt256.ofNat 3) (by decide)
-      mem_cost (voteProposalsDataBaseKeccak I) (by decide) (by evm_ov),
-    swap1, push1 ⟨2⟩, mul, add, push1 ⟨1⟩, add, push0, dup3, dup3]
-  obtain ⟨_, _, rd653⟩ := rd652.sload (by decide) (by evm_ov)
-  have rd1835 := evm_run rd653 with [
-    push2 ⟨662⟩, swap2, swap1, push2 ⟨1835⟩, jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [voteProposalCountWord, voteProposalCountSlot_evm, initState] using rd1835⟩
+  obtain ⟨_, _, r⟩ := ballot_block_633 (by rd_stack) rd633
+  simp only [rd_block, voteProposalBaseKeccak_evm, voteProposalCountSlot_evm'] at r
+  exact ⟨_, _, r.ballotCast rfl rfl (by decide) rfl⟩
 
 theorem ballotVoteX_afterCheckedAdd {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1299,20 +1053,16 @@ theorem ballotVoteX_afterCheckedAdd {σ A I} {g : Sat256} {sel : UInt256}
     hsz36 hsize hszhi hperm hweight hvoted hbound hreach
   let count := voteProposalCountWord (voteAfterVoteMap σ I) I
   let weight := voteSenderWeightWord (voteAfterVoteMap σ I) I
-  have rd1842 := evm_run rd1835 with [jumpdest, dup1, dup3, add, dup1, dup3, gt, iszero]
   have hsumNat : (weight + count).toNat = weight.toNat + count.toNat := by
     rw [uadd_toNat]
     exact Nat.mod_eq_of_lt (by simpa [count, weight, Nat.add_comm] using hfit)
   have hgt : UInt256.gt count (weight + count) = ⟨0⟩ :=
     Reasoning.Theory.ugt_zero (by rw [hsumNat]; omega)
-  have rd1842' := rd1842
-  rw [show voteProposalCountWord (voteAfterVoteMap σ I) I = count from rfl,
-      show voteSenderWeightWord (voteAfterVoteMap σ I) I = weight from rfl, hgt,
-      show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd1842'
-  have rd1866 := evm_run rd1842' with [push2 ⟨1866⟩, jumpiT (by decide) (by jump_dest)]
-  have rd662 := evm_run rd1866 with [jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [count, weight] using rd662⟩
+  have r := ballot_block_1835_taken (by rd_stack)
+    (by
+      change UInt256.isZero (UInt256.gt count (weight + count)) ≠ _
+      rw [hgt]; decide) rd1835
+  exact ⟨_, _, ballot_block_1866 (by rd_stack) (by jump_dest) r⟩
 
 theorem ballotVoteX_success {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1332,12 +1082,14 @@ theorem ballotVoteX_success {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd662⟩ := ballotVoteX_afterCheckedAdd
     (σ := σ) (A := A) (I := I) (g := g) (sel := sel)
     hsz36 hsize hszhi hperm hweight hvoted hbound hfit hreach
-  have rd665 := evm_run rd662 with [jumpdest, swap1, swap2]
-  obtain ⟨_, _, rd666⟩ := rd665.sstore hperm (by decide) (by evm_ov)
-  have rd156 := evm_run rd666 with [pop, pop, pop, pop, jump (by jump_dest), jumpdest]
-  exact by
-    simpa [voteSuccessMap, voteUpdatedProposalCount, u256_add_comm] using!
-      rd156.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, r⟩ := ballot_block_662 (by rd_stack) hperm (by jump_dest) rd662
+  have hmap : sstoreAccountMap I.codeOwner (voteAfterVoteMap σ I) (voteProposalCountSlot I)
+      (voteSenderWeightWord (voteAfterVoteMap σ I) I +
+        voteProposalCountWord (voteAfterVoteMap σ I) I) = voteSuccessMap σ I := by
+    unfold voteSuccessMap voteUpdatedProposalCount
+    rw [u256_add_comm]; rfl
+  rw [hmap] at r
+  exact ballot_block_156 (by rd_stack) r
 
 theorem ballotVoteX_weightRevert {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1348,61 +1100,12 @@ theorem ballotVoteX_weightRevert {σ A I} {g : Sat256} {sel : UInt256}
     RDrev fork ballotBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd425⟩ := ballotVoteX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel) hsz36 hsize hszhi hreach
-  have rd440 := evm_run rd425 with [
-    jumpdest, caller, push0, swap1, dup2,
-    raw mstore 0 (voteKeyMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost (by simp [voteKeyMem, voteSourceWord]) (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨32⟩,
-    raw mstore 0 (voteHashMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost (by
-        change (UInt256.toByteArray (⟨1⟩ : UInt256)).write 0 (voteKeyMem I) 32 32 =
-          voteHashMem I
-        rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup2,
-    raw keccak256 0 (voteSenderSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost (voteSenderKeccakSlot I) (by decide) (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd442₀⟩ := rd440.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd442⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨442⟩
-      [voteSenderWeightWord σ I, voteSenderSlot I, ⟨0⟩, voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [voteSenderWeightWord, initState] using! rd442₀⟩
-  have rd444 := evm_run rd442 with [swap1, swap2, sub]
-  have hsubzero : UInt256.sub ⟨0⟩ (voteSenderWeightWord σ I) = ⟨0⟩ := by
-    rw [hweight]
-    decide
-  have rd444' := rd444
-  rw [hsubzero] at rd444'
-  have rd449 := evm_run rd444' with [push2 ⟨516⟩, jumpiNT (by decide)]
-  have rd452 := evm_run rd449 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (voteHashMem_mload64 I) (by decide) (by evm_ov)]
-  have rd456 := rd452.pushConst ⟨0x461bcd⟩ (width := 3) (op := .PUSH3)
-    (by decide) (by decide) (by evm_ov)
-  have rd475 := evm_run rd456 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 6 (voteErrorMem0 I) (UInt256.ofNat 5)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (voteErrorMem1 I) (UInt256.ofNat 6)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨20⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3 (voteWeightErrorMem2 I) (UInt256.ofNat 7)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov)]
-  have rd496 := rd475.pushConst voteWeightStringRaw (width := 20) (op := .PUSH20)
-    (by decide) (by decide) (by evm_ov)
-  exact evm_run rd496 with [
-    push1 ⟨96⟩, shl, push1 ⟨68⟩, dup3, add,
-    raw mstore 3 (voteWeightErrorMem3 I) (UInt256.ofNat 8)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨100⟩, add,
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost (voteWeightErrorMem3_mload64 I) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
+  obtain ⟨_, _, r⟩ := ballot_block_425_fallthrough (by rd_stack)
+    (by
+      rw [voteHashMem_evm, voteSenderKeccak_evm]
+      change UInt256.sub ⟨0⟩ (voteSenderWeightWord σ I) = _
+      rw [hweight]; decide) rd425
+  exact ballot_block_507 (by rd_stack) (ballot_block_449 (by rd_stack) r)
 
 theorem ballotVoteX_votedRevert {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1415,50 +1118,12 @@ theorem ballotVoteX_votedRevert {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd516⟩ := ballotVoteX_afterWeight
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hweight hreach
-  have rd521 := evm_run rd516 with [jumpdest, push1 ⟨1⟩, dup2, add]
-  obtain ⟨_, _, rd522₀⟩ := rd521.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd522⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨522⟩
-      [voteSenderPackedWord σ I, voteSenderSlot I, voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by
-      simpa [voteSenderPackedWord, voteSenderPackedSlot, initState] using! rd522₀⟩
-  have rd525 := evm_run rd522 with [push1 ⟨255⟩, and, iszero]
-  have hzero : UInt256.isZero (UInt256.land ⟨255⟩ (voteSenderPackedWord σ I)) = ⟨0⟩ := by
-    rw [u256_land_comm]
-    change UInt256.isZero (voteSenderVotedByte σ I) = ⟨0⟩
-    exact isZero_eq_zero_of_ne hvoted
-  have rd525' := rd525
-  rw [hzero] at rd525'
-  have rd530 := evm_run rd525' with [push2 ⟨586⟩, jumpiNT (by decide)]
-  have rd533 := evm_run rd530 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (voteHashMem_mload64 I) (by decide) (by evm_ov)]
-  have rd537 := rd533.pushConst ⟨0x461bcd⟩ (width := 3) (op := .PUSH3)
-    (by decide) (by decide) (by evm_ov)
-  have rd556 := evm_run rd537 with [
-    push1 ⟨229⟩, shl, dup2,
-    raw mstore 6 (voteErrorMem0 I) (UInt256.ofNat 5)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨4⟩, dup3, add,
-    raw mstore 3 (voteErrorMem1 I) (UInt256.ofNat 6)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨14⟩, push1 ⟨36⟩, dup3, add,
-    raw mstore 3 (voteVotedErrorMem2 I) (UInt256.ofNat 7)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov)]
-  have rd571 := rd556.pushConst voteVotedStringRaw (width := 14) (op := .PUSH14)
-    (by decide) (by decide) (by evm_ov)
-  exact evm_run rd571 with [
-    push1 ⟨145⟩, shl, push1 ⟨68⟩, dup3, add,
-    raw mstore 3 (voteVotedErrorMem3 I) (UInt256.ofNat 8)
-      (by decide) mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨100⟩, add, push2 ⟨507⟩, jump (by jump_dest),
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide)
-      mem_cost (voteVotedErrorMem3_mload64 I) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw rev 0 (by decide) mem_cost (by evm_ov)]
+  obtain ⟨_, _, r⟩ := ballot_block_516_fallthrough (by rd_stack)
+    (by
+      rw [voteSenderPacked_evm, u256_land_comm]
+      change UInt256.isZero (voteSenderVotedByte σ I) = _
+      exact isZero_eq_zero_of_ne hvoted) rd516
+  exact ballot_block_507 (by rd_stack) (ballot_block_530 (by rd_stack) r)
 
 theorem ballotVoteX_oob {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1470,37 +1135,19 @@ theorem ballotVoteX_oob {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨137⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork ballotBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd611⟩ := permSplit_true hperm (ballotVoteX_afterSenderStores
+  obtain ⟨_, _, rd586⟩ := ballotVoteX_afterNotVoted
     (σ := σ) (A := A) (g := g) (sel := sel)
-    hsz36 hsize hszhi hweight hvoted hreach)
-  have rd612 := evm_run rd611 with [dup2]
-  obtain ⟨_, _, rd613₀⟩ := rd612.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd613⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨613⟩
-      [voteSenderWeightWord (voteAfterVoteMap σ I) I, ⟨2⟩, voteSenderSlot I,
-        voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C := by
-    exact ⟨_, _, by simpa [voteSenderWeightWord, initState] using! rd613₀⟩
-  have rd614 := evm_run rd613 with [dup2]
-  obtain ⟨_, _, rd615₀⟩ := rd614.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd615⟩ : ∃ k C, RD fork ballotBytecode I g
-      (initState σ g A I) ⟨615⟩
-      [voteProposalsLengthWord (voteAfterVoteMap σ I) I,
-        voteSenderWeightWord (voteAfterVoteMap σ I) I, ⟨2⟩, voteSenderSlot I,
-        voteProposalWord I, ⟨156⟩, sel]
-      (voteHashMem I) (UInt256.ofNat 3) ByteArray.empty (voteAfterVoteMap σ I) k C := by
-    exact ⟨_, _, by simpa [voteProposalsLengthWord, initState] using! rd615₀⟩
+    hsz36 hsize hszhi hweight hvoted hreach
   have hlt : UInt256.lt (voteProposalWord I) (voteProposalsLengthWord (voteAfterVoteMap σ I) I)
       = ⟨0⟩ :=
     ult_zero (Nat.le_of_not_gt hbound)
-  have rd621 := evm_run rd615 with [swap1, swap2, swap1, dup5, swap1, dup2, lt]
-  have rd621' := rd621
-  rw [hlt] at rd621'
-  have rd1815 := evm_run rd621' with [
-    push2 ⟨633⟩, jumpiNT (by decide), push2 ⟨633⟩, push2 ⟨1815⟩, jump (by jump_dest)]
-  exact RD.ballotPanic32Revert1815 rd1815
-    (by simp only [List.length_cons, List.length_nil]; omega)
-
+  obtain ⟨_, _, r⟩ := ballot_block_586_fallthrough (by rd_stack) hperm
+    (by
+      rw [voteAfterVoteMap_evm]
+      change UInt256.lt (voteProposalWord I)
+        (voteProposalsLengthWord (voteAfterVoteMap σ I) I) = _
+      rw [hlt]; rfl) rd586
+  exact RD.ballotPanic32Revert1815 (ballot_block_626 (by rd_stack) r) (by rd_stack)
 
 theorem ballotVoteX_overflow {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -1520,17 +1167,13 @@ theorem ballotVoteX_overflow {σ A I} {g : Sat256} {sel : UInt256}
     hsz36 hsize hszhi hperm hweight hvoted hbound hreach
   let count := voteProposalCountWord (voteAfterVoteMap σ I) I
   let weight := voteSenderWeightWord (voteAfterVoteMap σ I) I
-  have rd1842 := evm_run rd1835 with [jumpdest, dup1, dup3, add, dup1, dup3, gt, iszero]
   have hgt : UInt256.gt count (weight + count) = ⟨1⟩ := by
     exact u256_gt_add_right_of_overflow' count weight (by simpa [count, weight] using hover)
-  have rd1842' := rd1842
-  rw [show voteProposalCountWord (voteAfterVoteMap σ I) I = count from rfl,
-      show voteSenderWeightWord (voteAfterVoteMap σ I) I = weight from rfl, hgt,
-      show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd1842'
-  have rd1847 := evm_run rd1842' with [push2 ⟨1866⟩, jumpiNT (by decide)]
-  exact RD.ballotPanic11Revert1847 rd1847
-    (by simp only [List.length_cons, List.length_nil]; omega)
-
+  have r := ballot_block_1835_fallthrough (by rd_stack)
+    (by
+      change UInt256.isZero (UInt256.gt count (weight + count)) = _
+      rw [hgt]; decide) rd1835
+  exact RD.ballotPanic11Revert1847 r (by rd_stack)
 
 theorem voteSenderWeightCurrent_init {σ A I} {g : Sat256} :
     voteSenderWeightCurrent (initState σ g A I) I = voteSenderWeightWord σ I := by
@@ -1700,7 +1343,9 @@ theorem ballotVoteBodyCore_success
   exact (ballotVoteX_success (g := Sat256.ofUInt256 g)
       hsz36 hsize hbig hperm hweight hvoted hbound hfit hreach)
     |>.reEquivExecutionGen hcode hd hdec hbody hacc
-      (returnEquiv.fallthrough rfl rfl (by native_decide))
+      (returnEquiv.fallthrough rfl rfl (by
+        simp [voteTransition, encodeReturnValues?, encodeABIValues?,
+          encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
 
 theorem ballotVoteBodyCore_overflow
     {σ A I} {g : UInt256} {sel : UInt256}
@@ -1805,8 +1450,8 @@ theorem ballotVoteBodyCore_static
       rw [voteSenderVotedByteCurrent_init]
       exact hvoted)
     (by simp only [initState]; exact hpf)
-  exact (permSplit_false hpf (ballotVoteX_afterSenderStores (g := Sat256.ofUInt256 g)
-      hsz36 hsize hbig hweight hvoted hreach))
+  exact (ballotVoteX_afterSenderStores (g := Sat256.ofUInt256 g)
+      hsz36 hsize hbig hweight hvoted hpf hreach)
     |>.reEquivStaticHalt hcode hd hdec hbody
 
 theorem ballotVoteBodyCore_voted

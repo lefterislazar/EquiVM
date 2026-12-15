@@ -166,17 +166,19 @@ theorem ballotDelegateTailNotVotedSuccessEquiv_general
       rw [delegateTailVoterWeightCurrent_afterSenderState_init,
         delegateTailSenderWeightCurrent_afterSenderState_init]
       exact hfitStele)
-  have hreach1211 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
+  have hreach1174 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
     (σ := σ) (A := A) (I := I)
     (g := Sat256.ofUInt256 g) (sel := sel) (w := w) hcanonTail hdelegateWeight
     hreach
-  exact (ballotDelegateX_tailNotVotedSuccessFrom1211
+  exact (ballotDelegateX_tailNotVotedSuccessFrom1174
       (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g)
-      (sel := sel) (w := w) hperm hdelegateNotVoted hfit hreach1211)
+      (sel := sel) (w := w) hperm hdelegateNotVoted hfit hreach1174)
     |>.reEquivExecutionGen hcode hd hdec hbody
       (delegateTailFalseSuccessState_accountMap_eq_init
         (σ := σ)         (A := A) (I := I) (g := Sat256.ofUInt256 g) w)
-      (returnEquiv.fallthrough rfl rfl (by native_decide))
+      (returnEquiv.fallthrough rfl rfl (by
+        simp [delegateTransition, encodeReturnValues?, encodeABIValues?,
+          encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
 
 theorem ballotDelegateTailNotVotedOverflowEquiv_general
     {σ A I}
@@ -237,13 +239,13 @@ theorem ballotDelegateTailNotVotedOverflowEquiv_general
       rw [delegateTailVoterWeightCurrent_afterSenderState_init,
         delegateTailSenderWeightCurrent_afterSenderState_init]
       exact hoverStele)
-  have hreach1211 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
+  have hreach1174 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
     (σ := σ) (A := A) (I := I)
     (g := Sat256.ofUInt256 g) (sel := sel) (w := w) hcanonTail hdelegateWeight
     hreach
-  exact (ballotDelegateX_tailNotVotedOverflowFrom1211
+  exact (ballotDelegateX_tailNotVotedOverflowFrom1174
       (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g)
-      (sel := sel) (w := w) hdelegateNotVoted hover hreach1211)
+      (sel := sel) (w := w) hperm hdelegateNotVoted hover hreach1174)
     |>.reEquivExecutionRevert hcode hd hdec hbody
 
 theorem ballotDelegateTailVotedSuccessEquiv_general
@@ -318,17 +320,19 @@ theorem ballotDelegateTailVotedSuccessEquiv_general
       rw [delegateTailProposalCountCurrent_init,
         delegateTailSenderWeightCurrent_afterSenderState_init]
       exact hfitStele)
-  have hreach1211 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
+  have hreach1174 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
     (σ := σ) (A := A) (I := I)
     (g := Sat256.ofUInt256 g) (sel := sel) (w := w) hcanonTail hdelegateWeight
     hreach
-  exact (ballotDelegateX_tailVotedSuccessFrom1211
+  exact (ballotDelegateX_tailVotedSuccessFrom1174
       (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g)
-      (sel := sel) (w := w) hperm hdelegateVoted hbound hfit hreach1211)
+      (sel := sel) (w := w) hperm hdelegateVoted hbound hfit hreach1174)
     |>.reEquivExecutionGen hcode hd hdec hbody
       (delegateTailTrueSuccessState_accountMap_eq_init
         (σ := σ)         (A := A) (I := I) (g := Sat256.ofUInt256 g) w)
-      (returnEquiv.fallthrough rfl rfl (by native_decide))
+      (returnEquiv.fallthrough rfl rfl (by
+        simp [delegateTransition, encodeReturnValues?, encodeABIValues?,
+          encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
 
 theorem ballotDelegateTailVotedOobEquiv_general
     {σ A I}
@@ -389,13 +393,13 @@ theorem ballotDelegateTailVotedOobEquiv_general
       rw [delegateTailVoterVoteCurrent_afterSenderState_init,
         delegateTailProposalsLengthCurrent_afterSenderState_init]
       exact hboundStele)
-  have hreach1211 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
+  have hreach1174 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
     (σ := σ) (A := A) (I := I)
     (g := Sat256.ofUInt256 g) (sel := sel) (w := w) hcanonTail hdelegateWeight
     hreach
-  exact (ballotDelegateX_tailVotedOobFrom1211
+  exact (ballotDelegateX_tailVotedOobFrom1174
       (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g)
-      (sel := sel) (w := w) hdelegateVoted hbound hreach1211)
+      (sel := sel) (w := w) hperm hdelegateVoted hbound hreach1174)
     |>.reEquivExecutionRevert hcode hd hdec hbody
 
 theorem ballotDelegateTailVotedOverflowEquiv_general
@@ -468,13 +472,13 @@ theorem ballotDelegateTailVotedOverflowEquiv_general
       rw [delegateTailProposalCountCurrent_init,
         delegateTailSenderWeightCurrent_afterSenderState_init]
       exact hoverStele)
-  have hreach1211 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
+  have hreach1174 := permSplit_true hperm <| ballotDelegateX_tailAfterSenderPackedStoreFrom1134
     (σ := σ) (A := A) (I := I)
     (g := Sat256.ofUInt256 g) (sel := sel) (w := w) hcanonTail hdelegateWeight
     hreach
-  exact (ballotDelegateX_tailVotedOverflowFrom1211
+  exact (ballotDelegateX_tailVotedOverflowFrom1174
       (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g)
-      (sel := sel) (w := w) hdelegateVoted hbound hover hreach1211)
+      (sel := sel) (w := w) hperm hdelegateVoted hbound hover hreach1174)
     |>.reEquivExecutionRevert hcode hd hdec hbody
 
 /-! ## Complete delegate loop continuation -/

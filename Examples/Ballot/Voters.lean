@@ -10,21 +10,6 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
 
-section
-set_option maxRecDepth 2000000
-set_option maxHeartbeats 2000000
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-namespace Ballot
-
-theorem votersSubRet128_toNat :
-    (UInt256.sub ((⟨128⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 128 := by
-  decide
-
-end Ballot
-
-end
-
 namespace Ballot
 
 /-! ## `voters(address)` getter -/
@@ -209,25 +194,6 @@ theorem votersBaseSlotMem_read64 :
       (by rw [solcFreePtrMem_size]; omega) (by omega)
       (by rw [solcFreePtrMem_size]),
     solcFreePtrMem_read64]
-
-theorem votersHashMem_read0 (a : UInt256) :
-    (votersHashMem a).readWithPadding 0 32 = UInt256.toByteArray a := by
-  unfold votersHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by omega),
-    show (UInt256.toByteArray a).extract 0 32 = UInt256.toByteArray a from by
-      apply ByteArray.ext
-      rw [ByteArray.data_extract]
-      exact Array.extract_eq_self_of_le (by
-        change (UInt256.toByteArray a).size ≤ 32
-        rw [toByteArray_size])]
-
-theorem votersHashMem_read32 (a : UInt256) :
-    (votersHashMem a).readWithPadding 32 32 = UInt256.toByteArray (⟨1⟩ : UInt256) := by
-  unfold votersHashMem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size])
-      (by rw [votersBaseSlotMem_size]; omega) (by omega)
-      (by rw [votersBaseSlotMem_size]; omega),
-    votersBaseSlotMem_read32]
 
 theorem votersHashMem_read64 (a : UInt256) :
     (votersHashMem a).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
@@ -554,10 +520,11 @@ theorem ballotVotersReturnEncoding (weight packed vote : UInt256) :
         some (EVM.Word.toBytesBE vote) := by
     simp [uint256, uint256Int, encodeABIValue?, encodeABIWord?, hvote, hvoteLt]
   have hhead :
-      abiTupleHeadSize? [uint256, boolTy, addr, uint256] = some 128 := by native_decide
-  have hdynUint : isDynamicABIType uint256 = false := by native_decide
-  have hdynBool : isDynamicABIType boolTy = false := by native_decide
-  have hdynAddr : isDynamicABIType addr = false := by native_decide
+      abiTupleHeadSize? [uint256, boolTy, addr, uint256] = some 128 := by
+    simp [abiTupleHeadSize?, isDynamicABIType, staticABIEncodedSize?, uint256, boolTy, addr]
+  have hdynUint : isDynamicABIType uint256 = false := by decide
+  have hdynBool : isDynamicABIType boolTy = false := by decide
+  have hdynAddr : isDynamicABIType addr = false := by decide
   rw [toByteArray_eq_toBytesBE weight,
     toByteArray_eq_toBytesBE (UInt256.isZero (UInt256.isZero (UInt256.land packed ⟨255⟩))),
     toByteArray_eq_toBytesBE (UInt256.land (UInt256.div packed ⟨256⟩) solcAddrMask),
@@ -575,9 +542,8 @@ end Ballot
 
 namespace Reasoning.Reach
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory ballotBlocks
 
-set_option maxHeartbeats 500000 in
 /-- Ballot's shared solc one-address decoder at pc 1770, success branch. -/
 theorem RD.ballotDecodeAddressOk1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
     {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
@@ -592,18 +558,10 @@ theorem RD.ballotDecodeAddressOk1770 {g : Sat256} {s0 : State} {ee : ExecutionEn
   have hclean : UInt256.eq (calldataWord ee.calldata 4)
       (UInt256.land (calldataWord ee.calldata 4) solcAddrMask) = ⟨1⟩ :=
     solcAddrCanon_eq hcanon
-  have hclean' : UInt256.eq
-        (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-        (UInt256.land
-          (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨1⟩ := by
-    simpa [calldataWord, solcAddrMask] using! hclean
-  exact ⟨_, _, evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiT (by rw [hsltval]; decide) (by jump_dest),
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨1808⟩, jumpiT (by rw [hclean']; decide) (by jump_dest),
-    jumpdest, swap4, swap3, pop, pop, pop, jump hret ]⟩
+  have r1 := ballot_block_1770_taken (by rd_stack) (by erw [hsltval]; decide) h
+  have r2 := ballot_block_1786_taken (by rd_stack)
+    (by erw [ballot_addrMask, hclean]; decide) r1
+  exact ⟨_, _, ballot_block_1808 (by rd_stack) hret r2⟩
 
 theorem RD.ballotDecodeAddressLenRevert1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
@@ -613,15 +571,9 @@ theorem RD.ballotDecodeAddressLenRevert1770 {g : Sat256} {s0 : State} {ee : Exec
     (hsltval : UInt256.slt (UInt256.sub (UInt256.ofNat ee.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩)
     (hov : R.length + 10 ≤ 1024) :
     RDrev fork ballotBytecode g s0 :=
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiNT (by rw [hsltval]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by
-      have hR : R.length ≤ 1024 - 10 := Nat.le_sub_of_add_le hov
-      simp only [List.length_cons]
-      omega) ]
+  ballot_block_1783 (by rd_stack)
+    (ballot_block_1770_fallthrough (by rd_stack) (by erw [hsltval]; decide) h)
 
-set_option maxHeartbeats 300000 in
 theorem RD.ballotDecodeAddressNoncanonRevert1770 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
     {rdata : ByteArray} {acc : AccountMap}
@@ -631,19 +583,10 @@ theorem RD.ballotDecodeAddressNoncanonRevert1770 {g : Sat256} {s0 : State} {ee :
     (hnc : UInt256.eq (calldataWord ee.calldata 4)
         (UInt256.land (calldataWord ee.calldata 4) solcAddrMask) = ⟨0⟩)
     (hov : R.length + 12 ≤ 1024) :
-    RDrev fork ballotBytecode g s0 :=
-  have hnc' : UInt256.eq
-        (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-        (UInt256.land
-          (uInt256OfByteArray (ee.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
-          (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨0⟩ := by
-    simpa [calldataWord, solcAddrMask] using! hnc
-  evm_run h with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, dup5, sub, slt, iszero, push2 ⟨1786⟩,
-    jumpiT (by rw [hsltval]; decide) (by jump_dest),
-    jumpdest, dup2, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨1808⟩, jumpiNT (by rw [hnc']),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+    RDrev fork ballotBytecode g s0 := by
+  have r1 := ballot_block_1770_taken (by rd_stack) (by erw [hsltval]; decide) h
+  exact ballot_block_1805 (by rd_stack)
+    (ballot_block_1786_fallthrough (by rd_stack) (by erw [ballot_addrMask, hnc]; rfl) r1)
 
 end Reasoning.Reach
 
@@ -651,6 +594,7 @@ namespace Ballot
 
 /-! ## EVM trace -/
 
+open ballotBlocks in
 theorem ballotVotersX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨305⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
@@ -658,9 +602,7 @@ theorem ballotVotersX_toDecoder {σ A I} {g : Sat256} {sel : UInt256}
       [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨319⟩, ⟨370⟩, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
   obtain ⟨_, _, rd305⟩ := hreach
-  exact ⟨_, _, evm_run rd305 with [
-    jumpdest, push2 ⟨370⟩, push2 ⟨319⟩, calldatasize, push1 ⟨4⟩, push2 ⟨1770⟩,
-    jump (by jump_dest) ]⟩
+  exact ⟨_, _, ballot_block_305 (by rd_stack) rd305⟩
 
 theorem ballotVotersX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -675,9 +617,8 @@ theorem ballotVotersX_decoded {σ A I} {g : Sat256} {sel : UInt256}
     solcDecodeLenCheckOk_4_32 hsz36 hszhi hsize
   obtain ⟨_, _, rd1770⟩ := ballotVotersX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hreach
-  simpa [votersArgWord, calldataWord] using
-    RD.ballotDecodeAddressOk1770 (R := [⟨370⟩, sel]) rd1770 hslt hcanon (by jump_dest)
-      (by simp only [List.length_cons, List.length_nil]; omega)
+  exact RD.ballotDecodeAddressOk1770 (R := [⟨370⟩, sel]) rd1770 hslt hcanon (by jump_dest)
+    (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem ballotVotersX_decodeRevert_short {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -716,9 +657,9 @@ theorem ballotVotersX_decodeRevert_noncanon {σ A I} {g : Sat256} {sel : UInt256
   obtain ⟨_, _, rd1770⟩ := ballotVotersX_toDecoder
     (σ := σ) (A := A) (g := g) (sel := sel) hreach
   exact RD.ballotDecodeAddressNoncanonRevert1770 (R := [⟨370⟩, sel]) rd1770 hslt
-    (by simpa [votersArgWord] using hnc) (by simp only [List.length_cons, List.length_nil]; omega)
+    hnc (by simp only [List.length_cons, List.length_nil]; omega)
 
-set_option maxHeartbeats 500000 in
+open ballotBlocks in
 theorem ballotX_voters_ok {σ A I} {g : Sat256} {sel : UInt256}
     (hsz36 : 36 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -733,92 +674,31 @@ theorem ballotX_voters_ok {σ A I} {g : Sat256} {sel : UInt256}
   obtain ⟨_, _, rd319⟩ := ballotVotersX_decoded
     (σ := σ) (A := A) (g := g) (sel := sel)
     hsz36 hsize hszhi hcanon hreach
-  have hslot := votersKeccakSlot' I hcanon
-  have rd335 := evm_run rd319 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨32⟩, dup2, swap1,
-    raw mstore 0 votersBaseSlotMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push0, swap2, dup3,
-    raw mstore 0 (votersHashMem (votersArgWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1, swap2,
-    raw keccak256 0 (votersBaseSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hslot (by decide) (by evm_ov) ]
-  have rd337 := evm_run rd335 with [dup1]
-  obtain ⟨_, _, rd338⟩ := rd337.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd342⟩ := (evm_run rd338 with [swap2, dup2, add]).sload
-    (by decide) (by evm_ov)
-  obtain ⟨_, _, rd348⟩ := (evm_run rd342 with [
-    push1 ⟨2⟩, swap1, swap2, add ]).sload (by decide) (by evm_ov)
-  have rd353 := evm_run rd348 with [push1 ⟨255⟩, dup3, and, swap2, push2 ⟨256⟩, swap1]
-  have rd358 := RD.div rd353 (by decide) (by evm_ov)
-  have rd370 := evm_run rd358 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, swap1, dup5,
-    jump (by jump_dest) ]
-  have rd384 := evm_run rd370 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide) mem_cost
-      (votersHashMem_mload64 (votersArgWord I)) (by decide) (by evm_ov),
-    push2 ⟨194⟩, swap5, swap4, swap3, swap2, swap1, swap4, dup5]
-  have rd385 := evm_run rd384 with [
-    raw mstore 6 (votersReturnWeightMem (votersArgWord I) (votersWeightWord σ I)) (UInt256.ofNat 5)
-      (by decide) (by decide)
-      (by rfl) (by decide) (by evm_ov)]
-  have rd392 := evm_run rd385 with [
-    swap2, iszero, iszero, push1 ⟨32⟩, dup5, add]
-  have rd393 := evm_run rd392 with [
-    raw mstore 3
-      (votersReturnVotedMem (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I))
-      (UInt256.ofNat 6) (by decide)
-      (by decide)
-      (by rfl) (by decide) (by evm_ov)]
-  have rd405 := evm_run rd393 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, push1 ⟨64⟩, dup4, add]
-  have rd406 := evm_run rd405 with [
-    raw mstore 3
-      (votersReturnDelegateMem (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I)
-        (votersDelegateWord σ I))
-      (UInt256.ofNat 7) (by decide)
-      (by decide)
-      (by
-        change (UInt256.toByteArray
-            (UInt256.land solcAddrMask
-              (UInt256.land solcAddrMask (UInt256.div (votersPackedWord σ I) ⟨256⟩)))).write
-            0 (votersReturnVotedMem (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I))
-            192 32 =
-          votersReturnDelegateMem (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I)
-            (votersDelegateWord σ I)
-        rw [addressMask_div256_doubleMask]
-        rfl)
-      (by decide) (by evm_ov)]
-  have rd411 := evm_run rd406 with [push1 ⟨96⟩, dup3, add]
-  have rd412 := evm_run rd411 with [
-    raw mstore 3
-      (votersReturnMem (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I)
-        (votersDelegateWord σ I) (votersVoteWord σ I))
-      (UInt256.ofNat 8) (by decide)
-      (by decide)
-      (by rfl) (by decide) (by evm_ov)]
-  have rd416 := evm_run rd412 with [push1 ⟨128⟩, add, swap1, jump (by jump_dest)]
-  have rd423 := evm_run rd416 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 8) (by decide) mem_cost
-      (votersReturnMem_mload64 (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I)
-        (votersDelegateWord σ I) (votersVoteWord σ I))
-      (by decide) (by evm_ov)]
-  exact evm_run rd423 with [
-    dup1, swap2, sub, swap1,
-    raw ret 0
-      (UInt256.toByteArray (votersWeightWord σ I) ++
-        UInt256.toByteArray (votersBoolWord σ I) ++
-        UInt256.toByteArray (votersDelegateWord σ I) ++
-        UInt256.toByteArray (votersVoteWord σ I))
-      (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, votersSubRet128_toNat]
-        exact votersReturnMem_read128_128 (votersArgWord I) (votersWeightWord σ I) (votersBoolWord σ I)
-          (votersDelegateWord σ I) (votersVoteWord σ I))
-      (by evm_ov) ]
+  obtain ⟨_, _, r1⟩ := ballot_block_319 (by rd_stack) (by jump_dest) rd319
+  have hhash : (votersArgWord I).toByteArray.write 0
+      ((UInt256.ofNat 1).toByteArray.write 0 solcFreePtrMem (UInt256.ofNat 32).toNat 32)
+      (⟨0⟩ : UInt256).toNat 32 = votersHashMem (votersArgWord I) := rfl
+  have hslot : keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 64) (votersHashMem (votersArgWord I)) =
+      votersBaseSlot I := votersKeccakSlot' I hcanon
+  simp only [rd_block, hhash, hslot, ballot_addrMask] at r1
+  have r2 := ballot_block_370 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad (UInt256.ofNat 64) (votersHashMem (votersArgWord I)) = ⟨128⟩ from
+    votersHashMem_mload64 _] at r2
+  have r3 := r2.ballotCast (mem' := votersReturnMem (votersArgWord I) (votersWeightWord σ I)
+      (votersBoolWord σ I) (votersDelegateWord σ I) (votersVoteWord σ I)) rfl
+    (by
+      unfold votersReturnMem votersReturnDelegateMem votersDelegateWord
+      rw [← addressMask_div256_doubleMask]
+      rfl) rfl rfl
+  have r4 := ballot_block_194 (by rd_stack) r3
+  rw [show memLoad (UInt256.ofNat 64) (votersReturnMem (votersArgWord I) (votersWeightWord σ I)
+      (votersBoolWord σ I) (votersDelegateWord σ I) (votersVoteWord σ I)) = ⟨128⟩ from
+      votersReturnMem_mload64 _ _ _ _ _,
+    show (UInt256.sub (UInt256.ofNat 128 + ⟨128⟩) ⟨128⟩).toNat = 128 from by decide,
+    show (⟨128⟩ : UInt256).toNat = 128 from rfl,
+    votersReturnMem_read128_128] at r4
+  exact r4
 
 /-! ## Dispatch/decode bridge -/
 

@@ -39,17 +39,15 @@ theorem ballotChairpersonBodyReturns (evm : EVM.State) (locals : Store)
       change EvalResult.ok (storageLocLoad evm (addressOffset0Loc ⟨0⟩)) = _
       rw [storageLocLoad_address_offset0])
 
+open ballotBlocks in
 theorem ballotX_chairperson {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork ballotBytecode I g (initState σ g A I) ⟨203⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork ballotBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (chairpersonReturnWord σ I)) := by
   obtain ⟨_, _, rd203⟩ := hreach
-  have rd205 := evm_run rd203 with [jumpdest, push0]
-  obtain ⟨_, _, rd206⟩ := rd205.sload (by decide) (by evm_ov)
-  have rd221 := evm_run rd206 with [
-    push2 ⟨221⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest) ]
+  obtain ⟨_, _, rd221⟩ := ballot_block_203 (by rd_stack) rd203
+  simp only [rd_block, ballot_addrMask] at rd221
   obtain ⟨_, _, rd194⟩ := RD.ballotRoutineEncodeAddress
     (val := UInt256.land solcAddrMask (chairpersonWord σ I)) (ret := ⟨221⟩) (R := [sel])
     rd221 (by simp only [List.length_singleton]; omega)
