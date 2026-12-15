@@ -3,6 +3,7 @@ import Examples.UniswapV2Pair.SwapRecipientRuntime
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -18,14 +19,8 @@ theorem uniswapSwapRuntimeCallbackBranchCases
     (dataLen ≠ ⟨0⟩ ∧ ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨1911⟩
       (token1 :: token0 :: scratch1 :: scratch0 :: reserve1 :: reserve0 :: dataLen :: dataPtr :: toWord :: amount1Out :: amount0Out :: R)
       mem aw rdata σ k' C') := by
-  have rdGuard := evm_run rd with [jumpdest, dup7, iszero, push2 ⟨2091⟩]
   by_cases hz : dataLen = ⟨0⟩
-  · rw [hz] at rdGuard
-    have rdRet := evm_run rdGuard with [jumpiT (by decide) (by jump_dest)]
-    exact Or.inl ⟨hz, _, _, by simpa only [hz] using rdRet⟩
-  · rw [isZero_eq_zero_of_ne hz] at rdGuard
-    have rdEntry := evm_run rdGuard with [jumpiNT (by decide)]
-    exact Or.inr ⟨hz, _, _, rdEntry⟩
-
+  · exact Or.inl ⟨hz, _, _, uniswapV2Pair_block_1904_taken (by rd_stack) (by rw [hz]; decide) rd⟩
+  · exact Or.inr ⟨hz, _, _, uniswapV2Pair_block_1904_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hz) rd⟩
 
 end UniswapV2Pair

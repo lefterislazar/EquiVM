@@ -3,6 +3,7 @@ import Examples.UniswapV2Pair.SwapAdjustmentSource
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -30,18 +31,18 @@ theorem uniswapSwapAdjustmentsCases
       RD fork uniswapV2PairBytecode I g s0 ⟨2570⟩
         (swapAdjustedWord balance1 amount1In :: swapAdjustedWord balance0 amount0In ::
           amount1In :: amount0In :: balance1 :: balance0 :: R) mem aw rdata σ k' C') := by
-  have rd2492 := evm_run rd2491 with [jumpdest]
+  have rd2492 := rd2491.jumpdest (by uniswap_decode) (by rd_stack)
   rcases uniswapSwapAdjustmentRuntimeCases (second := false) rd2492 hle0
       hin hlo hgap hfitPtr haw hawLo hread (by omega) with
     ⟨hover0, rdRev⟩ | ⟨hfit0, _, _, rd2543⟩
   · exact Or.inl ⟨uniswapSwapAdjustmentsRevert0 evm balance0 hb0 hover0, rdRev⟩
-  · have rd2546 := evm_run rd2543 with [jumpdest, swap1, pop]
+  · have rd2546 := uniswapV2Pair_seg_2543_2546 (by rd_stack) rd2543
     rcases uniswapSwapAdjustmentRuntimeCases (second := true) rd2546 hle1
         hin hlo hgap hfitPtr haw hawLo hread (by simp only [List.length_cons]; omega) with
       ⟨hover1, rdRev⟩ | ⟨hfit1, _, _, rd2567⟩
     · exact Or.inl ⟨uniswapSwapAdjustmentsRevert1 evm balance0 balance1 amount0In
         hb0 hb1 hi0 hle0 hfit0 hover1, rdRev⟩
-    · have rd2570 := evm_run rd2567 with [jumpdest, swap1, pop]
+    · have rd2570 := uniswapV2Pair_seg_2567_2570 (by rd_stack) rd2567
       exact Or.inr ⟨uniswapSwapAdjustmentsSource evm balance0 balance1 amount0In amount1In
         hb0 hb1 hi0 hi1 hle0 hle1 hfit0 hfit1, hfit0, hfit1, _, _, rd2570⟩
 

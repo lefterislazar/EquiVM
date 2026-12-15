@@ -16,7 +16,7 @@ theorem swapCallbackPaddedMem_calldata {calldata mem : ByteArray} (ptr dataPtr d
         (164 + (swapCallbackPaddedLen dataLen).toNat) =
       mem.readWithPadding ptr.toNat 164 ++
         (ABI.padRightToWord (calldata.extract dataPtr.toNat (dataPtr.toNat + dataLen.toNat)).toList).toByteArray := by
-  have hnum : 2 ^ 64 < UInt256.size := by native_decide
+  have hnum : 2 ^ 64 < UInt256.size := by decide
   have hround := swapCallbackPaddedLen_bounds dataLen (by omega)
   let data := calldata.extract dataPtr.toNat (dataPtr.toNat + dataLen.toNat)
   have hsdata : data.size = dataLen.toNat := by dsimp only [data]; rw [ByteArray.size_extract]; omega

@@ -3,6 +3,7 @@ import Examples.UniswapV2Pair.SwapInvariantRuntime
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000
 
 set_option maxHeartbeats 1000000 in
@@ -17,6 +18,6 @@ theorem RD.uniswapSwapUpdateEntry
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨6959⟩
       (reserve1 :: reserve0 :: balance1 :: balance0 :: ⟨2712⟩ ::
         amount1In :: amount0In :: balance1 :: balance0 :: reserve1 :: reserve0 :: R) mem aw rdata σ k' C' := by
-  exact ⟨_, _, evm_run rd2701 with [push2 ⟨2712⟩, dup5, dup5, dup9, dup9, push2 ⟨6959⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_seg_2701_2712 (by rd_stack) rd2701⟩
 
 end UniswapV2Pair

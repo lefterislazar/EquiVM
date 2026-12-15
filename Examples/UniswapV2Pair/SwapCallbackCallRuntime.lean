@@ -4,6 +4,7 @@ import Examples.UniswapV2Pair.CallDepthLimit
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -17,11 +18,11 @@ theorem uniswapSwapCallbackCallPrepared
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨2054⟩
       (target :: target :: ⟨0⟩ :: ptr :: UInt256.sub endPtr ptr :: ptr :: ⟨0⟩ :: endPtr :: selector :: target :: R)
       mem aw rdata σ k' C' := by
-  have rd2045 := evm_run rd2041 with [push1 ⟨0⟩, push1 ⟨64⟩]
-  have rd2046 := RD.mloadWord rd2045 (by native_decide) hload (by evm_ov)
-  rw [hw64] at rd2046
-  have rd2054 := evm_run rd2046 with [dup1, dup4, sub, dup2, push1 ⟨0⟩, dup8, dup1]
-  exact ⟨_, _, rd2054⟩
+  have r := uniswapV2Pair_seg_2041_2054 (by rd_stack) rd2041
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) mem = ptr from hload,
+    show M aw (UInt256.ofNat 64) ⟨32⟩ = aw from hw64] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapSwapCallbackCallMade
@@ -44,11 +45,11 @@ theorem uniswapSwapCallbackCallMade
         ((if z then ⟨1⟩ else ⟨0⟩) :: endPtr :: selector :: target :: R) mem aw out σ' k' C' ∧
       out.size < UInt256.size := by
   obtain ⟨_, _, _, rd2069⟩ := RD.solcExtcodesizeGuardOkGas (okPc := ⟨2066⟩) rd2054 hcode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by jump_dest) (by native_decide)
-    (by native_decide) (by native_decide) (by simp only [List.length_cons]; omega)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by jump_dest) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by simp only [List.length_cons]; omega)
   obtain ⟨σ', z, out, A_in, callGas, k', C', hTheta, rd2070, hout⟩ :=
-    RD.call rd2069 (by native_decide) hdepth (by simp only [List.length_cons]; omega)
+    RD.call rd2069 (by uniswap_decode) hdepth (by simp only [List.length_cons]; omega)
   have hlen : (min (⟨0⟩ : UInt256) (UInt256.ofNat out.size)).toNat = 0 := by
     have hle : (⟨0⟩ : UInt256) ≤ UInt256.ofNat out.size := Nat.zero_le _
     simp only [min, hle, ↓reduceIte]
@@ -74,16 +75,16 @@ theorem uniswapSwapCallbackCallResultCases
   cases z with
   | false =>
     exact Or.inl ⟨rfl, RD.solcCallSuccessGuardMissing (okPc := ⟨2086⟩) rd2070 rfl
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       hout (by simp only [List.length_cons]; omega)⟩
   | true =>
     obtain ⟨_, _, rd2088⟩ := RD.solcCallSuccessGuardOk (okPc := ⟨2086⟩) rd2070 (by decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
       (by simp only [List.length_cons]; omega)
-    have rd2091 := evm_run rd2088 with [pop, pop, pop]
+    have rd2091 := uniswapV2Pair_seg_2088_2091 (by rd_stack) rd2088
     exact Or.inr ⟨rfl, _, _, rd2091⟩
 
 set_option maxHeartbeats 1000000 in
@@ -98,14 +99,14 @@ theorem uniswapSwapCallbackCannotCallReverts
     (hov : R.length + 12 ≤ 1024) : RDrev fork uniswapV2PairBytecode g s0 := by
   by_cases hcode : extCodeSizeWord σ target = ⟨0⟩
   · exact RD.solcExtcodesizeGuardMissing (okPc := ⟨2066⟩) rd2054 hcode
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by simp only [List.length_cons]; omega)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by simp only [List.length_cons]; omega)
   · obtain ⟨_, _, _, rd2069⟩ := RD.solcExtcodesizeGuardOkGas (okPc := ⟨2066⟩) rd2054 hcode
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest) (by native_decide)
-      (by native_decide) (by native_decide) (by simp only [List.length_cons]; omega)
-    obtain ⟨_, _, rd2070⟩ := RD.solcCallDepthLimit rd2069 (by native_decide) (hfail.resolve_left hcode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by jump_dest) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by simp only [List.length_cons]; omega)
+    obtain ⟨_, _, rd2070⟩ := RD.solcCallDepthLimit rd2069 (by uniswap_decode) (hfail.resolve_left hcode)
       (by simp only [List.length_cons]; omega)
     rcases uniswapSwapCallbackCallResultCases (z := false) rd2070 (by decide) (by omega) with
       hrev | ⟨hfalse, _⟩

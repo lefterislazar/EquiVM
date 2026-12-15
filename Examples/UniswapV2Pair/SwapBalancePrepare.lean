@@ -3,6 +3,7 @@ import Examples.UniswapV2Pair.PairBalanceHeaderRuntime
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -25,16 +26,15 @@ theorem RD.uniswapSwapBalance0Prepared
         toWord :: amount1Out :: amount0Out :: R)
       (balanceDynamicCalldataMem mem ptr (UInt256.ofNat I.codeOwner.val))
       (balanceDynamicCalldataWords aw ptr) rdata acc k' C' := by
-  have rd2092 := evm_run rd2091 with [jumpdest]
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have rd2092 := rd2091.jumpdest (by uniswap_decode) (by rd_stack)
   obtain ⟨_, _, rd2114⟩ := RD.uniswapPairBalanceHeaderStored (site := .swap0) rd2092
     hin hgap hlo haw hawLo hfit hread (by simp only [List.length_cons]; omega)
-  have rd2131 := evm_run rd2114 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup5, and,
-    swap2, push4 balanceOfSelectorWord, swap2]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask by native_decide] at rd2131
-  have rd2149 := evm_run rd2131 with [push1 ⟨36⟩, dup1, dup4, add, swap3, push1 ⟨32⟩,
-    swap3, swap2, swap1, dup3, swap1, sub, add, dup2, dup7, dup1]
-  rw [u256_sub_self, show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ by native_decide] at rd2149
-  exact ⟨_, _, rd2149⟩
+  have r := uniswapV2Pair_seg_2114_2149 (by rd_stack) rd2114
+  simp only [rd_block] at r
+  rw [hmask, u256_sub_self, show (⟨0⟩ : UInt256) + UInt256.ofNat 36 = ⟨36⟩ by decide] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSwapBalance1Prepared
@@ -56,15 +56,14 @@ theorem RD.uniswapSwapBalance1Prepared
         toWord :: amount1Out :: amount0Out :: R)
       (balanceDynamicCalldataMem mem ptr (UInt256.ofNat I.codeOwner.val))
       (balanceDynamicCalldataWords aw ptr) rdata acc k' C' := by
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
   obtain ⟨_, _, rd2228⟩ := RD.uniswapPairBalanceHeaderStored (site := .swap1) rd2206
     hin hgap hlo haw hawLo hfit hread (by simp only [List.length_cons]; omega)
-  have rd2248 := evm_run rd2228 with [swap2, swap6, pop, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and,
-    swap2, push4 balanceOfSelectorWord, swap2]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask by native_decide] at rd2248
-  have rd2267 := evm_run rd2248 with [push1 ⟨36⟩, dup1, dup3, add, swap3, push1 ⟨32⟩,
-    swap3, swap1, swap2, swap1, dup3, swap1, sub, add, dup2, dup7, dup1]
-  rw [u256_sub_self, show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ by native_decide] at rd2267
-  exact ⟨_, _, rd2267⟩
+  have r := uniswapV2Pair_seg_2228_2267 (by rd_stack) rd2228
+  simp only [rd_block] at r
+  rw [hmask, u256_sub_self, show (⟨0⟩ : UInt256) + UInt256.ofNat 36 = ⟨36⟩ by decide] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSwapBalancesExit
@@ -79,6 +78,6 @@ theorem RD.uniswapSwapBalancesExit
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨2331⟩
       (⟨0⟩ :: balance1 :: balance0 :: reserve1 :: reserve0 :: dataLen :: dataPtr ::
         toWord :: amount1Out :: amount0Out :: R) mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run rd2324 with [swap3, pop, push1 ⟨0⟩, swap2, pop, pop]⟩
+  exact ⟨_, _, uniswapV2Pair_seg_2324_2331 (by rd_stack) rd2324⟩
 
 end UniswapV2Pair

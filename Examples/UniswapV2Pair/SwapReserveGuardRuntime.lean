@@ -1,9 +1,11 @@
 import Examples.UniswapV2Pair.SwapOutputGuardRuntime
 import Examples.UniswapV2Pair.GetReserves
+import Examples.UniswapV2Pair.RuntimeBlocks_010
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -15,11 +17,9 @@ theorem uniswapSwapRuntimeReservesLoaded
     (hov : R.length + 10 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨1645⟩
       (reserve1Word σ I :: reserve0Word σ I :: R) mem aw rdata σ k' C' := by
-  have rd2852 := evm_run rd1628 with [jumpdest, push1 ⟨0⟩, dup1, push2 ⟨1639⟩,
-    push2 ⟨2852⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd1639⟩ := RD.uniswapGetReservesRoutine rd2852 (by jump_dest) (by evm_ov)
-  have rd1645 := evm_run rd1639 with [jumpdest, pop, swap2, pop, swap2, pop]
-  exact ⟨_, _, rd1645⟩
+  have r2852 := uniswapV2Pair_block_1628 (by rd_stack) rd1628
+  obtain ⟨_, _, r1639⟩ := RD.uniswapGetReservesRoutine r2852 (by jump_dest) (by rd_stack)
+  exact ⟨_, _, uniswapV2Pair_seg_1639_1645 (by rd_stack) r1639⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapSwapReserveGuardRuntimeCases
@@ -39,35 +39,30 @@ theorem uniswapSwapReserveGuardRuntimeCases
       RD fork uniswapV2PairBytecode I g s0 ⟨1735⟩
         (reserve1 :: reserve0 :: dataLen :: dataPtr :: toWord :: amount1Out :: amount0Out :: R)
         mem aw rdata σ k' C' := by
-  have hmask : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ = reserve112Mask := by native_decide
-  have hto1676 : ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨1676⟩
-      ((if amount0Out.toNat < reserve0.toNat ∧ amount1Out.toNat < reserve1.toNat then ⟨1⟩ else ⟨0⟩) ::
-        reserve1 :: reserve0 :: dataLen :: dataPtr :: toWord :: amount1Out :: amount0Out :: R)
-        mem aw rdata σ k' C' := by
-    have rd1662 := evm_run rd1645 with [dup2, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩,
-      shl, sub, and, dup8, lt, dup1, iszero, push2 ⟨1676⟩]
-    rw [hmask, u256_land_comm reserve112Mask, hclean0] at rd1662
-    by_cases hp0 : amount0Out.toNat < reserve0.toNat
-    · rw [ult_one hp0] at rd1662
-      have rd1676 := evm_run rd1662 with [jumpiNT (by decide), pop, dup1, push1 ⟨1⟩,
-        push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, and, dup7, lt]
-      rw [hmask, u256_land_comm reserve112Mask, hclean1] at rd1676
-      by_cases hp1 : amount1Out.toNat < reserve1.toNat
-      · rw [ult_one hp1] at rd1676
-        simpa only [hp0, hp1, and_self, ite_true] using ⟨_, _, rd1676⟩
-      · rw [ult_zero (by exact Nat.le_of_not_lt hp1)] at rd1676
-        simpa only [hp1, and_false, ite_false] using ⟨_, _, rd1676⟩
-    · rw [ult_zero (by exact Nat.le_of_not_lt hp0)] at rd1662
-      have rd1676 := evm_run rd1662 with [jumpiT (by decide) (by jump_dest)]
-      simpa only [hp0, false_and, ite_false] using ⟨_, _, rd1676⟩
-  obtain ⟨_, _, rd1676⟩ := hto1676
-  by_cases hfit : amount0Out.toNat < reserve0.toNat ∧ amount1Out.toNat < reserve1.toNat
-  · simp only [hfit] at rd1676
-    have rd1735 := evm_run rd1676 with [jumpdest, push2 ⟨1735⟩, jumpiT (by decide) (by jump_dest)]
-    exact Or.inr ⟨hfit, _, _, rd1735⟩
-  · simp only [hfit, ite_false] at rd1676
-    have rd1681 := evm_run rd1676 with [jumpdest, push2 ⟨1735⟩, jumpiNT (by decide)]
-    exact Or.inl ⟨hfit, RD.solcErrorStringCopyReverts (source := ⟨8668⟩) (len := ⟨33⟩) rd1681
-      (by constructor <;> native_decide) (by simp only [List.length_cons]; omega)⟩
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  by_cases hp0 : amount0Out.toNat < reserve0.toNat
+  · have h0 : UInt256.lt amount0Out (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+        (UInt256.ofNat 112)) (UInt256.ofNat 1)) reserve0) = ⟨1⟩ := by
+      rw [hmask, u256_land_comm, hclean0]; exact ult_one hp0
+    have r1663 := uniswapV2Pair_seg_1645_1663_fallthrough (by rd_stack) (by rw [h0]; decide) rd1645
+    have r1676 := uniswapV2Pair_block_1663 (by rd_stack) r1663
+    by_cases hp1 : amount1Out.toNat < reserve1.toNat
+    · have h1 : UInt256.lt amount1Out (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+          (UInt256.ofNat 112)) (UInt256.ofNat 1)) reserve1) = ⟨1⟩ := by
+        rw [hmask, u256_land_comm, hclean1]; exact ult_one hp1
+      have r1735 := uniswapV2Pair_block_1676_taken (by rd_stack) (by rw [h1]; decide) r1676
+      exact Or.inr ⟨⟨hp0, hp1⟩, _, _, r1735⟩
+    · have h1 : UInt256.lt amount1Out (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+          (UInt256.ofNat 112)) (UInt256.ofNat 1)) reserve1) = ⟨0⟩ := by
+        rw [hmask, u256_land_comm, hclean1]; exact ult_zero (Nat.le_of_not_lt hp1)
+      have r1681 := uniswapV2Pair_block_1676_fallthrough (by rd_stack) (by rw [h1]; rfl) r1676
+      exact Or.inl ⟨fun h => hp1 h.2, uniswapV2Pair_block_1681 (by rd_stack) r1681⟩
+  · have h0 : UInt256.lt amount0Out (UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1)
+        (UInt256.ofNat 112)) (UInt256.ofNat 1)) reserve0) = ⟨0⟩ := by
+      rw [hmask, u256_land_comm, hclean0]; exact ult_zero (Nat.le_of_not_lt hp0)
+    have r1676 := uniswapV2Pair_seg_1645_1663_taken (by rd_stack) (by rw [h0]; decide) rd1645
+    have r1681 := uniswapV2Pair_block_1676_fallthrough (by rd_stack) (by rw [h0]; rfl) r1676
+    exact Or.inl ⟨fun h => hp0 h.1, uniswapV2Pair_block_1681 (by rd_stack) r1681⟩
 
 end UniswapV2Pair

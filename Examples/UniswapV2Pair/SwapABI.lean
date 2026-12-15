@@ -233,7 +233,7 @@ theorem uniswapDecode_swap_ok {I : ExecutionEnv} (hsz132 : 132 ≤ I.calldata.si
       | none => none) = some (swapStore I)
     unfold decodeCalldata.decodeArgs
     rw [show abiTupleHeadSize? [uint256, uint256, legacyAddr, ABIType.bytes] = some 128 by
-      native_decide]
+      simp [abiTupleHeadSize?, isDynamicABIType, staticABIEncodedSize?, uint256, legacyAddr, addr]]
     simp only [bind, Option.bind]
     rw [if_neg (by
       rw [List.length_drop, htlen]
@@ -268,7 +268,7 @@ theorem uniswapDecode_swap_none_head_short {I : ExecutionEnv}
       | none => none) = none
     unfold decodeCalldata.decodeArgs
     rw [show abiTupleHeadSize? [uint256, uint256, legacyAddr, ABIType.bytes] = some 128 by
-      native_decide]
+      simp [abiTupleHeadSize?, isDynamicABIType, staticABIEncodedSize?, uint256, legacyAddr, addr]]
     simp only [bind, Option.bind]
     rw [if_pos (by
       rw [List.length_drop, htlen]
@@ -462,7 +462,7 @@ theorem uniswapDecode_swap_none_of_values_none {I : ExecutionEnv}
       | none => none) = none
     unfold decodeCalldata.decodeArgs
     rw [show abiTupleHeadSize? [uint256, uint256, legacyAddr, ABIType.bytes] = some 128 by
-      native_decide]
+      simp [abiTupleHeadSize?, isDynamicABIType, staticABIEncodedSize?, uint256, legacyAddr, addr]]
     simp only [bind, Option.bind]
     rw [if_neg (by
       rw [List.length_drop, htlen]

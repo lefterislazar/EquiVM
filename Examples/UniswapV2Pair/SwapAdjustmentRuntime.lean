@@ -2,6 +2,7 @@ import Reasoning.WordArithmetic
 import Examples.UniswapV2Pair.SwapInputRuntime
 import Examples.UniswapV2Pair.SafeMathMulOverflowRuntime
 import Examples.UniswapV2Pair.Routines
+import Examples.UniswapV2Pair.RuntimeBlocks_013
 
 variable {fork : Ethereum.Fork}
 
@@ -30,6 +31,7 @@ end UniswapV2Pair
 end
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 abbrev swapAdjustedWord (balance amountIn : UInt256) : UInt256 :=
@@ -55,17 +57,16 @@ theorem RD.uniswapSwapAdjustmentInputMulEntry
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨6780⟩
       (⟨3⟩ :: amountIn :: ⟨2513⟩ :: (if second then ⟨2567⟩ else ⟨2543⟩) :: ⟨0⟩ ::
         x1 :: amountIn :: x3 :: balance :: R) mem aw rdata σ k' C' := by
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by decide
   cases second with
   | false =>
-      have rdMul := evm_run rd with [push1 ⟨0⟩, push2 ⟨2543⟩, push2 ⟨2513⟩, dup5,
-        push1 ⟨3⟩, push4 ⟨4294967295⟩, push2 ⟨6780⟩, and]
-      rw [show UInt256.land (⟨6780⟩ : UInt256) ⟨4294967295⟩ = ⟨6780⟩ by native_decide] at rdMul
-      exact ⟨_, _, evm_run rdMul with [jump (by jump_dest)]⟩
+      have r := uniswapV2Pair_seg_2492_2513 (by rd_stack) (by rw [h6780]; jump_dest) rd
+      rw [h6780] at r
+      exact ⟨_, _, r⟩
   | true =>
-      have rdMul := evm_run rd with [push1 ⟨0⟩, push2 ⟨2567⟩, push2 ⟨2513⟩, dup5,
-        push1 ⟨3⟩, push4 ⟨4294967295⟩, push2 ⟨6780⟩, and]
-      rw [show UInt256.land (⟨6780⟩ : UInt256) ⟨4294967295⟩ = ⟨6780⟩ by native_decide] at rdMul
-      exact ⟨_, _, evm_run rdMul with [jump (by jump_dest)]⟩
+      have r := uniswapV2Pair_seg_2546_2567 (by rd_stack) (by rw [h6780]; jump_dest) rd
+      rw [h6780] at r
+      exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSwapAdjustmentBalanceMulEntry
@@ -79,10 +80,10 @@ theorem RD.uniswapSwapAdjustmentBalanceMulEntry
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨6780⟩
       (⟨1000⟩ :: balance :: ⟨2531⟩ :: inputProduct :: ret :: placeholder :: x1 :: amountIn :: x3 :: balance :: R)
       mem aw rdata σ k' C' := by
-  have rdMul := evm_run rd2513 with [jumpdest, push2 ⟨2531⟩, dup8, push2 ⟨1000⟩,
-    push4 ⟨4294967295⟩, push2 ⟨6780⟩, and]
-  rw [show UInt256.land (⟨6780⟩ : UInt256) ⟨4294967295⟩ = ⟨6780⟩ by native_decide] at rdMul
-  exact ⟨_, _, evm_run rdMul with [jump (by jump_dest)]⟩
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by decide
+  have r := uniswapV2Pair_block_2513 (by rd_stack) (by rw [h6780]; jump_dest) rd2513
+  rw [h6780] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSwapAdjustmentSubEntry
@@ -95,9 +96,10 @@ theorem RD.uniswapSwapAdjustmentSubEntry
     (hov : R.length + 6 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨6879⟩
       (inputProduct :: balanceProduct :: ret :: R) mem aw rdata σ k' C' := by
-  have rdSub := evm_run rd2531 with [jumpdest, swap1, push4 ⟨4294967295⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨4294967295⟩ = ⟨6879⟩ by native_decide] at rdSub
-  exact ⟨_, _, evm_run rdSub with [jump (by jump_dest)]⟩
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by decide
+  have r := uniswapV2Pair_block_2531 (by rd_stack) (by rw [h6879]; jump_dest) rd2531
+  rw [h6879] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapSwapAdjustmentRuntimeCases

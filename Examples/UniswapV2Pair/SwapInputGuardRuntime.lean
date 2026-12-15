@@ -3,6 +3,7 @@ import Examples.UniswapV2Pair.SwapInputRuntime
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -17,29 +18,22 @@ theorem uniswapSwapInputGuardRuntimeCases
     (0 < amount0In.toNat ∨ 0 < amount1In.toNat) ∧ ∃ k' C',
       RD fork uniswapV2PairBytecode I g s0 ⟨2491⟩
         (amount1In :: amount0In :: R) mem aw rdata σ k' C' := by
-  have hto2432 : ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨2432⟩
-      ((if 0 < amount0In.toNat ∨ 0 < amount1In.toNat then ⟨1⟩ else ⟨0⟩) ::
-        amount1In :: amount0In :: R) mem aw rdata σ k' C' := by
-    have rd2426 := evm_run rd2418 with [push1 ⟨0⟩, dup3, gt, dup1, push2 ⟨2432⟩]
-    by_cases hp0 : 0 < amount0In.toNat
-    · rw [ugt_one (by exact hp0)] at rd2426
-      have rd2432 := evm_run rd2426 with [jumpiT (by decide) (by jump_dest)]
-      simpa only [hp0, true_or, ite_true] using ⟨_, _, rd2432⟩
-    · rw [ugt_zero (by change amount0In.toNat ≤ 0; omega)] at rd2426
-      have rd2432 := evm_run rd2426 with [jumpiNT (by decide), pop, push1 ⟨0⟩, dup2, gt]
-      by_cases hp1 : 0 < amount1In.toNat
-      · rw [ugt_one (by exact hp1)] at rd2432
-        simpa only [hp0, hp1, false_or, ite_true] using ⟨_, _, rd2432⟩
-      · rw [ugt_zero (by change amount1In.toNat ≤ 0; omega)] at rd2432
-        simpa only [hp0, hp1, false_or, ite_false] using ⟨_, _, rd2432⟩
-  obtain ⟨_, _, rd2432⟩ := hto2432
-  by_cases hpos : 0 < amount0In.toNat ∨ 0 < amount1In.toNat
-  · simp only [hpos, ite_true] at rd2432
-    have rd2491 := evm_run rd2432 with [jumpdest, push2 ⟨2491⟩, jumpiT (by decide) (by jump_dest)]
-    exact Or.inr ⟨hpos, _, _, rd2491⟩
-  · simp only [hpos, ite_false] at rd2432
-    have rd2437 := evm_run rd2432 with [jumpdest, push2 ⟨2491⟩, jumpiNT (by decide)]
-    exact Or.inl ⟨hpos, RD.solcErrorStringCopyReverts (source := ⟨8632⟩) (len := ⟨36⟩) rd2437
-      (by constructor <;> native_decide) (by simp only [List.length_cons]; omega)⟩
+  by_cases hp0 : 0 < amount0In.toNat
+  · have h0 : UInt256.gt amount0In (UInt256.ofNat 0) = ⟨1⟩ := ugt_one hp0
+    have r2432 := uniswapV2Pair_seg_2418_2427_taken (by rd_stack) (by rw [h0]; decide) rd2418
+    have r2491 := uniswapV2Pair_block_2432_taken (by rd_stack) (by rw [h0]; decide) r2432
+    exact Or.inr ⟨Or.inl hp0, _, _, r2491⟩
+  · have h0 : UInt256.gt amount0In (UInt256.ofNat 0) = ⟨0⟩ :=
+      ugt_zero (by change amount0In.toNat ≤ 0; omega)
+    have r2427 := uniswapV2Pair_seg_2418_2427_fallthrough (by rd_stack) (by rw [h0]; rfl) rd2418
+    have r2432 := uniswapV2Pair_block_2427 (by rd_stack) r2427
+    by_cases hp1 : 0 < amount1In.toNat
+    · have h1 : UInt256.gt amount1In (UInt256.ofNat 0) = ⟨1⟩ := ugt_one hp1
+      have r2491 := uniswapV2Pair_block_2432_taken (by rd_stack) (by rw [h1]; decide) r2432
+      exact Or.inr ⟨Or.inr hp1, _, _, r2491⟩
+    · have h1 : UInt256.gt amount1In (UInt256.ofNat 0) = ⟨0⟩ :=
+        ugt_zero (by change amount1In.toNat ≤ 0; omega)
+      have r2437 := uniswapV2Pair_block_2432_fallthrough (by rd_stack) (by rw [h1]; rfl) r2432
+      exact Or.inl ⟨by omega, uniswapV2Pair_block_2437 (by rd_stack) r2437⟩
 
 end UniswapV2Pair

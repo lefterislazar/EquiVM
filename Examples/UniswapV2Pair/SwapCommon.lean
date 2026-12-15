@@ -5,6 +5,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 set_option maxHeartbeats 2000000
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 theorem uniswapSwapX_shortHead {σ A I} {g : Sat256} {sel : UInt256}
     (hsz4 : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -24,10 +25,10 @@ theorem uniswapSwapX_shortHead {σ A I} {g : Sat256} {sel : UInt256}
     (code := uniswapV2PairBytecode) (entry := ⟨430⟩) (ret := ⟨570⟩)
     (decoded := ⟨452⟩) (need := ⟨128⟩)
     hreach
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) hlt
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) hlt
 
 theorem uniswapSwapX_offsetHuge {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size) (hsz132 : 132 ≤ I.calldata.size)
@@ -36,47 +37,11 @@ theorem uniswapSwapX_offsetHuge {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨430⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
-  have hlt :
-      UInt256.lt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨128⟩ = ⟨0⟩ := by
-    exact solcDecodeLenCheckOkUnsigned (by simpa using! hsz132) hsize
-  obtain ⟨_, _, rd452⟩ := RD.solcExternalStaticArgsLenOk
-    (code := uniswapV2PairBytecode) (entry := ⟨430⟩) (ret := ⟨570⟩)
-    (decoded := ⟨452⟩) (need := ⟨128⟩)
-    hreach
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by jump_dest) hlt
-  have rd490 := evm_run rd452 with [
-    jumpdest, dup2, calldataload, swap2, push1 ⟨32⟩, dup2, add, calldataload,
-    swap2, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, push1 ⟨64⟩,
-    dup4, add, calldataload, and, swap2, swap1, dup2, add, swap1, push1 ⟨128⟩,
-    dup2, add, push1 ⟨96⟩, dup3, add, calldataload]
-  have hgt :
-      UInt256.gt
-        (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32))
-        ⟨4294967296⟩ = ⟨1⟩ := by
-    apply ugt_one
-    rw [show (⟨4294967296⟩ : UInt256).toNat = 4294967296 from by decide]
-    have hoff' : 4294967296 < swapDataOffset I := by
-      simpa [solcLegacyMaxU32] using! hoff
-    simpa [swapDataOffset, swapDataOffsetWord, calldataWord,
-      show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 from by decide] using hoff'
-  have rd496 := rd490.pushConst ⟨4294967296⟩ (width := 5) (op := .PUSH5)
-    (by decide) (by native_decide) (by evm_ov)
-  have rd497 := rd496.dup2 (by native_decide) (by evm_ov)
-  have rd498₀ := rd497.gt (by native_decide) (by evm_ov)
-  have rd498 := rd498₀
-  rw [hgt] at rd498
-  have rd499₀ := rd498.iszero (by native_decide) (by evm_ov)
-  have rd499 := rd499₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd499
-  have rd502 := rd499.push2 ⟨507⟩ (by native_decide) (by evm_ov)
-  have rd503 := rd502.jumpiNT (by native_decide) (by decide : (⟨0⟩ : UInt256) = ⟨0⟩)
-    (by evm_ov)
-  have rd505 := rd503.push1 ⟨0⟩ (by native_decide) (by evm_ov)
-  have rd506 := rd505.dup1 (by native_decide) (by evm_ov)
-  exact rd506.rev 0 (by native_decide) mem_cost (by evm_ov)
+  obtain ⟨_, _, rd452⟩ := uniswapSwapDecodeTo452 hsize hsz132 hreach
+  have hgt : UInt256.gt (swapDataOffsetWord I) (UInt256.ofNat 4294967296) = ⟨1⟩ :=
+    ugt_one (by simpa [solcLegacyMaxU32] using! hoff)
+  have r503 := uniswapV2Pair_block_452_fallthrough (by rd_stack) (by erw [hgt]; decide) rd452
+  exact uniswapV2Pair_block_503 (by rd_stack) r503
 
 theorem uniswapSwapX_lengthShort {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size) (hsz132 : 132 ≤ I.calldata.size)
@@ -86,109 +51,23 @@ theorem uniswapSwapX_lengthShort {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨430⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
-  have hlt :
-      UInt256.lt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨128⟩ = ⟨0⟩ := by
-    exact solcDecodeLenCheckOkUnsigned (by simpa using! hsz132) hsize
-  obtain ⟨_, _, rd452⟩ := RD.solcExternalStaticArgsLenOk
-    (code := uniswapV2PairBytecode) (entry := ⟨430⟩) (ret := ⟨570⟩)
-    (decoded := ⟨452⟩) (need := ⟨128⟩)
-    hreach
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by jump_dest) hlt
-  have rd490 := evm_run rd452 with [
-    jumpdest, dup2, calldataload, swap2, push1 ⟨32⟩, dup2, add, calldataload,
-    swap2, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, push1 ⟨64⟩,
-    dup4, add, calldataload, and, swap2, swap1, dup2, add, swap1, push1 ⟨128⟩,
-    dup2, add, push1 ⟨96⟩, dup3, add, calldataload]
+  obtain ⟨_, _, rd452⟩ := uniswapSwapDecodeTo452 hsize hsz132 hreach
+  have hoffLe : swapDataOffset I ≤ 4294967296 := by
+    simpa [solcLegacyMaxU32] using! Nat.le_of_not_gt hoffMax
   have hoffPass :
-      UInt256.gt
-        (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32))
-        ⟨4294967296⟩ = ⟨0⟩ := by
-    apply ugt_zero
-    rw [show (⟨4294967296⟩ : UInt256).toNat = 4294967296 from by decide]
-    have hoffLe : swapDataOffset I ≤ 4294967296 := by
-      have : ¬ 4294967296 < swapDataOffset I := by
-        simpa [solcLegacyMaxU32] using! hoffMax
-      omega
-    simpa [swapDataOffset, swapDataOffsetWord, calldataWord,
-      show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 from by decide] using hoffLe
-  have rd496 := rd490.pushConst ⟨4294967296⟩ (width := 5) (op := .PUSH5)
-    (by decide) (by native_decide) (by evm_ov)
-  have rd497 := rd496.dup2 (by native_decide) (by evm_ov)
-  have rd498₀ := rd497.gt (by native_decide) (by evm_ov)
-  have rd498 := rd498₀
-  rw [hoffPass] at rd498
-  have rd499₀ := rd498.iszero (by native_decide) (by evm_ov)
-  have rd499 := rd499₀
-  rw [show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd499
-  have rd502 := rd499.push2 ⟨507⟩ (by native_decide) (by evm_ov)
-  have rd507 := rd502.jumpiT (by native_decide) (by decide : (⟨1⟩ : UInt256) ≠ ⟨0⟩)
-    (by jump_dest) (by evm_ov)
-  have rd516 := evm_run rd507 with [
-    jumpdest, dup3, add, dup4, push1 ⟨32⟩, dup3, add, gt]
+      UInt256.gt (swapDataOffsetWord I) (UInt256.ofNat 4294967296) = ⟨0⟩ := ugt_zero hoffLe
   have hgtLen :
-      UInt256.gt
-        (((⟨4⟩ : UInt256) +
-            uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)) +
-          ⟨32⟩)
-        ((⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) =
+      UInt256.gt ((⟨4⟩ + swapDataOffsetWord I) + UInt256.ofNat 32) (swapRuntimeCalldataEnd I) =
         ⟨1⟩ := by
     apply ugt_one
-    have hoffWord :
-        (uInt256OfByteArray
-          (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat =
-          swapDataOffset I := by
-      simp [swapDataOffset, swapDataOffsetWord, calldataWord,
-        show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 from by decide]
-    have hoffLe : swapDataOffset I ≤ 4294967296 := by
-      have : ¬ 4294967296 < swapDataOffset I := by
-        simpa [solcLegacyMaxU32] using! hoffMax
-      omega
-    have hleft1 :
-        (((⟨4⟩ : UInt256) +
-          uInt256OfByteArray
-            (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat) =
-          4 + swapDataOffset I := by
-      rw [uadd_toNat, show (⟨4⟩ : UInt256).toNat = 4 from by decide, hoffWord]
-      rw [Nat.mod_eq_of_lt]
-      have hcap : 4 + 4294967296 < UInt256.size := by norm_num [UInt256.size]
-      omega
-    have hleft :
-        ((((⟨4⟩ : UInt256) +
-            uInt256OfByteArray
-              (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)) +
-          ⟨32⟩).toNat) = 4 + swapDataOffset I + 32 := by
-      rw [uadd_toNat, hleft1, show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-      rw [Nat.mod_eq_of_lt]
-      have hcap : 4 + 4294967296 + 32 < UInt256.size := by norm_num [UInt256.size]
-      omega
-    have hright :
-        (((⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩).toNat) =
-          I.calldata.size := by
-      have hword :
-          (⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩ =
-            UInt256.ofNat I.calldata.size :=
-        uadd_word_usub_ofNat_word (n := I.calldata.size) (c := (⟨4⟩ : UInt256))
-          (by
-            rw [show ((⟨4⟩ : UInt256).toNat) = 4 from by decide]
-            omega)
-          hsize
-      rw [hword, ulit_toNat' I.calldata.size hsize]
-    rw [hleft, hright]
+    have hcap : 4 + 4294967296 + 32 < UInt256.size := by decide
+    rw [swapRuntimeCalldataEnd_eq hsize (by omega), ulit_toNat' I.calldata.size hsize,
+      uadd_toNat, swapDataOffset_add4_toNat hoffMax,
+      show (UInt256.ofNat 32).toNat = 32 from by decide, Nat.mod_eq_of_lt (by omega)]
     exact hlenShort
-  have rd516' := rd516
-  rw [hgtLen] at rd516'
-  have rd517₀ := rd516'.iszero (by native_decide) (by evm_ov)
-  have rd517 := rd517₀
-  rw [show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd517
-  have rd520 := rd517.push2 ⟨525⟩ (by native_decide) (by evm_ov)
-  have rd521 := rd520.jumpiNT (by native_decide) (by decide : (⟨0⟩ : UInt256) = ⟨0⟩)
-    (by evm_ov)
-  have rd523 := rd521.push1 ⟨0⟩ (by native_decide) (by evm_ov)
-  have rd524 := rd523.dup1 (by native_decide) (by evm_ov)
-  exact rd524.rev 0 (by native_decide) mem_cost (by evm_ov)
+  have r507 := uniswapV2Pair_block_452_taken (by rd_stack) (by erw [hoffPass]; decide) rd452
+  have r521 := uniswapV2Pair_block_507_fallthrough (by rd_stack) (by erw [hgtLen]; decide) r507
+  exact uniswapV2Pair_block_521 (by rd_stack) r521
 
 theorem uniswapSwapX_lengthHuge {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size) (hsz132 : 132 ≤ I.calldata.size)
@@ -199,66 +78,18 @@ theorem uniswapSwapX_lengthHuge {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨430⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd540⟩ := uniswapSwapDecodeToPayloadGuard hsize hsz132 hoffMax hlenWord hreach
-  dsimp only [swapPayloadGuardStack, swapRuntimeDataSizeWord, swapRuntimePayloadPtr,
-    swapRuntimeCalldataEnd, swapDataOffsetWord, swapToWord, swapAmount1OutWord, swapAmount0OutWord, calldataWord] at rd540
-  have rd546 := rd540.pushConst ⟨4294967296⟩ (width := 5) (op := .PUSH5)
-    (by decide) (by native_decide) (by evm_ov)
-  have rd547 := rd546.dup4 (by native_decide) (by evm_ov)
-  have rd548₀ := rd547.gt (by native_decide) (by evm_ov)
+  obtain ⟨_, _, r525⟩ := uniswapSwapDecodeTo525 hsize hsz132 hoffMax hlenWord hreach
   have hgtHuge :
-      UInt256.gt
-        (uInt256OfByteArray
-          (I.calldata.readBytes
-            (((⟨4⟩ : UInt256) +
-              uInt256OfByteArray
-                (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-            32))
-        ⟨4294967296⟩ = ⟨1⟩ := by
-    apply ugt_one
-    have hoffWord :
-        (uInt256OfByteArray
-          (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat =
-          swapDataOffset I := by
-      simp [swapDataOffset, swapDataOffsetWord, calldataWord,
-        show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 from by decide]
-    have hoffLe : swapDataOffset I ≤ 4294967296 := by
-      have : ¬ 4294967296 < swapDataOffset I := by
-        simpa [solcLegacyMaxU32] using! hoffMax
-      omega
-    have hlenOffset :
-        (((⟨4⟩ : UInt256) +
-          uInt256OfByteArray
-            (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat) =
-          4 + swapDataOffset I := by
-      rw [uadd_toNat, show (⟨4⟩ : UInt256).toNat = 4 from by decide, hoffWord]
-      rw [Nat.mod_eq_of_lt]
-      have hcap : 4 + 4294967296 < UInt256.size := by norm_num [UInt256.size]
-      omega
-    rw [show (⟨4294967296⟩ : UInt256).toNat = 4294967296 from by decide]
-    have hread :
-        (uInt256OfByteArray
-          (I.calldata.readBytes
-            (((⟨4⟩ : UInt256) +
-              uInt256OfByteArray
-                (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-            32)).toNat = swapDataSize I := by
-      simp [swapDataSize, swapDataSizeWord, calldataWord, hlenOffset]
-    rw [hread]
-    simpa [solcLegacyMaxU32] using! hlenHuge
-  have rd548 := rd548₀
-  rw [show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 by rfl] at hgtHuge
-  rw [hgtHuge] at rd548
-  have rd549 := RD.or rd548 (by native_decide) (by evm_ov)
-  have rd550₀ := rd549.iszero (by native_decide) (by evm_ov)
-  have rd550 := rd550₀
-  rw [isZero_eq_zero_of_ne (u256_lor_one_ne_zero' _)] at rd550
-  have rd553 := rd550.push2 ⟨559⟩ (by native_decide) (by evm_ov)
-  have rd554 := rd553.jumpiNT (by native_decide) (by decide : (⟨0⟩ : UInt256) = ⟨0⟩)
-    (by evm_ov)
-  have rd556 := rd554.push1 ⟨0⟩ (by native_decide) (by evm_ov)
-  have rd557 := rd556.dup1 (by native_decide) (by evm_ov)
-  exact rd557.rev 0 (by native_decide) mem_cost (by evm_ov)
+      UInt256.gt (swapRuntimeDataSizeWord I) (UInt256.ofNat 4294967296) = ⟨1⟩ := by
+    rw [(swapRuntimeWords_eq hoffMax).1]
+    exact ugt_one (by simpa [solcLegacyMaxU32] using! hlenHuge)
+  have hcond : UInt256.isZero (UInt256.lor (UInt256.gt (swapRuntimeDataSizeWord I)
+      (UInt256.ofNat 4294967296)) (UInt256.gt (swapRuntimePayloadPtr I +
+        UInt256.mul (swapRuntimeDataSizeWord I) (UInt256.ofNat 1)) (swapRuntimeCalldataEnd I))) =
+      UInt256.ofNat 0 := by
+    rw [hgtHuge]; exact isZero_eq_zero_of_ne (u256_lor_one_ne_zero' _)
+  have r555 := uniswapV2Pair_block_525_fallthrough (by rd_stack) hcond r525
+  exact uniswapV2Pair_block_555 (by rd_stack) r555
 
 theorem uniswapSwapX_payloadShort {σ A I} {g : Sat256} {sel : UInt256}
     (hsize : I.calldata.size < UInt256.size) (hsz132 : 132 ≤ I.calldata.size)
@@ -271,131 +102,22 @@ theorem uniswapSwapX_payloadShort {σ A I} {g : Sat256} {sel : UInt256}
       (initState σ g A I) ⟨430⟩ [sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd540⟩ := uniswapSwapDecodeToPayloadGuard hsize hsz132 hoffMax hlenWord hreach
-  dsimp only [swapPayloadGuardStack, swapRuntimeDataSizeWord, swapRuntimePayloadPtr,
-    swapRuntimeCalldataEnd, swapDataOffsetWord, swapToWord, swapAmount1OutWord, swapAmount0OutWord, calldataWord] at rd540
+  obtain ⟨_, _, r525⟩ := uniswapSwapDecodeTo525 hsize hsz132 hoffMax hlenWord hreach
   have hgtPayload :
-      UInt256.gt
-        (((⟨32⟩ : UInt256) +
-          ((⟨4⟩ : UInt256) +
-            uInt256OfByteArray
-              (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32))) +
-          UInt256.mul
-            (uInt256OfByteArray
-              (I.calldata.readBytes
-                (((⟨4⟩ : UInt256) +
-                  uInt256OfByteArray
-                    (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-                32))
-            ⟨1⟩)
-        ((⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) =
-        ⟨1⟩ := by
+      UInt256.gt (swapRuntimePayloadPtr I + UInt256.mul (swapRuntimeDataSizeWord I) ⟨1⟩)
+        (swapRuntimeCalldataEnd I) = ⟨1⟩ := by
     apply ugt_one
-    have hpayloadNat := swapPayloadShort_lt (I := I) hpayload
-    have hoffWord :
-        (uInt256OfByteArray
-          (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat =
-          swapDataOffset I := by
-      simp [swapDataOffset, swapDataOffsetWord, calldataWord,
-        show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 from by decide]
-    have hoffLe : swapDataOffset I ≤ 4294967296 := by
-      have : ¬ 4294967296 < swapDataOffset I := by
-        simpa [solcLegacyMaxU32] using! hoffMax
-      omega
-    have hlenLe : swapDataSize I ≤ 4294967296 := by
-      have : ¬ 4294967296 < swapDataSize I := by
-        simpa [solcLegacyMaxU32] using! hlenMax
-      omega
-    have hlenOffset :
-        (((⟨4⟩ : UInt256) +
-          uInt256OfByteArray
-            (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat) =
-          4 + swapDataOffset I := by
-      rw [uadd_toNat, show (⟨4⟩ : UInt256).toNat = 4 from by decide, hoffWord]
-      rw [Nat.mod_eq_of_lt]
-      have hcap : 4 + 4294967296 < UInt256.size := by norm_num [UInt256.size]
-      omega
-    have hbase :
-        (((⟨32⟩ : UInt256) +
-          ((⟨4⟩ : UInt256) +
-            uInt256OfByteArray
-              (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32))).toNat) =
-          4 + swapDataOffset I + 32 := by
-      rw [uadd_toNat, hlenOffset, show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-      rw [Nat.mod_eq_of_lt (by
-        have hcap : 32 + (4 + 4294967296) < UInt256.size := by norm_num [UInt256.size]
-        omega)]
-      omega
-    have hread :
-        (uInt256OfByteArray
-          (I.calldata.readBytes
-            (((⟨4⟩ : UInt256) +
-              uInt256OfByteArray
-                (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-            32)).toNat = swapDataSize I := by
-      simp [swapDataSize, swapDataSizeWord, calldataWord, hlenOffset]
-    have hmul :
-        (UInt256.mul
-          (uInt256OfByteArray
-            (I.calldata.readBytes
-              (((⟨4⟩ : UInt256) +
-                uInt256OfByteArray
-                  (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-              32))
-          ⟨1⟩).toNat = swapDataSize I := by
-      rw [u256_mul_toNat, hread, show (⟨1⟩ : UInt256).toNat = 1 from by decide]
-      rw [Nat.mul_one, Nat.mod_eq_of_lt]
-      have hcap : 4294967296 < UInt256.size := by norm_num [UInt256.size]
-      omega
-    have hleft :
-        ((((⟨32⟩ : UInt256) +
-          ((⟨4⟩ : UInt256) +
-            uInt256OfByteArray
-              (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32))) +
-          UInt256.mul
-            (uInt256OfByteArray
-              (I.calldata.readBytes
-                (((⟨4⟩ : UInt256) +
-                  uInt256OfByteArray
-                    (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨96⟩).toNat 32)).toNat)
-                32))
-            ⟨1⟩).toNat) = 4 + swapDataOffset I + 32 + swapDataSize I := by
-      rw [uadd_toNat, hbase, hmul]
-      rw [Nat.mod_eq_of_lt]
-      have hcap : 4 + 4294967296 + 32 + 4294967296 < UInt256.size := by
-        norm_num [UInt256.size]
-      omega
-    have hright :
-        (((⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩).toNat) =
-          I.calldata.size := by
-      have hword :
-          (⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩ =
-            UInt256.ofNat I.calldata.size :=
-        uadd_word_usub_ofNat_word (n := I.calldata.size) (c := (⟨4⟩ : UInt256))
-          (by
-            rw [show ((⟨4⟩ : UInt256).toNat) = 4 from by decide]
-            omega)
-          hsize
-      rw [hword, ulit_toNat' I.calldata.size hsize]
-    rw [hleft, hright]
-    exact hpayloadNat
-  have rd540' := rd540
-  rw [show (((⟨4⟩ : UInt256) + ⟨96⟩).toNat) = 100 by rfl] at hgtPayload
-  rw [hgtPayload] at rd540'
-  have rd546 := rd540'.pushConst ⟨4294967296⟩ (width := 5) (op := .PUSH5)
-    (by decide) (by native_decide) (by evm_ov)
-  have rd547 := rd546.dup4 (by native_decide) (by evm_ov)
-  have rd548 := rd547.gt (by native_decide) (by evm_ov)
-  have rd549 := RD.or rd548 (by native_decide) (by evm_ov)
-  have rd550₀ := rd549.iszero (by native_decide) (by evm_ov)
-  have rd550 := rd550₀
-  rw [isZero_eq_zero_of_ne (u256_lor_one_right_ne_zero _)] at rd550
-  have rd553 := rd550.push2 ⟨559⟩ (by native_decide) (by evm_ov)
-  have rd554 := rd553.jumpiNT (by native_decide) (by decide : (⟨0⟩ : UInt256) = ⟨0⟩)
-    (by evm_ov)
-  have rd556 := rd554.push1 ⟨0⟩ (by native_decide) (by evm_ov)
-  have rd557 := rd556.dup1 (by native_decide) (by evm_ov)
-  exact rd557.rev 0 (by native_decide) mem_cost (by evm_ov)
+    rw [swapRuntimePayloadEnd_toNat hoffMax hlenMax, swapRuntimeCalldataEnd_eq hsize (by omega),
+      ulit_toNat' I.calldata.size hsize]
+    exact swapPayloadShort_lt (I := I) hpayload
+  have hcond : UInt256.isZero (UInt256.lor (UInt256.gt (swapRuntimeDataSizeWord I)
+      (UInt256.ofNat 4294967296)) (UInt256.gt (swapRuntimePayloadPtr I +
+        UInt256.mul (swapRuntimeDataSizeWord I) (UInt256.ofNat 1)) (swapRuntimeCalldataEnd I))) =
+      UInt256.ofNat 0 := by
+    rw [show UInt256.ofNat 1 = ⟨1⟩ from rfl, hgtPayload]
+    exact isZero_eq_zero_of_ne (u256_lor_one_right_ne_zero _)
+  have r555 := uniswapV2Pair_block_525_fallthrough (by rd_stack) hcond r525
+  exact uniswapV2Pair_block_555 (by rd_stack) r555
 
 theorem uniswapSwapBodyCoreDecodeFailed_headShort
     {σ A I} {g : UInt256} {sel : UInt256}

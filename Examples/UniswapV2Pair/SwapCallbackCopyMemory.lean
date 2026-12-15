@@ -7,7 +7,7 @@ set_option maxRecDepth 2000000
 theorem swapCallbackPaddedLen_toNat (dataLen : UInt256) (hfit : dataLen.toNat + 31 < UInt256.size) :
     (swapCallbackPaddedLen dataLen).toNat = (dataLen.toNat + 31) / 32 * 32 := by
   unfold swapCallbackPaddedLen
-  rw [u256_land_comm, show UInt256.lnot ⟨31⟩ = UInt256.ofNat (2 ^ 256 - 2 ^ 5) by native_decide,
+  rw [u256_land_comm, show UInt256.lnot ⟨31⟩ = UInt256.ofNat (2 ^ 256 - 2 ^ 5) by decide,
     u256_land_high_mask_toNat _ 5 (by omega), uadd_toNat]
   change ((dataLen.toNat + 31) % UInt256.size) / 32 * 32 = _
   rw [Nat.mod_eq_of_lt hfit]

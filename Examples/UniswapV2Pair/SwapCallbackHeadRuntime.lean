@@ -5,6 +5,7 @@ import Examples.UniswapV2Pair.MintCommon
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 abbrev swapCallbackSelectorWord : UInt256 := UInt256.shiftLeft ⟨282191964⟩ ⟨224⟩
@@ -51,35 +52,34 @@ theorem uniswapSwapCallbackHeadStored
         reserve1 :: reserve0 :: dataLen :: dataPtr :: toWord :: amount1Out :: amount0Out :: R)
       (swapCallbackHeadMem5 mem ptr (UInt256.land solcAddrMask (UInt256.ofNat I.source.val))
         amount0Out amount1Out dataLen) (swapCallbackHeadWords5 aw ptr) rdata σ k' C' := by
-  have rd1933 := evm_run rd1911 with [dup9, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    and, push4 ⟨282191964⟩, caller, dup14, dup14, dup13, dup13, push1 ⟨64⟩]
-  have rd1934 := RD.mloadWord rd1933 (by native_decide) hload (by evm_ov)
-  rw [hw64] at rd1934
-  have rd1945 := evm_run rd1934 with [dup7, push4 ⟨4294967295⟩, and, push1 ⟨224⟩, shl, dup2]
-  have rd1946 := RD.mstoreWord rd1945 (by native_decide) (by evm_ov)
-  have rd1970 := evm_run rd1946 with [push1 ⟨4⟩, add, dup1, dup7,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, dup2]
-  have hmask : UInt256.sub (UInt256.shiftLeft ⟨1⟩ ⟨160⟩) ⟨1⟩ = solcAddrMask := by native_decide
-  rw [hmask, u256_add_comm ⟨4⟩ ptr, solcAddrMask_idem_left_left] at rd1970
-  have rd1971 := RD.mstoreWord rd1970 (by native_decide) (by evm_ov)
-  have rd1976 := evm_run rd1971 with [push1 ⟨32⟩, add, dup6, dup2]
-  rw [u256_add_comm ⟨32⟩ (ptr + ⟨4⟩), u256_add_assoc ptr ⟨4⟩ ⟨32⟩, show (⟨4⟩ : UInt256) + ⟨32⟩ = ⟨36⟩ from by decide] at rd1976
-  have rd1977 := RD.mstoreWord rd1976 (by native_decide) (by evm_ov)
-  have rd1982 := evm_run rd1977 with [push1 ⟨32⟩, add, dup5, dup2]
-  rw [u256_add_comm ⟨32⟩ (ptr + ⟨36⟩), u256_add_assoc ptr ⟨36⟩ ⟨32⟩, show (⟨36⟩ : UInt256) + ⟨32⟩ = ⟨68⟩ from by decide] at rd1982
-  have rd1983 := RD.mstoreWord rd1982 (by native_decide) (by evm_ov)
-  have rd1994 := evm_run rd1983 with [push1 ⟨32⟩, add, dup1, push1 ⟨32⟩, add, dup3, dup2, sub, dup3]
-  rw [u256_add_comm ⟨32⟩ (ptr + ⟨68⟩), u256_add_assoc ptr ⟨68⟩ ⟨32⟩, show (⟨68⟩ : UInt256) + ⟨32⟩ = ⟨100⟩ from by decide,
-    u256_add_comm ⟨32⟩ (ptr + ⟨100⟩), u256_add_assoc ptr ⟨100⟩ ⟨32⟩, show (⟨100⟩ : UInt256) + ⟨32⟩ = ⟨132⟩ from by decide] at rd1994
+  have hL : memLoad (UInt256.ofNat 64) mem = ptr := hload
+  have hW : M aw (UInt256.ofNat 64) ⟨32⟩ = aw := hw64
+  have h4 : UInt256.ofNat 4 + ptr = ptr + ⟨4⟩ := u256_add_comm _ _
+  have hstep : ∀ (c d : UInt256), c + UInt256.ofNat 32 = d →
+      UInt256.ofNat 32 + (ptr + c) = ptr + d := by
+    intro c d hc
+    rw [← hc, u256_add_comm (UInt256.ofNat 32), u256_add_assoc]
+  have h36 := hstep ⟨4⟩ ⟨36⟩ (by decide)
+  have h68 := hstep ⟨36⟩ ⟨68⟩ (by decide)
+  have h100 := hstep ⟨68⟩ ⟨100⟩ (by decide)
+  have h132 := hstep ⟨100⟩ ⟨132⟩ (by decide)
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have hsel : UInt256.shiftLeft (UInt256.land (UInt256.ofNat 4294967295) (UInt256.ofNat 282191964))
+      (UInt256.ofNat 224) = swapCallbackSelectorWord := by decide
   have hsub : UInt256.sub (ptr + ⟨132⟩) (ptr + ⟨4⟩) = ⟨128⟩ := by
     rw [show (⟨132⟩ : UInt256) = ⟨4⟩ + ⟨128⟩ from by decide, ← u256_add_assoc]
     simpa only [u256_ofNat_toNat] using!
       usub_uadd_lit_cancel_mod (base := (ptr + ⟨4⟩).toNat) (n := 128) (ptr + (⟨4⟩ : UInt256)).val.isLt (by decide)
-  rw [hsub] at rd1994
-  have rd1995 := RD.mstoreWord rd1994 (by native_decide) (by evm_ov)
-  have rd2000 := evm_run rd1995 with [dup5, dup5, dup3, dup2, dup2]
-  have rd2001 := RD.mstoreWord rd2000 (by native_decide) (by evm_ov)
-  exact ⟨_, _, rd2001⟩
+  have r1999 := uniswapV2Pair_block_1911 (by rd_stack) rd1911
+  have r2001 := uniswapV2Pair_seg_1999_2001 (by rd_stack) r1999
+  simp only [rd_block] at r2001
+  rw [hL, hW, h4] at r2001
+  rw [h36] at r2001
+  rw [h68] at r2001
+  rw [h100] at r2001
+  rw [h132] at r2001
+  rw [hsub, hmask, solcAddrMask_idem_left_left, hsel] at r2001
+  exact ⟨_, _, r2001⟩
 
 end UniswapV2Pair

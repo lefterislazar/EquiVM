@@ -148,7 +148,7 @@ theorem uniswapSwapBody
                         rd1870 hpost heL
                         (caller := { contract := contract, locals := swapTokenStore evmL I })
                         rfl ht0 ht1 hto ha0 ha1 htarget0 htarget1 hrecipient hperm
-                        safeTransferMemoryReady_initial (by native_decide)
+                        safeTransferMemoryReady_initial (by decide)
                         (by simp only [List.length_cons, List.length_nil]; omega) with
                       ⟨htransfers, rdRev⟩ | ⟨evmT, σT, memT, awT, ptrT, dataT, kT, CT,
                         htransfers, haT, heT, hreadyT, hcapT, rd1904⟩
@@ -167,7 +167,7 @@ theorem uniswapSwapBody
                         rw [(swapRuntimeWords_eq hoff).2]
                         exact hpayloadLe
                       have hcallbackFit : ptrT.toNat + (swapDataSizeWord I).toNat + 227 < UInt256.size := by
-                        have hnum : 128 + 2 * (2 ^ 138 + 227) + 4294967296 + 227 < UInt256.size := by native_decide
+                        have hnum : 128 + 2 * (2 ^ 138 + 227) + 4294967296 + 227 < UInt256.size := by decide
                         change ptrT.toNat ≤ 128 + 2 * (2 ^ 138 + 227) at hcapT
                         change ptrT.toNat + swapDataSize I + 227 < UInt256.size
                         omega
@@ -321,7 +321,9 @@ theorem uniswapSwapBody
                                   exact rdRet.reEquivExecutionGen hcode hdispatch
                                     (uniswapDecode_swap_ok hsz132 hoff hlenWord hlenHuge hpayload) hbody
                                     haFinal
-                                    (returnEquiv.fallthrough rfl rfl (by native_decide))
+                                    (returnEquiv.fallthrough rfl rfl (by
+                                      simp [swapTransition, encodeReturnValues?, encodeABIValues?,
+                                        encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
           · exact uniswapSwapBodyDecodeFailed_payloadShort hcode hsize hwv hsel hsz132
               hoff hlenWord hlenHuge hpayload hdispatch
       · exact uniswapSwapBodyDecodeFailed_lengthShort hcode hsize hwv hsel hsz132

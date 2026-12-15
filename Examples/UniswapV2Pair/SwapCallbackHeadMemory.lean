@@ -113,7 +113,7 @@ theorem swapCallbackHeadMem5_reads {mem : ByteArray} (ptr senderWord amount0Out 
         simp only [WindowDisjointFromWrites]
         repeat' first | apply And.intro | apply Or.inl
         all_goals first | trivial | omega) (by omega) (by omega) (by omega)
-    have hsel : swapCallbackSelectorWord.toByteArray.extract 0 4 = uniswapV2CallSelector := by native_decide
+    have hsel : swapCallbackSelectorWord.toByteArray.extract 0 4 = uniswapV2CallSelector := by decide +kernel
     exact h.trans hsel
   · change (writeCascade b0 (((ptr.toNat + 4), senderWord) :: [(ptr.toNat + 36, amount0Out), (ptr.toNat + 68, amount1Out), (ptr.toNat + 100, (⟨128⟩ : UInt256)), (ptr.toNat + 132, dataLen)])).readWithPadding (ptr.toNat + 4) 32 = _
     apply writeCascade_read_word_of_head b0 (ptr.toNat + 4) senderWord [(ptr.toNat + 36, amount0Out), (ptr.toNat + 68, amount1Out), (ptr.toNat + 100, (⟨128⟩ : UInt256)), (ptr.toNat + 132, dataLen)]
