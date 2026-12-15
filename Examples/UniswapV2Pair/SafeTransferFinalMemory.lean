@@ -37,11 +37,11 @@ theorem safeTransferRuntimeFinalMemory_invariants {base : ByteArray} (toWord val
       128 ≤ (safeTransferRuntimeFinalActiveWords out).toNat * 32 ∧
       (safeTransferRuntimeFinalMem base toWord value out).readWithPadding 64 32 = ptr.toByteArray ∧
       (safeTransferRuntimeFinalMem base toWord value out).readWithPadding 96 32 = (⟨0⟩ : UInt256).toByteArray := by
-  have hnum : 2 ^ 255 + 1024 < UInt256.size := by native_decide
+  have hnum : 2 ^ 255 + 1024 < UInt256.size := by decide
   obtain ⟨ptr, hm, hgap, hlo, hs, hcap, haw, hawLo, h64, h96⟩ :=
     safeTransferDynamicFinalMemory_invariants (base := base) (UInt256.ofNat 6) ⟨128⟩ toWord value out
       (by omega) (by change 128 - base.size < _; rw [hbase]; exact lt_usize 0 (by omega))
-      (by decide) (by change base.size ≤ 128 + 132; omega) (by native_decide)
+      (by decide) (by change base.size ≤ 128 + 132; omega) (by decide)
       (by change 128 + out.size + 355 < _; omega) hzero
   have hmem : safeTransferDynamicFinalMem base ⟨128⟩ toWord value out = safeTransferRuntimeFinalMem base toWord value out := by
     unfold safeTransferDynamicFinalMem safeTransferRuntimeFinalMem

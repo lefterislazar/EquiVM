@@ -34,7 +34,7 @@ theorem uniswapSafeTransferDynamicCallRuntimeCases
       σ' = evm'.accountMap ∧ evm'.executionEnv = I ∧
       out.size < 2 ^ 138 ∧ RD fork uniswapV2PairBytecode I g s0 ret R
         (safeTransferDynamicFinalMem mem ptr toWord value out) (safeTransferDynamicFinalWords aw ptr out) out σ' k' C') := by
-  have hnum : 2 ^ 255 + 1024 + 228 < UInt256.size := by native_decide
+  have hnum : 2 ^ 255 + 1024 + 228 < UInt256.size := by decide
   exact uniswapSafeTransferDynamicCallRuntimeCases_of_zeroSlot evm token recipient rd6370
     hAccounts henv hcaller hargs htoken hrecipient hdepth hperm
     (by omega) hgap hptrLo hbase hptrCap haw (by omega) h64

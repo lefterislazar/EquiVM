@@ -59,7 +59,7 @@ theorem balanceDynamicCalldataMem_calldata {base : ByteArray} (ptr self : UInt25
     have h := toByteArray_write_read_window_of_gap balanceOfSelectorShifted base ptr.toNat 0 4
       (by decide) (by decide) (by decide) hgap
     simp only [Nat.add_zero] at h
-    exact h.trans (by native_decide)
+    exact h.trans (by decide +kernel)
   have hword : (balanceDynamicCalldataMem base ptr self).readWithPadding (ptr.toNat + 4) 32 = self.toByteArray := by
     rw [← h4]
     have h := toByteArray_write32_read_back (balanceDynamicSelectorMem base ptr) self (ptr + ⟨4⟩).toNat

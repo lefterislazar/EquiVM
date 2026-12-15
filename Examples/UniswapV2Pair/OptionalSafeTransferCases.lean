@@ -51,7 +51,7 @@ theorem uniswapOptionalSafeTransferCases
         hready.read64 (hready.zeroSlot toWord value) hret hov with
       ⟨hcall, rdRev⟩ | ⟨evm', σ', out, k', C', hcall, hpost, he, hout, rdRet⟩
     · exact Or.inl ⟨ExecStmt.iteTrue hc (ExecBlock.consRevert hcall), rdRev⟩
-    · have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 455 < UInt256.size := by native_decide
+    · have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 455 < UInt256.size := by decide
       obtain ⟨next, hnext, hcap⟩ := safeTransferMemoryReady_after_call hready toWord value out (by omega)
       have hstmt : ExecStmt fork config caller evm
           (.ite condition [.internalCall "_safeTransfer" [tokenExpr, toExpr, valueExpr] retVar] [])

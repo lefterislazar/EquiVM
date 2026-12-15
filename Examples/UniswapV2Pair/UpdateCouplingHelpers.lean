@@ -87,18 +87,18 @@ theorem RD.uniswapUpdateEmitSyncAndJump_aw6
     (awLoad := feeToStaticcallActiveWords) (awLog := feeToStaticcallActiveWords)
     (mcostLoad := 0) (mcostStore0 := 0) (mcostStore1 := 0) (mcostLoadLog := 0)
     (mcostLog := 0) rd
-    (by simp [M, Cₘ]; native_decide)
+    (by simp [M, Cₘ]; decide)
     (mloadFreePtrValue (by rw [hmem]; omega) hmem64)
-    (by native_decide)
-    (by simp [M, Cₘ]; native_decide)
-    (by native_decide)
-    (by simp [M, Cₘ]; native_decide)
-    (by native_decide)
-    (by simp [M, Cₘ]; native_decide)
+    (by decide)
+    (by simp [M, Cₘ]; decide)
+    (by decide)
+    (by simp [M, Cₘ]; decide)
+    (by decide)
+    (by simp [M, Cₘ]; decide)
     (uniswapMintSyncLogMem_mload64_of_size_le packed (by rw [hmem]; omega)
       (by rw [hmem]; omega) hmem64)
-    (by native_decide)
-    (by simp [M, Cₘ]; native_decide)
-    (by native_decide) hperm hret hov
+    (by decide)
+    (by simp [M, Cₘ]; decide)
+    (by decide) hperm hret hov
 
 end UniswapV2Pair

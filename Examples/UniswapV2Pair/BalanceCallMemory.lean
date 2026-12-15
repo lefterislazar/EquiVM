@@ -7,7 +7,7 @@ set_option maxRecDepth 2000000
 theorem balanceOfThisSelectorMem_read96_zero :
     balanceOfThisSelectorMem.readWithPadding 96 32 = UInt256.toByteArray (⟨0⟩ : UInt256) := by
   unfold balanceOfThisSelectorMem solcFreePtrMem
-  native_decide
+  decide +kernel
 
 theorem balanceOfThisCalldataMem_read96_zero (self : UInt256) :
     (balanceOfThisCalldataMem self).readWithPadding 96 32 =

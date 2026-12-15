@@ -33,12 +33,12 @@ theorem RD.uniswapSafeTransferDynamicWordsCopied
     · exact (safeTransferDynamicMem7_reads ptr toWord value hin hgap hptrLo (by omega)).2.2
   have haw96 : memoryWordActiveWords (safeTransferDynamicWords4 aw ptr) (ptr + ⟨96⟩) =
       safeTransferDynamicWords4 aw ptr := UInt256_M_same_of_cover _ _ hb4 hc96
-  obtain ⟨k0, C0, rd0⟩ := RD.uniswapSafeTransferCopyWord rd6512 (by native_decide) hload0 haw96 hov
+  obtain ⟨k0, C0, rd0⟩ := RD.uniswapSafeTransferCopyWord rd6512 (by decide) hload0 haw96 hov
   rw [u256_add_comm ⟨32⟩ (ptr + ⟨96⟩), u256_add_assoc ptr ⟨96⟩ ⟨32⟩,
     u256_add_comm ⟨32⟩ (ptr + ⟨164⟩), u256_add_assoc ptr ⟨164⟩ ⟨32⟩,
-    show (⟨96⟩ : UInt256) + ⟨32⟩ = ⟨128⟩ by native_decide,
-    show (⟨164⟩ : UInt256) + ⟨32⟩ = ⟨196⟩ by native_decide,
-    show (⟨68⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨36⟩ by native_decide] at rd0
+    show (⟨96⟩ : UInt256) + ⟨32⟩ = ⟨128⟩ by decide,
+    show (⟨164⟩ : UInt256) + ⟨32⟩ = ⟨196⟩ by decide,
+    show (⟨68⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨36⟩ by decide] at rd0
   change RD fork _ _ _ _ ⟨6512⟩ ((ptr + ⟨128⟩) :: (ptr + ⟨196⟩) :: ⟨36⟩ :: R)
     (safeTransferDynamicCallMem0 base ptr toWord value) (safeTransferDynamicCallWords0 aw ptr) rdata σ k0 C0 at rd0
   have hc128 : (ptr + ⟨128⟩).toNat + 32 ≤ (safeTransferDynamicCallWords0 aw ptr).toNat * 32 := by rw [hp128]; omega
@@ -48,12 +48,12 @@ theorem RD.uniswapSafeTransferDynamicWordsCopied
       (by rw [hp128]; omega)
   have haw128 : memoryWordActiveWords (safeTransferDynamicCallWords0 aw ptr) (ptr + ⟨128⟩) =
       safeTransferDynamicCallWords0 aw ptr := UInt256_M_same_of_cover _ _ hb0 hc128
-  obtain ⟨k1, C1, rd1⟩ := RD.uniswapSafeTransferCopyWord rd0 (by native_decide) hload1 haw128 hov
+  obtain ⟨k1, C1, rd1⟩ := RD.uniswapSafeTransferCopyWord rd0 (by decide) hload1 haw128 hov
   rw [u256_add_comm ⟨32⟩ (ptr + ⟨128⟩), u256_add_assoc ptr ⟨128⟩ ⟨32⟩,
     u256_add_comm ⟨32⟩ (ptr + ⟨196⟩), u256_add_assoc ptr ⟨196⟩ ⟨32⟩,
-    show (⟨128⟩ : UInt256) + ⟨32⟩ = ⟨160⟩ by native_decide,
-    show (⟨196⟩ : UInt256) + ⟨32⟩ = ⟨228⟩ by native_decide,
-    show (⟨36⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨4⟩ by native_decide] at rd1
+    show (⟨128⟩ : UInt256) + ⟨32⟩ = ⟨160⟩ by decide,
+    show (⟨196⟩ : UInt256) + ⟨32⟩ = ⟨228⟩ by decide,
+    show (⟨36⟩ : UInt256) + UInt256.lnot ⟨31⟩ = ⟨4⟩ by decide] at rd1
   exact ⟨k1, C1, rd1⟩
 
 set_option maxHeartbeats 1000000 in

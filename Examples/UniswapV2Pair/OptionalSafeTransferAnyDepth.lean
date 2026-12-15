@@ -51,7 +51,7 @@ theorem uniswapOptionalSafeTransferAnyDepthCases
       have hload : memoryWordLoad mem ⟨64⟩ = ptr :=
         mloadWordValue_of_readWithPadding (by change 64 < _; have := hready.sizeLo; omega) hready.read64
       have hw64 : memoryWordActiveWords aw ⟨64⟩ = aw := UInt256_M_same_of_cover _ _ hready.wordsHi hcover
-      have hnum : 2 ^ 255 + 1024 + 291 < UInt256.size := by native_decide
+      have hnum : 2 ^ 255 + 1024 + 291 < UInt256.size := by decide
       have rdRev := RD.uniswapSafeTransferDynamicDepthReverts rd6370 hload hw64
         hready.sizeLo hready.gap (by have := hready.ptrLo; omega) (by have := hready.sizeHi; omega)
         hready.wordsHi (by omega) hd hov

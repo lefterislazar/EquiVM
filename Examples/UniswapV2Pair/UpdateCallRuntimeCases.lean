@@ -74,7 +74,7 @@ theorem uniswapUpdateCallRuntimeCases
       (evalExprs_mint_updateCallArgsWith_of_get evm balance0 balance1 reserve0 reserve1
         hbalance0 hbalance1 hreserve0 hreserve1)
       hclean0 hclean1 hperm (by rw [hmem]; decide) (by decide)
-      (by rw [hmem]; native_decide) (by native_decide) (by native_decide) (by decide)
+      (by rw [hmem]; exact lt_usize _ (by decide)) (by decide) (by decide) (by decide)
       hmem64 hret hov with hrev | ⟨evm', σ', packed, k', C', hcall, ha, he, rd, hs, hm⟩
   · exact Or.inl hrev
   · refine Or.inr ⟨evm', σ', packed, k', C', hcall, ha, he, rd, ?_, hm⟩

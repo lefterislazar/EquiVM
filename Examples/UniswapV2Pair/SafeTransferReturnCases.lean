@@ -58,7 +58,7 @@ theorem uniswapSafeTransferReturnCases
     by_cases he : out.size = 0
     · obtain ⟨k', C', rdRet⟩ := RD.uniswapSafeTransferEmptyReturnToRet rd6595 he
         (safeTransferRuntimeCallMem2_mload96_zero toWord value hbase hbase96)
-        (by native_decide) hret hov
+        (by decide) hret hov
       refine Or.inr ⟨safeTransferInternalCallReturns_empty caller evm evm' token recipient value
         hcaller hargs hdata hcall he, by omega, k', C', ?_⟩
       simpa only [safeTransferRuntimeFinalMem, safeTransferRuntimeFinalActiveWords, he, ite_true] using rdRet

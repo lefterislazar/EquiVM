@@ -36,7 +36,7 @@ theorem RD.uniswapSafeTransferDynamicEntryToCallMade
   obtain ⟨_, _, _, rd6594⟩ := RD.uniswapSafeTransferDynamicEntryToCallPrepared rd6370
     hload haw64 hin hgap hptrLo hbase haw hptr hov
   obtain ⟨σ', z, out, A_in, callGas, k', C', hΘ, rd6595, houtSize⟩ :=
-    rd6594.call (by native_decide) hdepth (by evm_ov)
+    rd6594.call (by uniswap_decode) hdepth (by evm_ov)
   have hp164 : (ptr + ⟨164⟩).toNat = ptr.toNat + 164 := uadd_word_ofNat_toNat ptr 164 (by omega)
   obtain ⟨_, _, ⟨_, hc2⟩⟩ := safeTransferDynamicCallWords_bounds aw ptr haw hptr
   have hM68 : MachineState.M (safeTransferDynamicCallWords2 aw ptr).toNat (ptr + ⟨164⟩).toNat 68 =
@@ -103,7 +103,7 @@ theorem RD.uniswapSafeTransferDynamicEntryToCallMadeBounded
       callGas ⟨0⟩ ⟨0⟩
       ((transferCalldataMem (UInt256.land solcAddrMask toWord) value).readWithPadding 128 68)
       (I.depth + 1) I.block I.tx I.perm hcall
-      (by rw [hdataSize]; native_decide)
+      (by rw [hdataSize]; decide)
   exact ⟨σ', z, out, A_in, callGas, k', C', ⟨g'', A', hcall⟩, rd6595, hout⟩
 
 end UniswapV2Pair

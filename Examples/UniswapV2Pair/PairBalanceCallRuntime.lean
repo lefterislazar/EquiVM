@@ -43,11 +43,11 @@ theorem RD.uniswapPairBalanceCallMade
         (balanceDynamicReturnMem base ptr (UInt256.ofNat I.codeOwner.val) out)
         (balanceDynamicCalldataWords aw ptr) out σ' k' C' ∧ out.size < UInt256.size := by
   obtain ⟨_, _, _, rd4712⟩ := RD.solcExtcodesizeGuardOkGas (okPc := (site.pc + ⟨12⟩)) rd4697 hcode
-    (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> jump_dest) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide) (by simp only [List.length_cons]; omega)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> jump_dest) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by simp only [List.length_cons]; omega)
   obtain ⟨σ', z, out, A_in, callGas, k', C', hTheta, rd4713, hout⟩ :=
-    RD.solcStaticcall rd4712 (by cases site <;> native_decide) hdepth (by simp only [List.length_cons]; omega)
+    RD.solcStaticcall rd4712 (by cases site <;> uniswap_decode) hdepth (by simp only [List.length_cons]; omega)
   obtain ⟨_, hb, hc⟩ := balanceDynamicWords_bounds aw ptr haw hfit
   have hm36 := MachineState_M_eq_of_cover (balanceDynamicCalldataWords aw ptr).toNat ptr.toNat 36 hc
   have hw32 := UInt256_M_same_of_cover_len (balanceDynamicCalldataWords aw ptr) ptr 32 (by omega)
@@ -81,14 +81,14 @@ theorem RD.uniswapPairBalanceCallResultCases
   | false =>
     refine Or.inl ⟨Or.inl rfl, ?_⟩
     exact RD.solcCallSuccessGuardMissing (okPc := (site.pc + ⟨32⟩)) rd4713 rfl
-      (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-      (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-      (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
+      (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+      (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+      (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
       hout (by simp only [List.length_cons]; omega)
   | true =>
     obtain ⟨_, _, rd4731⟩ := RD.solcCallSuccessGuardOk (okPc := (site.pc + ⟨32⟩)) rd4713 (by decide)
-      (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-      (by cases site <;> native_decide) (by cases site <;> jump_dest) (by cases site <;> native_decide) (by cases site <;> native_decide)
+      (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+      (by cases site <;> uniswap_decode) (by cases site <;> jump_dest) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
       (by simp only [List.length_cons]; omega)
     obtain ⟨hm64, hw64⟩ := balanceDynamicReturnMem_mload64 aw ptr (UInt256.ofNat I.codeOwner.val) out
       hin hlo hgap hfit haw hread hout
@@ -96,18 +96,18 @@ theorem RD.uniswapPairBalanceCallResultCases
     · refine Or.inl ⟨Or.inr hshort, ?_⟩
       exact RD.solcUint256ReturnWordDecodeDynamicShortReverts (okPc := (site.pc + ⟨54⟩)) rd4731 hshort hout
         hw64 hm64
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by omega)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by omega)
     · have ho32 : 32 ≤ out.size := by omega
       obtain ⟨hmp, hwp⟩ := balanceDynamicReturnMem_mload_ptr aw ptr (UInt256.ofNat I.codeOwner.val) out hgap hfit haw hout ho32
       obtain ⟨k', C', rd4754⟩ := RD.solcUint256ReturnWordDecodeDynamicOk (okPc := (site.pc + ⟨54⟩)) rd4731 ho32 hout
         hw64 hm64 hmp hwp
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide)
-        (by cases site <;> jump_dest) (by cases site <;> native_decide) (by cases site <;> native_decide) (by cases site <;> native_decide) (by omega)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+        (by cases site <;> jump_dest) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode) (by omega)
       exact Or.inr ⟨rfl, ho32, k', C', by cases site <;> exact rd4754⟩
 
 theorem RD.uniswapPairBalanceNoCodeReverts
@@ -118,10 +118,10 @@ theorem RD.uniswapPairBalanceNoCodeReverts
       (target :: target :: R) mem aw rdata σ k C)
     (hcode : extCodeSizeWord σ target = ⟨0⟩) (hov : R.length + 4 ≤ 1024) : RDrev fork uniswapV2PairBytecode g s0 := by
   exact RD.solcExtcodesizeGuardMissing (okPc := site.pc + ⟨12⟩) rd hcode
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) hov
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) hov
 
 end UniswapV2Pair

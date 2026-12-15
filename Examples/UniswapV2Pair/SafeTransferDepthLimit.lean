@@ -21,7 +21,7 @@ theorem RD.uniswapSafeTransferDynamicDepthReverts
     RDrev fork uniswapV2PairBytecode g s0 := by
   obtain ⟨_, _, _, rd6594⟩ := RD.uniswapSafeTransferDynamicEntryToCallPrepared rd6370
     hload haw64 hin hgap hptrLo hbase haw hptr hov
-  obtain ⟨_, _, rd6595⟩ := RD.solcCallDepthLimit rd6594 (by native_decide) hdepth
+  obtain ⟨_, _, rd6595⟩ := RD.solcCallDepthLimit rd6594 (by uniswap_decode) hdepth
     (by simp only [List.length_cons]; omega)
   exact RD.uniswapSafeTransferEmptyFailureReverts rd6595 rfl (by omega)
 

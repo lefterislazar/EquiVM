@@ -1,8 +1,10 @@
 import Examples.UniswapV2Pair.PairBalanceCallRuntime
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 abbrev PairBalanceCallSite.headerPc : PairBalanceCallSite → UInt256
@@ -30,18 +32,22 @@ theorem RD.uniswapPairBalanceHeaderStored
   have haw64 : memoryWordActiveWords aw ⟨64⟩ = aw := UInt256_M_same_of_cover aw ⟨64⟩ haw h64c
   obtain ⟨hm64, hw64⟩ := balanceDynamicCalldataMem_mload64 aw ptr (UInt256.ofNat I.codeOwner.val)
     hin hlo hgap hfit haw hread
+  have hload' : memLoad (UInt256.ofNat 64) mem = ptr := hload
+  have haw' : M aw (UInt256.ofNat 64) ⟨32⟩ = aw := haw64
   cases site
   all_goals
-    have rd3 := evm_run rd with [push1 ⟨64⟩, dup1]
-    have rd4 := RD.mloadWord rd3 (by native_decide) hload (by simp only [List.length_cons]; omega)
-    rw [haw64] at rd4
-    have rd13 := evm_run rd4 with [push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-    have rd14 := RD.mstoreWord rd13 (by native_decide) (by simp only [List.length_cons]; omega)
-    have rd19 := evm_run rd14 with [address, push1 ⟨4⟩, dup3, add]
-    have rd20 := RD.mstoreWord rd19 (by native_decide) (by simp only [List.length_cons]; omega)
-    have rd21 := evm_run rd20 with [swap1]
-    have rd22 := RD.mloadWord rd21 (by native_decide) hm64 (by simp only [List.length_cons]; omega)
-    rw [hw64] at rd22
-    exact ⟨_, _, rd22⟩
+    first
+    | have r := uniswapV2Pair_seg_4640_4662 (by rd_stack) rd
+    | have r := uniswapV2Pair_seg_4754_4776 (by rd_stack) rd
+    | have r := uniswapV2Pair_seg_2092_2114 (by rd_stack) rd
+    | have r := uniswapV2Pair_seg_2206_2228 (by rd_stack) rd
+    simp only [rd_block] at r
+    rw [hload', haw'] at r
+    change RD fork _ _ _ _ _
+      (memoryWordLoad (balanceDynamicCalldataMem mem ptr (UInt256.ofNat I.codeOwner.val)) ⟨64⟩ :: ptr :: R)
+      (balanceDynamicCalldataMem mem ptr (UInt256.ofNat I.codeOwner.val))
+      (memoryWordActiveWords (balanceDynamicCalldataWords aw ptr) ⟨64⟩) _ _ _ _ at r
+    rw [hm64, hw64] at r
+    exact ⟨_, _, r⟩
 
 end UniswapV2Pair

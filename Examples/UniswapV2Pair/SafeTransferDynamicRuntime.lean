@@ -1,9 +1,11 @@
 import Examples.UniswapV2Pair.SafeTransferDynamicMemory
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -18,20 +20,12 @@ theorem RD.uniswapSafeTransferDynamicSignatureStored
     (hov : R.length + 16 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨6423⟩ (⟨32⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret :: R)
       (safeTransferDynamicMem2 base ptr) (safeTransferDynamicWords2 aw ptr) rdata σ k' C' := by
-  have rd6374 := evm_run rd6370 with [jumpdest, push1 ⟨64⟩, dup1]
-  have rd6375 := RD.mloadWord rd6374 (by native_decide) hload (by evm_ov)
-  rw [haw64] at rd6375
-  have rd6379 := evm_run rd6375 with [dup1, dup3, add, dup3]
-  have rd6380 := RD.mstoreWord rd6379 (by native_decide) (by evm_ov)
-  rw [haw64, u256_add_comm (⟨64⟩ : UInt256) ptr] at rd6380
-  have rd6383 := evm_run rd6380 with [push1 ⟨25⟩, dup2]
-  have rd6384 := RD.mstoreWord rd6383 (by native_decide) (by evm_ov)
-  have rd6417 := rd6384.pushConst skimSafeTransferSignatureWord (width := 32)
-    (op := .PUSH32) (by native_decide) (by native_decide) (by evm_ov)
-  have rd6422 := evm_run rd6417 with [push1 ⟨32⟩, swap2, dup3, add]
-  have rd6423 := RD.mstoreWord rd6422 (by native_decide) (by evm_ov)
-  rw [u256_add_comm (⟨32⟩ : UInt256) ptr] at rd6423
-  exact ⟨_, _, rd6423⟩
+  have r := uniswapV2Pair_seg_6370_6423 (by rd_stack) rd6370
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) base = ptr from hload,
+    show M aw (UInt256.ofNat 64) ⟨32⟩ = aw from haw64, show M aw (UInt256.ofNat 64) ⟨32⟩ = aw from haw64,
+    u256_add_comm (UInt256.ofNat 64) ptr, u256_add_comm (UInt256.ofNat 32) ptr] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferDynamicArgsStored
@@ -48,17 +42,12 @@ theorem RD.uniswapSafeTransferDynamicArgsStored
       (⟨68⟩ :: solcAddrMask :: (ptr + ⟨64⟩) :: ⟨32⟩ :: ⟨64⟩ :: value :: toWord :: token :: ret :: R)
       (safeTransferDynamicMem4 base ptr toWord value) (safeTransferDynamicWords4 aw ptr) rdata σ k' C' := by
   obtain ⟨hload, haw64⟩ := safeTransferDynamicMem2_mload64 aw ptr hin hgap hptrLo haw hptr
-  have rd6424 := evm_run rd6423 with [dup2]
-  have rd6425 := RD.mloadWord rd6424 (by native_decide) hload (by evm_ov)
-  rw [haw64] at rd6425
-  have rd6440 := evm_run rd6425 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup6, dup2, and, push1 ⟨36⟩, dup4, add]
-  rw [u256_add_assoc ptr ⟨64⟩ ⟨36⟩] at rd6440
-  have rd6441 := RD.mstoreWord rd6440 (by native_decide) (by evm_ov)
-  have rd6448 := evm_run rd6441 with [push1 ⟨68⟩, dup1, dup4, add, dup7, swap1]
-  rw [u256_add_assoc ptr ⟨64⟩ ⟨68⟩] at rd6448
-  have rd6449 := RD.mstoreWord rd6448 (by native_decide) (by evm_ov)
-  exact ⟨_, _, rd6449⟩
+  have r := uniswapV2Pair_seg_6423_6449 (by rd_stack) rd6423
+  simp only [rd_block] at r
+  rw [show memLoad ⟨64⟩ (safeTransferDynamicMem2 base ptr) = ptr + ⟨64⟩ from hload,
+    show M (safeTransferDynamicWords2 aw ptr) ⟨64⟩ ⟨32⟩ = safeTransferDynamicWords2 aw ptr from haw64,
+    u256_add_assoc ptr ⟨64⟩ (UInt256.ofNat 36), u256_add_assoc ptr ⟨64⟩ (UInt256.ofNat 68)] at r
+  exact ⟨_, _, r⟩
 
 
 set_option maxHeartbeats 1000000 in
@@ -81,18 +70,14 @@ theorem RD.uniswapSafeTransferDynamicLengthStored
     uadd_word_ofNat_toNat ptr 64 (by omega)
   have hp64 : memoryWordActiveWords (safeTransferDynamicWords4 aw ptr) (ptr + ⟨64⟩) =
       safeTransferDynamicWords4 aw ptr := UInt256_M_same_of_cover _ _ hb4 (by rw [h64]; omega)
-  have rd6450 := evm_run rd6449 with [dup5]
-  have rd6451 := RD.mloadWord rd6450 (by native_decide) hload (by evm_ov)
-  rw [haw64] at rd6451
-  have rd6458 := evm_run rd6451 with [dup1, dup5, sub, swap1, swap2, add, dup2]
-  simp only [u256_sub_self] at rd6458
-  have rd6459 := RD.mstoreWord rd6458 (by native_decide) (by evm_ov)
-  rw [hp64] at rd6459
-  have rd6465 := evm_run rd6459 with [push1 ⟨100⟩, swap1, swap3, add, dup5]
-  rw [u256_add_assoc ptr ⟨64⟩ ⟨100⟩] at rd6465
-  have rd6466 := RD.mstoreWord rd6465 (by native_decide) (by evm_ov)
-  rw [haw64] at rd6466
-  exact ⟨_, _, rd6466⟩
+  have r := uniswapV2Pair_seg_6449_6466 (by rd_stack) rd6449
+  simp only [rd_block] at r
+  rw [show memLoad ⟨64⟩ (safeTransferDynamicMem4 base ptr toWord value) = ptr + ⟨64⟩ from hload,
+    show M (safeTransferDynamicWords4 aw ptr) ⟨64⟩ ⟨32⟩ = safeTransferDynamicWords4 aw ptr from haw64,
+    show M (safeTransferDynamicWords4 aw ptr) (ptr + ⟨64⟩) ⟨32⟩ = safeTransferDynamicWords4 aw ptr from hp64,
+    show M (safeTransferDynamicWords4 aw ptr) ⟨64⟩ ⟨32⟩ = safeTransferDynamicWords4 aw ptr from haw64,
+    u256_sub_self, u256_add_assoc ptr ⟨64⟩ (UInt256.ofNat 100)] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferDynamicSelectorPatched
@@ -109,17 +94,18 @@ theorem RD.uniswapSafeTransferDynamicSelectorPatched
       ((ptr + ⟨96⟩) :: (ptr + ⟨64⟩) :: solcAddrMask :: ⟨64⟩ :: value :: toWord :: token :: ret :: R)
       (safeTransferDynamicMem7 base ptr toWord value) (safeTransferDynamicWords4 aw ptr) rdata σ k' C' := by
   obtain ⟨hload, haw96⟩ := safeTransferDynamicMem6_mload96 aw ptr toWord value hin hgap haw hptr
-  have rd6470 := evm_run rd6466 with [swap2, dup2, add, dup1]
-  rw [u256_add_assoc ptr ⟨64⟩ ⟨32⟩, show (⟨64⟩ : UInt256) + ⟨32⟩ = ⟨96⟩ by native_decide] at rd6470
-  have rd6471 := RD.mloadWord rd6470 (by native_decide) hload (by evm_ov)
-  rw [haw96] at rd6471
-  have rd6480 := evm_run rd6471 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨224⟩, shl, sub, and]
-  have rd6485 := rd6480.pushConst transferSelectorWord (width := 4) (op := .PUSH4)
-    (by native_decide) (by native_decide) (by evm_ov)
-  have rd6490 := evm_run rd6485 with [push1 ⟨224⟩, shl, or, dup2]
-  have rd6491 := RD.mstoreWord rd6490 (by native_decide) (by evm_ov)
-  rw [haw96] at rd6491
-  exact ⟨_, _, rd6491⟩
+  have r1 := uniswapV2Pair_seg_6466_6478 (by rd_stack) rd6466
+  simp only [rd_block] at r1
+  rw [u256_add_assoc ptr ⟨64⟩ ⟨32⟩, show (⟨64⟩ : UInt256) + ⟨32⟩ = ⟨96⟩ by decide,
+    show memLoad (ptr + ⟨96⟩) (safeTransferDynamicMem6 base ptr toWord value) =
+      safeTransferDynamicWord96 base ptr toWord value from hload,
+    show M (safeTransferDynamicWords4 aw ptr) (ptr + ⟨96⟩) ⟨32⟩ = safeTransferDynamicWords4 aw ptr
+      from haw96] at r1
+  have r2 := uniswapV2Pair_seg_6478_6491 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show M (safeTransferDynamicWords4 aw ptr) (ptr + ⟨96⟩) ⟨32⟩ = safeTransferDynamicWords4 aw ptr
+      from haw96] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferDynamicCopyEntry
@@ -161,14 +147,13 @@ theorem RD.uniswapSafeTransferDynamicCopyEntry
     · exact hreadLen
   have hawLen : memoryWordActiveWords (safeTransferDynamicWords4 aw ptr) (ptr + ⟨64⟩) =
       safeTransferDynamicWords4 aw ptr := UInt256_M_same_of_cover _ _ hb4 hcLen
-  have rd6492 := evm_run rd6491 with [swap3]
-  have rd6493 := RD.mloadWord rd6492 (by native_decide) hload64 (by evm_ov)
-  rw [haw64] at rd6493
-  have rd6494 := evm_run rd6493 with [dup2]
-  have rd6495 := RD.mloadWord rd6494 (by native_decide) hloadLen (by evm_ov)
-  rw [hawLen] at rd6495
-  have rd6512 := evm_run rd6495 with [push1 ⟨0⟩, swap5, push1 ⟨96⟩, swap5, dup10, and,
-    swap4, swap3, swap2, dup3, swap2, swap1, dup1, dup4, dup4]
-  exact ⟨_, _, rd6512⟩
+  have r := uniswapV2Pair_seg_6491_6512 (by rd_stack) rd6491
+  simp only [rd_block] at r
+  rw [show memLoad ⟨64⟩ (safeTransferDynamicMem7 base ptr toWord value) = ptr + ⟨164⟩ from hload64,
+    show memLoad (ptr + ⟨64⟩) (safeTransferDynamicMem7 base ptr toWord value) = ⟨68⟩ from hloadLen,
+    show M (safeTransferDynamicWords4 aw ptr) ⟨64⟩ ⟨32⟩ = safeTransferDynamicWords4 aw ptr from haw64,
+    show M (safeTransferDynamicWords4 aw ptr) (ptr + ⟨64⟩) ⟨32⟩ = safeTransferDynamicWords4 aw ptr
+      from hawLen] at r
+  exact ⟨_, _, r⟩
 
 end UniswapV2Pair

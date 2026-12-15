@@ -16,21 +16,21 @@ theorem RD.uniswapPairBalanceDepthReverts
     (hcode : extCodeSizeWord σ target ≠ ⟨0⟩) (hdepth : I.depth = 1024)
     (hov : R.length + 12 ≤ 1024) : RDrev fork uniswapV2PairBytecode g s0 := by
   obtain ⟨_, _, _, rdCall⟩ := RD.solcExtcodesizeGuardOkGas (okPc := site.pc + ⟨12⟩) rd hcode
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> jump_dest) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> jump_dest) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
     (by simp only [List.length_cons]; omega)
-  obtain ⟨_, _, rdResult⟩ := RD.solcStaticcallDepthLimit rdCall (by cases site <;> native_decide)
+  obtain ⟨_, _, rdResult⟩ := RD.solcStaticcallDepthLimit rdCall (by cases site <;> uniswap_decode)
     hdepth (by simp only [List.length_cons]; omega)
   exact RD.solcCallSuccessGuardMissing (okPc := site.pc + ⟨32⟩) rdResult rfl
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
-    (by cases site <;> native_decide) (by cases site <;> native_decide)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
+    (by cases site <;> uniswap_decode) (by cases site <;> uniswap_decode)
     (by decide) (by simp only [List.length_cons]; omega)
 
 end UniswapV2Pair

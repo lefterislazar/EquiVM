@@ -1,11 +1,13 @@
 import Examples.UniswapV2Pair.SafeTransferDynamicRuntime
 import Examples.UniswapV2Pair.SafeTransferDynamicCalldata
 import Examples.UniswapV2Pair.SafeTransferDynamicCopyRuntime
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -36,17 +38,18 @@ theorem RD.uniswapSafeTransferDynamicCallPrepared
     · exact safeTransferDynamicCallMem2_read64 ptr toWord value hin hgap hptrLo (by omega)
   have haw64 : memoryWordActiveWords (safeTransferDynamicCallWords2 aw ptr) ⟨64⟩ =
       safeTransferDynamicCallWords2 aw ptr := UInt256_M_same_of_cover _ _ hb2 hc64
-  have rd6585 := evm_run rd6575 with [swap1, pop, add, swap2, pop, pop, push1 ⟨0⟩, push1 ⟨64⟩]
-  have rd6586 := RD.mloadWord rd6585 (by native_decide) hload (by evm_ov)
-  rw [haw64] at rd6586
-  have rd6593 := evm_run rd6586 with [dup1, dup4, sub, dup2, push1 ⟨0⟩, dup7]
+  have r := uniswapV2Pair_seg_6575_6594 (by rd_stack) rd6575
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) (safeTransferDynamicCallMem2 base ptr toWord value) = ptr + ⟨164⟩
+      from hload,
+    show M (safeTransferDynamicCallWords2 aw ptr) (UInt256.ofNat 64) ⟨32⟩ = safeTransferDynamicCallWords2 aw ptr
+      from haw64] at r
   have hp164Bound : (ptr + (⟨164⟩ : UInt256)).toNat < UInt256.size := (ptr + (⟨164⟩ : UInt256)).val.isLt
   have hsub : UInt256.sub ((ptr + ⟨164⟩) + ⟨68⟩) (ptr + ⟨164⟩) = ⟨68⟩ := by
     simpa only [u256_ofNat_toNat] using!
       (usub_uadd_lit_cancel_mod (base := (ptr + ⟨164⟩).toNat) (n := 68) hp164Bound (by decide))
-  rw [u256_add_comm ⟨68⟩ (ptr + ⟨164⟩), hsub, u256_add_assoc ptr ⟨164⟩ ⟨68⟩] at rd6593
-  obtain ⟨gasArg, rd6594⟩ := rd6593.gas (by native_decide) (by evm_ov)
-  exact ⟨gasArg, _, _, rd6594⟩
+  rw [u256_add_comm ⟨68⟩ (ptr + ⟨164⟩), hsub, u256_add_assoc ptr ⟨164⟩ ⟨68⟩] at r
+  exact ⟨_, _, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapSafeTransferDynamicEntryToCallPrepared

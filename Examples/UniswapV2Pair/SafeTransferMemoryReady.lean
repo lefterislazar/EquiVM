@@ -24,7 +24,7 @@ theorem safeTransferMemoryReady_initial :
     rw [solcFreePtrMem_size]; exact lt_usize 32 (by omega)
   · decide
   · rw [solcFreePtrMem_size]; decide
-  · native_decide
+  · decide
   · decide
   · intro toWord value
     exact safeTransferDynamicCallMem2_read96_initial toWord value solcFreePtrMem_size

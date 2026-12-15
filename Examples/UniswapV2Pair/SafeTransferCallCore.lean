@@ -35,7 +35,7 @@ theorem uniswapSafeTransferDynamicCallRuntimeCases_of_zeroSlot
       σ' = evm'.accountMap ∧ evm'.executionEnv = I ∧
       out.size < 2 ^ 138 ∧ RD fork uniswapV2PairBytecode I g s0 ret R
         (safeTransferDynamicFinalMem mem ptr toWord value out) (safeTransferDynamicFinalWords aw ptr out) out σ' k' C') := by
-  have hnumeric : 2 ^ 255 + 1024 + 2 ^ 138 + 355 < UInt256.size := by native_decide
+  have hnumeric : 2 ^ 255 + 1024 + 2 ^ 138 + 355 < UInt256.size := by decide
   have hc64 : (⟨64⟩ : UInt256).toNat + 32 ≤ aw.toNat * 32 := by change 64 + 32 ≤ _; omega
   have hmload : memoryWordLoad mem ⟨64⟩ = ptr := by
     exact mloadWordValue_of_readWithPadding (by change 64 < _; omega) h64
@@ -52,7 +52,7 @@ theorem uniswapSafeTransferDynamicCallRuntimeCases_of_zeroSlot
     rw [← hrecipient]
     exact transferCalldataMem_encode recipient value
   have hsign : out.size < 2 ^ 255 := by
-    have hb : 2 ^ 138 < (2 : Nat) ^ 255 := by native_decide
+    have hb : 2 ^ 138 < (2 : Nat) ^ 255 := by decide
     omega
   rcases uniswapSafeTransferDynamicReturnCases_of_zeroSlot evm evm' token recipient rd6595 hcaller hargs hdata hcall
     hin hgap hptrLo haw (by omega) h96 hsign hret (by omega) with hrev | ⟨hstmt, k', C', rdRet⟩

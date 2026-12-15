@@ -429,7 +429,7 @@ theorem safeTransferRuntimeMem6_mload224
   unfold safeTransferRuntimeWord224
   exact mloadValue_eq_readWithPadding_of_lt_size _ ⟨224⟩ 292
     (safeTransferRuntimeMem6_size toWord value hbase)
-    (by native_decide)
+    (by decide)
 
 theorem safeTransferRuntimeMem7_read224
     {base : ByteArray} (toWord value : UInt256)
@@ -549,7 +549,7 @@ theorem safeTransferRuntimeCallMem0_mload256
   have hguard :
       ¬((⟨256⟩ : UInt256).toNat ≥ (safeTransferRuntimeCallMem0 base toWord value).size) := by
       rw [safeTransferRuntimeCallMem0_size toWord value hbase]
-      native_decide
+      decide
   rw [if_neg hguard]
   rfl
 
@@ -565,7 +565,7 @@ theorem safeTransferRuntimeCallMem1_mload288
   have hguard :
       ¬((⟨288⟩ : UInt256).toNat ≥ (safeTransferRuntimeCallMem1 base toWord value).size) := by
       rw [safeTransferRuntimeCallMem1_size toWord value hbase]
-      native_decide
+      decide
   rw [if_neg hguard]
   rfl
 
@@ -581,7 +581,7 @@ theorem safeTransferRuntimeCallMem1_mload356
   have hguard :
       (⟨356⟩ : UInt256).toNat ≥ (safeTransferRuntimeCallMem1 base toWord value).size := by
     rw [safeTransferRuntimeCallMem1_size toWord value hbase]
-    native_decide
+    decide
   rw [if_pos hguard]
 
 theorem safeTransferRuntimeCallMem2_read64
@@ -890,7 +890,7 @@ theorem safeTransferDynamicCallMem2_default (base : ByteArray) (toWord value : U
 
 theorem safeTransferDynamicCallWords2_default :
     safeTransferDynamicCallWords2 balanceOfThisStaticcallActiveWords ⟨128⟩ = UInt256.ofNat 13 := by
-  native_decide
+  decide
 
 theorem safeTransferRuntimeCallMem2_read292_68
     {base : ByteArray} (toWord value : UInt256) (hbase : base.size = 164) :
@@ -898,7 +898,7 @@ theorem safeTransferRuntimeCallMem2_read292_68
       (transferCalldataMem (UInt256.land solcAddrMask toWord) value).readWithPadding 128 68 := by
   have h := safeTransferDynamicCallMem2_calldata (base := base) ⟨128⟩ toWord value
     (by omega) (by change 128 - base.size < USize.size; rw [hbase]; exact lt_usize 0 (by omega))
-    (by change base.size ≤ 128 + 132; omega) (by native_decide)
+    (by change base.size ≤ 128 + 132; omega) (by decide)
   simpa only [safeTransferDynamicCallMem2_default] using! h
 
 theorem safeTransferRuntimeCallMem2_mload64
@@ -949,9 +949,9 @@ theorem RD.uniswapSafeTransferEntryToCallMade {g : Sat256} {s0 : State}
           σ' k' C'
       ∧ out.size < UInt256.size := by
   obtain ⟨σ', z, out, A_in, callGas, k', C', hΘ, rd6595, houtSize⟩ :=
-    RD.uniswapSafeTransferDynamicEntryToCallMade (ptr := ⟨128⟩) h hbaseMload64 (by native_decide)
+    RD.uniswapSafeTransferDynamicEntryToCallMade (ptr := ⟨128⟩) h hbaseMload64 (by decide)
       (by omega) (by change 128 - base.size < USize.size; rw [hbase]; exact lt_usize 0 (by omega))
-      (by decide) (by change base.size ≤ 128 + 228; omega) (by native_decide) (by native_decide) hdepth hR
+      (by decide) (by change base.size ≤ 128 + 228; omega) (by decide) (by decide) hdepth hR
   refine ⟨σ', z, out, A_in, callGas, ⟨0⟩, k', C', ?_, ?_, houtSize⟩
   · simpa only [safeTransferDynamicCallMem2_default] using! hΘ
   · simpa only [safeTransferDynamicCallMem2_default, safeTransferDynamicCallWords2_default] using! rd6595
@@ -1266,8 +1266,8 @@ theorem RD.uniswapSafeTransferCallMem2NonemptyReturnToCheck
     (memFinal := safeTransferRuntimeReturnDataMem base toWord value out)
     h houtNe houtSize
     (safeTransferRuntimeCallMem2_mload64 toWord value hbase)
-    (by native_decide)
-    (by native_decide)
+    (by decide)
+    (by decide)
     (by
       rw [show (⟨292⟩ : UInt256).toNat = 292 from by decide,
         show ((⟨292⟩ : UInt256) + ⟨32⟩).toNat = 324 from by decide]
@@ -1346,7 +1346,7 @@ theorem RD.uniswapSafeTransferCallMem2NonemptyTrueStatusToLengthLoaded
     rd6652 houtNe houtSize
     (safeTransferRuntimeReturnDataMem_mload292 toWord value out hbase houtNe houtSize)
     (safeTransferRuntimeReturnDataActiveWords_mload292_same out houtSize)
-    (by native_decide)
+    (by decide)
     hR
 
 set_option maxHeartbeats 1000000 in

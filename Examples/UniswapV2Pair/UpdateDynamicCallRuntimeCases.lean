@@ -43,7 +43,7 @@ theorem uniswapUpdateCallRuntimeCases_dynamic
         (pairDynamicWords aw ptr) rdata σ' k' C' ∧
       (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)).size = max mem.size (ptr.toNat + 64) ∧
       (pairDynamicMem mem ptr (uniswapSyncReserve0Word packed) (uniswapSyncReserve1Word packed)).readWithPadding 64 32 = ptr.toByteArray) := by
-  have hmask : Int.ofNat reserve112Mask.toNat = maxUint112 := by native_decide
+  have hmask : Int.ofNat reserve112Mask.toNat = maxUint112 := by decide
   by_cases hb0 : balance0.toNat ≤ reserve112Mask.toNat
   · have hb0S : Int.ofNat balance0.toNat ≤ maxUint112 := by
       rw [← hmask]
