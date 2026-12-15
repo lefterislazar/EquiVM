@@ -38,6 +38,7 @@ theorem simpleAuctionBeneficiaryBodyReturns (evm : EVM.State) (locals : Store)
       simpa [simpleAuctionAddrLoc] using!
         congrArg EvalResult.ok (storageLocLoad_address_offset0 evm ⟨0⟩))
 
+open simpleAuctionBlocks in
 theorem simpleAuctionX_beneficiary {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g
@@ -45,37 +46,27 @@ theorem simpleAuctionX_beneficiary {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork simpleAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (beneficiaryReturnWord σ I)) := by
-  obtain ⟨_, _, rd144⟩ := hreach
-  have rd155 := evm_run rd144 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨155⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest) ]
-  have rd158 := evm_run rd155 with [jumpdest, pop, push0]
-  obtain ⟨_, _, rd159⟩ := rd158.sload (by decide) (by evm_ov)
-  have rd174 := evm_run rd159 with [
-    push2 ⟨174⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest) ]
-  obtain ⟨_, _, rd194⟩ := RD.simpleAuctionRoutineEncodeAddress
-    (val := UInt256.land solcAddrMask (beneficiaryWord σ I)) (ret := ⟨174⟩)
-    (R := [simpleAuctionSelWord I]) rd174 (by simp only [List.length_singleton]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := simpleAuction_block_144_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := simpleAuction_block_155 (by rd_stack) r1
+  have r3 := simpleAuctionReturnAddress r2 (by simp)
   have hclean : UInt256.land (UInt256.land solcAddrMask (beneficiaryWord σ I)) solcAddrMask =
       beneficiaryReturnWord σ I := by
     rw [u256_land_comm solcAddrMask (beneficiaryWord σ I)]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (beneficiaryWord σ I))
-  have hret := RD.simpleAuctionReturnOneWord194 (R := [⟨174⟩, simpleAuctionSelWord I]) rd194
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [beneficiaryReturnWord, hclean] using hret
+    exact solcAddrMask_clean (solcAddrMask_result_canonical _)
+  simp only [sa_addrMask] at r3
+  exact hclean ▸ r3
 
+open simpleAuctionBlocks in
 theorem simpleAuctionX_beneficiary_nonzero {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g
       (initState σ g A I) ⟨144⟩ [simpleAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork simpleAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd144⟩ := hreach
-  exact evm_run rd144 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨155⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := hreach
+  exact simpleAuction_block_152 (by rd_stack)
+    (simpleAuction_block_144_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem simpleAuctionBeneficiarySelector_size {I : ExecutionEnv}
     (hsel : ((⟨#[0x38, 0xaf, 0x3e, 0xed]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :

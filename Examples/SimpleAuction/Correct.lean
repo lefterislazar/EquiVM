@@ -11,6 +11,7 @@ import Reasoning.Memory
 import Reasoning.Solc
 import Reasoning.SteleArithmetic
 import Stele.Refine
+import Examples.SimpleAuction.CreationBlocks_001
 
 variable {fork : Ethereum.Fork}
 
@@ -140,10 +141,10 @@ theorem simpleAuctionCorrect :
 /-! ## Constructor side -/
 
 theorem simpleAuctionCtorPrefix_size : simpleAuctionCtorPrefix.size = 115 := by
-  native_decide
+  decide +kernel
 
 theorem simpleAuctionBytecode_size : simpleAuctionBytecode.size = 1047 := by
-  native_decide
+  decide +kernel
 
 theorem simpleAuctionInitcode_size : simpleAuctionInitcode.size = 1162 := by
   rw [simpleAuctionInitcode, ByteArray.size_append, simpleAuctionCtorPrefix_size,
@@ -164,42 +165,6 @@ def simpleAuctionCtorArgTail (biddingTime : UInt256)
 def simpleAuctionCtorCode (biddingTime : UInt256)
     (beneficiaryAddress : AccountAddress) : ByteArray :=
   simpleAuctionInitcode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress
-
-theorem simpleAuctionInitcode_decode_append (tail : ByteArray) (pc : UInt256)
-    (hpc : pc.toNat < 115) :
-    decode (simpleAuctionInitcode ++ tail) pc = decode simpleAuctionInitcode pc :=
-  Reasoning.Theory.decode_append_left_window simpleAuctionInitcode tail pc
-    (by rw [simpleAuctionInitcode_size]; omega) (by rw [simpleAuctionInitcode_size]; norm_num)
-
-macro "simple_ctor_decode" : tactic =>
-  `(tactic|
-    (first
-      | rw [simpleAuctionInitcode_decode_append _ _ (by decide)]
-      | (unfold simpleAuctionCtorCode; rw [simpleAuctionInitcode_decode_append _ _ (by decide)]);
-     native_decide))
-
-macro "simple_ctor_jd" : tactic =>
-  `(tactic|
-    (first
-      | (apply Reasoning.Theory.D_J_contains_append_left; unfold simpleAuctionInitcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)
-      | (unfold simpleAuctionCtorCode; apply Reasoning.Theory.D_J_contains_append_left; unfold simpleAuctionInitcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)))
-
-open Lean in
-macro "simple_ctor_run " base:term " with " "[" steps:evmStep,* "]" : term => do
-  let mut acc := base
-  for s in steps.getElems do
-    match s with
-    | `(evmStep| raw $op:ident $args*) =>
-        acc ← `($(acc).$op $args*)
-    | `(evmStep| $op:ident $args*) =>
-        match op.getId with
-        | `jump    => acc ← `($(acc).jump (by simple_ctor_decode) $(args[0]!) (by evm_ov))
-        | `jumpiT  => acc ← `($(acc).jumpiT (by simple_ctor_decode) $(args[0]!) $(args[1]!)
-                            (by evm_ov))
-        | `jumpiNT => acc ← `($(acc).jumpiNT (by simple_ctor_decode) $(args[0]!) (by evm_ov))
-        | _        => acc ← `($(acc).$op $args* (by simple_ctor_decode) (by evm_ov))
-    | _ => Macro.throwUnsupported
-  return acc
 
 theorem simpleAuctionDeployment_shape {args : List Value} {deployedInitcode : ByteArray} :
     simpleAuctionConfig.selfDeployment simpleAuctionInitcode args = some deployedInitcode →
@@ -376,12 +341,6 @@ def simpleAuctionReturnMem (biddingTime : UInt256)
   (simpleAuctionCtorCode biddingTime beneficiaryAddress).write 115
     (simpleAuctionBiddingMem biddingTime beneficiaryAddress) 0 1047
 
-theorem simpleAuctionRuntime_codecopy_mem (biddingTime : UInt256)
-    (beneficiaryAddress : AccountAddress) :
-    (simpleAuctionCtorCode biddingTime beneficiaryAddress).write 115
-      (simpleAuctionBiddingMem biddingTime beneficiaryAddress) 0 1047 =
-        simpleAuctionReturnMem biddingTime beneficiaryAddress := rfl
-
 theorem simpleAuctionReturnMem_read (biddingTime : UInt256)
     (beneficiaryAddress : AccountAddress) :
     (simpleAuctionReturnMem biddingTime beneficiaryAddress).readWithPadding 0 1047 =
@@ -400,6 +359,44 @@ theorem simpleAuctionReturnMem_read (biddingTime : UInt256)
     simpa [simpleAuctionCtorCode] using h
   rw [hleft, simpleAuctionInitcode_runtime_window]
 
+/-! ### Initcode traces
+
+The traces chain the generated block summaries of `CreationBlocks_001.lean`, which are over
+`simpleAuctionCreationBytecode ++ tail`; the constructor code is regrouped into that form. -/
+
+theorem simpleAuctionCtorCode_eq (biddingTime : UInt256) (beneficiaryAddress : AccountAddress) :
+    simpleAuctionCtorCode biddingTime beneficiaryAddress = simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress) :=
+  ByteArray.append_assoc
+
+/-- The `beneficiaryAddress` word loaded at pc 20 of the initcode. -/
+theorem simpleAuctionCtorBeneficiaryLoad (biddingTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    memLoad ⟨0⟩ ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 1194).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      = EVM.word beneficiaryAddress := by
+  rw [← simpleAuctionCtorCode_eq]
+  exact simpleAuctionBeneficiaryMem_mload biddingTime beneficiaryAddress
+
+/-- The `biddingTime` word loaded at pc 81 of the initcode. -/
+theorem simpleAuctionCtorBiddingLoad (biddingTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    memLoad ⟨0⟩ ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 1162).toNat ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 1194).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      = biddingTime := by
+  rw [← simpleAuctionCtorCode_eq]
+  exact simpleAuctionBiddingMem_mload biddingTime beneficiaryAddress
+
+/-- The address mask as the initcode pushes it. -/
+theorem simpleAuctionCtorMask :
+    UInt256.ofNat 1461501637330902918203684832716283019655932542975 = solcAddrMask := by decide
+
+open simpleAuctionCreationBlocks in
 theorem simpleAuctionInitcodeNonpayableRevert
     {σ : AccountMap}
     {A : Substate}
@@ -410,16 +407,17 @@ theorem simpleAuctionInitcodeNonpayableRevert
     (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork (simpleAuctionInitcode ++ tail) g
       (initState σ g A I) := by
-  have rd0 :
-      RD fork (simpleAuctionInitcode ++ tail) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  have rd6 := simple_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩, jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd6.revertStub (by simple_ctor_decode) (by simple_ctor_decode) (by simple_ctor_decode)
-    (by simp)
+  have hc : simpleAuctionInitcode ++ tail =
+      simpleAuctionCreationBytecode ++ (simpleAuctionBytecode ++ tail) :=
+    ByteArray.append_assoc
+  rw [hc] at hcode ⊢
+  have r0 : RD fork (simpleAuctionCreationBytecode ++ (simpleAuctionBytecode ++ tail)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  exact simpleAuctionCreation_block_6 (by rd_stack)
+    (simpleAuctionCreation_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
+open simpleAuctionCreationBlocks in
 theorem simpleAuctionInitcodeOverflowRevert
     {σ : AccountMap}
     {A : Substate}
@@ -433,66 +431,20 @@ theorem simpleAuctionInitcodeOverflowRevert
     (hover : UInt256.size ≤ (UInt256.ofNat I.block.time).toNat + biddingTime.toNat) :
     RDrev fork (simpleAuctionCtorCode biddingTime beneficiaryAddress) g
       (initState σ g A I) := by
-    have rd0 :
-        RD fork (simpleAuctionCtorCode biddingTime beneficiaryAddress) I g
-          (initState σ g A I) ⟨0⟩ []
-          ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-      RD.initState hcode
-    let oldBeneficiarySlot : UInt256 :=
-      (σ.get? I.codeOwner |>.option ⟨0⟩ (fun ac => ac.storage.getD ⟨0⟩ ⟨0⟩))
-    have rdBeforeSload := simple_ctor_run rd0 with [
-      callvalue, dup1, iszero, push1 ⟨9⟩,
-      jumpiT (by rw [hwv]; decide) (by simple_ctor_jd),
-      jumpdest, pop, push1 ⟨32⟩, push2 ⟨1194⟩, push0,
-      raw codecopy 3 (simpleAuctionBeneficiaryMem biddingTime beneficiaryAddress) (UInt256.ofNat 1)
-        (by simple_ctor_decode)
-        mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 (EVM.word beneficiaryAddress) (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-        mem_cost
-        (simpleAuctionBeneficiaryMem_mload biddingTime beneficiaryAddress)
-        (by decide) (by evm_ov),
-      dup1, push20 solcAddrMask, and, push0]
-    obtain ⟨kSload, CSload, rdAfterSload⟩ :=
-      rdBeforeSload.sload (by simple_ctor_decode) (by evm_ov)
-    have rdBeforeStore := simple_ctor_run rdAfterSload with [
-      push20 solcAddrMask, not, and, or, swap1, pop, push0]
-    have hpacked :
-        UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) oldBeneficiarySlot)
-            (UInt256.land solcAddrMask (EVM.word beneficiaryAddress)) =
-          setAddressOffset0Word oldBeneficiarySlot (EVM.word beneficiaryAddress) := by
-      unfold setAddressOffset0Word
-      rw [u256_land_comm (UInt256.lnot solcAddrMask) oldBeneficiarySlot,
-        u256_land_comm solcAddrMask (EVM.word beneficiaryAddress)]
-    rw [hpacked] at rdBeforeStore
-    obtain ⟨k', C', rdAfterStore⟩ :=
-      rdBeforeStore.sstore hperm (by simple_ctor_decode) (by evm_ov)
-    have rdBeforeLt := simple_ctor_run rdAfterStore with [
-      push1 ⟨32⟩, push2 ⟨1162⟩, push0,
-    raw codecopy 0 (simpleAuctionBiddingMem biddingTime beneficiaryAddress) (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionBiddingMem_mload biddingTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, dup1, dup3, add, lt]
-    have hlt := ctorCheckedAddOverflowLt (UInt256.ofNat I.block.time)
-      biddingTime hover
-    have rdBeforeJump := rdBeforeLt
-    rw [hlt] at rdBeforeJump
-    have rd61 := simple_ctor_run rdBeforeJump with [
-      swap1, pop, push1 ⟨111⟩, jumpiT one_ne_zero_uint (by simple_ctor_jd), jumpdest]
-    exact rd61.revertStub (by simple_ctor_decode) (by simple_ctor_decode) (by simple_ctor_decode)
-      (by simp)
+  rw [simpleAuctionCtorCode_eq] at hcode ⊢
+  have r0 : RD fork (simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := simpleAuctionCreation_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := simpleAuctionCreation_block_9_taken (by rd_stack) hperm
+    (by
+      rw [simpleAuctionCtorBiddingLoad,
+        ctorCheckedAddOverflowLt (UInt256.ofNat I.block.time) biddingTime hover]
+      decide) r1
+  exact simpleAuctionCreation_block_111 (by rd_stack) r2
 
+open simpleAuctionCreationBlocks in
 theorem simpleAuctionInitcodeSuccess
     {σ : AccountMap}
     {A : Substate}
@@ -513,88 +465,40 @@ theorem simpleAuctionInitcodeSuccess
               (EVM.word beneficiaryAddress)))
           ⟨1⟩ (biddingTime + UInt256.ofNat I.block.time))
       simpleAuctionBytecode := by
-  have rd0 :
-      RD fork (simpleAuctionCtorCode biddingTime beneficiaryAddress) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  let oldBeneficiarySlot : UInt256 :=
-    (σ.get? I.codeOwner |>.option ⟨0⟩ (fun ac => ac.storage.getD ⟨0⟩ ⟨0⟩))
-  let beneficiaryStoreWord : UInt256 :=
-    setAddressOffset0Word oldBeneficiarySlot (EVM.word beneficiaryAddress)
-  have rdBeforeSload := simple_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩,
-    jumpiT (by rw [hwv]; decide) (by simple_ctor_jd),
-    jumpdest, pop, push1 ⟨32⟩, push2 ⟨1194⟩, push0,
-    raw codecopy 3 (simpleAuctionBeneficiaryMem biddingTime beneficiaryAddress) (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 (EVM.word beneficiaryAddress) (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionBeneficiaryMem_mload biddingTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    dup1, push20 solcAddrMask, and, push0]
-  obtain ⟨kSload, CSload, rdAfterSload⟩ :=
-    rdBeforeSload.sload (by simple_ctor_decode) (by evm_ov)
-  have rdBeforeStore := simple_ctor_run rdAfterSload with [
-    push20 solcAddrMask, not, and, or, swap1, pop, push0]
-  have hpacked :
-      UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) oldBeneficiarySlot)
+  have hout : ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 115).toNat ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 1162).toNat ((simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)).write
+        (UInt256.ofNat 1194).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat) (⟨0⟩ : UInt256).toNat
+        (UInt256.ofNat 1047).toNat).readWithPadding (⟨0⟩ : UInt256).toNat
+        (UInt256.ofNat 1047).toNat = simpleAuctionBytecode := by
+    rw [← simpleAuctionCtorCode_eq]
+    exact simpleAuctionReturnMem_read biddingTime beneficiaryAddress
+  have hpacked (old : UInt256) :
+      UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) old)
           (UInt256.land solcAddrMask (EVM.word beneficiaryAddress)) =
-        beneficiaryStoreWord := by
-    unfold beneficiaryStoreWord setAddressOffset0Word
-    rw [u256_land_comm (UInt256.lnot solcAddrMask) oldBeneficiarySlot,
+        setAddressOffset0Word old (EVM.word beneficiaryAddress) := by
+    unfold setAddressOffset0Word
+    rw [u256_land_comm (UInt256.lnot solcAddrMask) old,
       u256_land_comm solcAddrMask (EVM.word beneficiaryAddress)]
-  rw [hpacked] at rdBeforeStore
-  obtain ⟨k', C', rdAfterBeneficiaryStore⟩ :=
-    rdBeforeStore.sstore hperm (by simple_ctor_decode) (by evm_ov)
-  have rdBeforeLt := simple_ctor_run rdAfterBeneficiaryStore with [
-    push1 ⟨32⟩, push2 ⟨1162⟩, push0,
-    raw codecopy 0 (simpleAuctionBiddingMem biddingTime beneficiaryAddress) (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionBiddingMem_mload biddingTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, dup1, dup3, add, lt]
-  have hlt := ctorCheckedAddNoOverflowLt (UInt256.ofNat I.block.time)
-    biddingTime hno
-  have rdBeforeJump := rdBeforeLt
-  rw [hlt] at rdBeforeJump
-  have rdBeforeAuctionEndStore := simple_ctor_run rdBeforeJump with [
-    swap1, pop, push1 ⟨111⟩, jumpiNT (by decide),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionBiddingMem_mload biddingTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, add, push1 ⟨1⟩]
-  obtain ⟨k'', C'', rdAfterAuctionEndStore⟩ :=
-    rdBeforeAuctionEndStore.sstore hperm (by simple_ctor_decode) (by evm_ov)
-  have rdBeforeReturn := simple_ctor_run rdAfterAuctionEndStore with [
-    push2 ⟨1047⟩, push1 ⟨115⟩, push0,
-    raw codecopy 98 (simpleAuctionReturnMem biddingTime beneficiaryAddress) (UInt256.ofNat 33)
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionRuntime_codecopy_mem biddingTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    push2 ⟨1047⟩, push0]
-  simpa [beneficiaryStoreWord, oldBeneficiarySlot, u256_add_comm] using
-    rdBeforeReturn.ret 0 simpleAuctionBytecode
-      (by simple_ctor_decode)
-      mem_cost
-      (simpleAuctionReturnMem_read biddingTime beneficiaryAddress)
-      (by evm_ov)
+  rw [simpleAuctionCtorCode_eq] at hcode ⊢
+  have r0 : RD fork (simpleAuctionCreationBytecode ++
+      (simpleAuctionBytecode ++ simpleAuctionCtorArgTail biddingTime beneficiaryAddress)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := simpleAuctionCreation_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := simpleAuctionCreation_block_9_fallthrough (by rd_stack) hperm
+    (by
+      rw [simpleAuctionCtorBiddingLoad]
+      exact ctorCheckedAddNoOverflowLt (UInt256.ofNat I.block.time) biddingTime hno) r1
+  have r3 := simpleAuctionCreation_block_92 (by rd_stack) hperm r2
+  simp only [rd_block] at r3
+  rw [hout, simpleAuctionCtorBiddingLoad, simpleAuctionCtorBeneficiaryLoad, simpleAuctionCtorMask,
+    hpacked, u256_add_comm (UInt256.ofNat I.block.time) biddingTime] at r3
+  exact r3
 
 def simpleAuctionCtorLocals (biddingTime : Int) (beneficiaryAddress : AccountAddress) : Store :=
   Std.HashMap.ofList

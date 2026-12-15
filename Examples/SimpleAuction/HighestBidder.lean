@@ -72,47 +72,35 @@ theorem simpleAuctionDecode_highestBidder {I : ExecutionEnv} (hsz : 4 ≤ I.call
   show decodeCalldata [] [] I.calldata = some ∅
   exact decodeCalldata_empty_ok hsz
 
+open simpleAuctionBlocks in
 theorem simpleAuctionX_highestBidder {σ A I} {g : Sat256} {sel : UInt256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨274⟩
       [sel] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork simpleAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (highestBidderReturnWord σ I)) := by
-  obtain ⟨_, _, rd274⟩ := hreach
-  have rd285 := evm_run rd274 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨285⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest)]
-  have rd289 := evm_run rd285 with [jumpdest, pop, push1 ⟨2⟩]
-  obtain ⟨_, _, rd290⟩ := rd289.sload (by decide) (by evm_ov)
-  have rd174 := evm_run rd290 with [
-    push2 ⟨174⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd194⟩ := RD.simpleAuctionRoutineEncodeAddress
-    (val := UInt256.land solcAddrMask (highestBidderWord σ I)) (ret := ⟨174⟩) (R := [sel])
-    rd174 (by simp only [List.length_singleton]; omega)
-  have hval : UInt256.land solcAddrMask (highestBidderWord σ I) =
-      UInt256.land (highestBidderWord σ I) solcAddrMask :=
-    u256_land_comm solcAddrMask (highestBidderWord σ I)
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := simpleAuction_block_274_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := simpleAuction_block_285 (by rd_stack) r1
+  have r3 := simpleAuctionReturnAddress r2 (by simp)
   have hclean :
       UInt256.land (UInt256.land solcAddrMask (highestBidderWord σ I)) solcAddrMask =
-        UInt256.land (highestBidderWord σ I) solcAddrMask := by
-    rw [hval]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (highestBidderWord σ I))
-  have hret := RD.simpleAuctionReturnOneWord194 (R := [⟨174⟩, sel]) rd194
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [highestBidderReturnWord, hclean] using hret
+        highestBidderReturnWord σ I := by
+    rw [u256_land_comm solcAddrMask (highestBidderWord σ I)]
+    exact solcAddrMask_clean (solcAddrMask_result_canonical _)
+  simp only [sa_addrMask] at r3
+  exact hclean ▸ r3
 
+open simpleAuctionBlocks in
 theorem simpleAuctionHighestBidderX_nonpayable {σ A I} {g : Sat256}
     {sel : UInt256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨274⟩
       [sel] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork simpleAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd274⟩ := hreach
-  have rd282 := evm_run rd274 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨285⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd282.revertStub (by decide) (by decide) (by decide) (by simp)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact simpleAuction_block_282 (by rd_stack)
+    (simpleAuction_block_274_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem simpleAuctionHighestBidderBody {σ A I}
     {g : UInt256}

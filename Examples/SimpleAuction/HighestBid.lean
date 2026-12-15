@@ -33,57 +33,27 @@ theorem simpleAuctionHighestBidBodyReturns (evm : EVM.State) (locals : Store)
         (hty := hty) (hloc := simpleAuctionConfig_storage_highestBid)]
       erw [storageLocLoad_uint256])
 
+open simpleAuctionBlocks in
 theorem simpleAuctionX_highestBid_callvalue_ne {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨305⟩
       [simpleAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C)
     (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork simpleAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd305⟩ := hreach
-  exact evm_run rd305 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨316⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := hreach
+  exact simpleAuction_block_313 (by rd_stack)
+    (simpleAuction_block_305_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
+open simpleAuctionBlocks in
 theorem simpleAuctionX_highestBid {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨305⟩
       [simpleAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C)
     (hwv : I.weiValue = ⟨0⟩) :
     RDret fork simpleAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (highestBidWord σ I)) := by
-  obtain ⟨_, _, rd305⟩ := hreach
-  have rd323 := evm_run rd305 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨316⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨260⟩, push1 ⟨3⟩ ]
-  obtain ⟨_, _, rd324⟩ := rd323.sload (by decide) (by evm_ov)
-  have rd260 := evm_run rd324 with [
-    dup2, jump (by jump_dest) ]
-  have rd194 := evm_run rd260 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2,
-    raw mstore 6 (solcReturnMem (highestBidWord σ I)) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨194⟩, jump (by jump_dest) ]
-  exact evm_run rd194 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 (highestBidWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray (highestBidWord σ I)) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨32⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide,
-          solcReturnMem_read128])
-      (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := simpleAuction_block_305_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := simpleAuction_block_316 (by rd_stack) r1
+  exact simpleAuctionReturnWord r2 (by simp)
 
 theorem simpleAuctionHighestBidSelector_size {I : ExecutionEnv}
     (hsel : ((⟨#[0xd5, 0x7b, 0xde, 0x79]⟩ : ByteArray) == I.calldata.extract 0 4) =

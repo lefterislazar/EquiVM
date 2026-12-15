@@ -9,6 +9,11 @@ import Mathlib.Data.Nat.Bitwise
 import Mathlib.Data.Nat.Digits.Defs
 import Mathlib.Data.Nat.Digits.Lemmas
 import Mathlib.Tactic.IntervalCases
+import Examples.SimpleAuction.RuntimeBlocks_001
+import Examples.SimpleAuction.RuntimeBlocks_002
+import Examples.SimpleAuction.RuntimeBlocks_003
+import Examples.SimpleAuction.RuntimeBlocks_004
+import Examples.SimpleAuction.RuntimeBlocks_005
 
 variable {fork : Ethereum.Fork}
 
@@ -87,13 +92,6 @@ theorem simpleAuctionLowArmsWellFormed :
     exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-! ## Shared scalar storage and return helpers -/
-
-
-abbrev simpleAuctionRetEnd : UInt256 := (⟨32⟩ : UInt256) + ⟨128⟩
-
-theorem simpleAuctionSubRet32_toNat :
-    (UInt256.sub simpleAuctionRetEnd ⟨128⟩).toNat = 32 := by
-  decide
 
 theorem simpleAuctionSelWord_eq_of_beq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size)
     (c0 c1 c2 c3 : UInt8) (sel : UInt256)
@@ -218,16 +216,20 @@ theorem simpleAuctionPivotNotTaken {I : ExecutionEnv} (i : ℕ) (hi : i < 4)
 
 /-! ## Payable dispatcher prefix and routing -/
 
+/-- The free-pointer store `mstore(0x40, 0x80)` at the start of the runtime, stepped with the
+    decodes of the disassembly in `Bytecode.lean`. -/
 theorem simpleAuctionPayablePrologueRD {σ A I} {g : Sat256}
     (hcode : I.code = simpleAuctionBytecode) :
     RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨5⟩ []
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ 3 18 := by
-  exact evm_run (RD.initState hcode) with [
-    push1 ⟨128⟩, push1 ⟨64⟩,
-    raw mstore 9 solcFreePtrMem (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by decide) ]
+  have r0 : RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have d0 := Examples.SimpleAuction.Bytecode.decodes_code (t := 0) rfl
+  have d1 := d0.next 2 rfl
+  have d2 := d1.next 2 rfl
+  have r := RD.genMstore ((r0.push1 (UInt256.ofNat 128) d0.head (by evm_ov)).push1
+    (UInt256.ofNat 64) d1.head (by evm_ov)) d2.head (by evm_ov)
+  exact RD.normalizeCounters (r.normalizePC (by decide)) rfl (by decide)
 
 theorem simpleAuctionReachSplit {σ A I} {g : Sat256}
     (hcode : I.code = simpleAuctionBytecode)
@@ -390,12 +392,10 @@ theorem simpleAuctionDispatch_none_nomatch {cd : ByteArray}
 theorem simpleAuctionX_short {σ A I} {g : Sat256}
     (hcode : I.code = simpleAuctionBytecode) (hsz : I.calldata.size < 4) :
     RDrev fork simpleAuctionBytecode g (initState σ g A I) := by
-  exact solcCalldataShortRevert
-    (bodyPc := (⟨5⟩ : UInt256)) (rtgt := (⟨110⟩ : UInt256))
-    (opR := .PUSH2) (wR := 2)
-    (simpleAuctionPayablePrologueRD (fork := fork) (σ := σ)       (A := A) (I := I) (g := g) hcode)
-    hsz (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by jump_dest) (by decide) (by decide) (by decide)
+  have r0 : RD fork simpleAuctionBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  exact simpleAuctionBlocks.simpleAuction_block_110 (by rd_stack)
+    (simpleAuctionBlocks.simpleAuction_block_0_taken (by rd_stack) (lt_four_ne_zero_of_lt hsz) r0)
 
 theorem simpleAuctionX_noMatch {σ A I} {g : Sat256}
     (hcode : I.code = simpleAuctionBytecode)
@@ -471,7 +471,7 @@ theorem simpleAuctionX_noMatch {σ A I} {g : Sat256}
       simpa [simpleAuctionHighFirstArmPc, simpleAuctionSplitPc, nthArmPc, selArmNextPc,
         armTgtWidth, selArmJumpiPc, selArmPushTgtPc, selArmEqPc, selArmPush4Pc] using! h73
     obtain ⟨_, _, h73rd⟩ := h73'
-    exact h73rd.revertStub (by decide) (by decide) (by decide) (by simp)
+    exact simpleAuctionBlocks.simpleAuction_block_73 (by rd_stack) h73rd
   · have h76 := RD.selectorSplitTakenAuto hsplit simpleAuctionSplitWellFormed hpivot
       (by jump_dest) (by simp)
     have h77 := h76.jumpdest (by decide) (by simp)
@@ -489,63 +489,72 @@ theorem simpleAuctionX_noMatch {σ A I} {g : Sat256}
         nthArmPc, selArmNextPc, armTgtWidth, armTgt, pushAt, selArmJumpiPc, selArmPushTgtPc,
         selArmEqPc, selArmPush4Pc] using! h110
     obtain ⟨_, _, h110rd⟩ := h110'
-    have h111 := h110rd.jumpdest (by decide) (by simp)
-    exact h111.revertStub (by decide) (by decide) (by decide) (by simp)
+    exact simpleAuctionBlocks.simpleAuction_block_110 (by rd_stack) h110rd
 
 end SimpleAuction
 
-namespace Reasoning.Reach
+namespace SimpleAuction
 
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
+/-! ## Shared routines over the generated block summaries
 
-theorem RD.simpleAuctionRoutineEncodeAddress {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {val ret : UInt256} {R : List UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork _root_.simpleAuctionBytecode ee g s0 ⟨174⟩ (val :: ret :: R)
-        solcFreePtrMem (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 8 ≤ 1024) :
-    ∃ k' C', RD fork _root_.simpleAuctionBytecode ee g s0 ⟨194⟩
-      (SimpleAuction.simpleAuctionRetEnd :: ret :: R)
-      (solcReturnMem (UInt256.land val solcAddrMask)) (UInt256.ofNat 5) rdata acc k' C' := by
-  let rd := evm_run h with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    swap1, swap2, and, dup2,
-    raw mstore 6 (solcReturnMem (UInt256.land val solcAddrMask)) (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by
-        rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-          solcAddrMask from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add]
-  exact ⟨_, _, by simpa using! rd⟩
+The EVM traces chain the block summaries of `RuntimeBlocks_00*.lean` (generated by
+`scripts/scaffold.py blocks`); their decodes come from the kernel-checked disassembly in
+`Bytecode.lean`. -/
 
-theorem RD.simpleAuctionReturnOneWord194 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {val : UInt256} {R : List UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork _root_.simpleAuctionBytecode ee g s0 ⟨194⟩
-        (SimpleAuction.simpleAuctionRetEnd :: R) (solcReturnMem val) (UInt256.ofNat 5)
-        rdata acc k C)
+/-- Restate a cursor's stack, memory, active words and accounts (typically the unfolded
+    `@[rd_block]` results of a block summary) in the proof's own vocabulary. -/
+theorem _root_.Reasoning.Reach.RD.saCast {code : ByteArray} {ee : ExecutionEnv} {g : Sat256}
+    {s0 : State} {pc : UInt256} {stk stk' : List UInt256} {mem mem' : ByteArray}
+    {aw aw' : UInt256} {rdata : ByteArray} {acc acc' : AccountMap} {k C : ℕ}
+    (h : RD fork code ee g s0 pc stk mem aw rdata acc k C) (hs : stk = stk') (hm : mem = mem')
+    (hw : aw = aw') (ha : acc = acc') :
+    RD fork code ee g s0 pc stk' mem' aw' rdata acc' k C :=
+  hs ▸ hm ▸ hw ▸ ha ▸ h
+
+/-- The address mask as solc computes it, `(1 << 160) - 1`. -/
+theorem sa_addrMask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+    (UInt256.ofNat 1) = solcAddrMask := by decide
+
+theorem memLoad64_solcFreePtrMem : memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ :=
+  solcFreePtrMem_mload64
+
+theorem memLoad64_solcReturnMem (val : UInt256) :
+    memLoad (UInt256.ofNat 64) (val.toByteArray.write 0 solcFreePtrMem (⟨128⟩ : UInt256).toNat 32)
+      = ⟨128⟩ :=
+  solcReturnMem_mload64 val
+
+/-- The return data of the solc `RETURN` epilogue (pc 194) after one word `val` was encoded at
+    the free pointer `0x80`. -/
+theorem sa_returnData (val : UInt256) :
+    ((val.toByteArray.write 0 solcFreePtrMem (⟨128⟩ : UInt256).toNat 32).readWithPadding
+      (⟨128⟩ : UInt256).toNat (UInt256.sub (UInt256.ofNat 32 + ⟨128⟩) ⟨128⟩).toNat)
+      = val.toByteArray := by
+  rw [show (UInt256.sub (UInt256.ofNat 32 + ⟨128⟩) ⟨128⟩).toNat = 32 from by decide]
+  exact solcReturnMem_read128 val
+
+open simpleAuctionBlocks in
+/-- The solc `address` return encoder (pc 174) and the `RETURN` epilogue (pc 194): returns the
+    masked word `val`. -/
+theorem simpleAuctionReturnAddress {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
+    {val : UInt256} {R : List UInt256} {aw : UInt256} {rdata : ByteArray} {acc : AccountMap}
+    (h : RD fork simpleAuctionBytecode ee g s0 (UInt256.ofNat 174) (val :: R) solcFreePtrMem aw
+      rdata acc k C)
     (hov : R.length + 5 ≤ 1024) :
-    RDret fork _root_.simpleAuctionBytecode g s0 acc (UInt256.toByteArray val) := by
-  exact evm_run h with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 val)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray val) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          SimpleAuction.simpleAuctionSubRet32_toNat]
-        simpa using solcReturnMem_read128 val)
-      (by evm_ov)]
+    RDret fork simpleAuctionBytecode g s0 acc (UInt256.land val solcAddrMask).toByteArray := by
+  have r := simpleAuction_block_194 (by rd_stack) (simpleAuction_block_174 hov h)
+  simp only [rd_block, memLoad64_solcFreePtrMem, sa_addrMask] at r
+  rwa [memLoad64_solcReturnMem, sa_returnData] at r
 
-end Reasoning.Reach
+open simpleAuctionBlocks in
+/-- The solc `uint256` return encoder (pc 260) and the `RETURN` epilogue (pc 194). -/
+theorem simpleAuctionReturnWord {g : Sat256} {s0 : State} {ee : ExecutionEnv} {k C : ℕ}
+    {val : UInt256} {R : List UInt256} {aw : UInt256} {rdata : ByteArray} {acc : AccountMap}
+    (h : RD fork simpleAuctionBytecode ee g s0 (UInt256.ofNat 260) (val :: R) solcFreePtrMem aw
+      rdata acc k C)
+    (hov : R.length + 5 ≤ 1024) :
+    RDret fork simpleAuctionBytecode g s0 acc val.toByteArray := by
+  have r := simpleAuction_block_194 (by rd_stack) (simpleAuction_block_260 (by rd_stack) h)
+  simp only [rd_block, memLoad64_solcFreePtrMem] at r
+  rwa [memLoad64_solcReturnMem, sa_returnData] at r
+
+end SimpleAuction
