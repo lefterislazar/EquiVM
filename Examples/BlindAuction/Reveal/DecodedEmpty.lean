@@ -265,7 +265,9 @@ theorem scratch_blindAuctionReveal_decoded_empty_bids
         exact hret.reEquivExecutionGen hcode hd hdec
           hbody
           (by rfl)
-          (returnEquiv.fallthrough rfl rfl (by native_decide))
+          (returnEquiv.fallthrough rfl rfl (by
+            simp [revealTransition, encodeReturnValues?, encodeABIValues?,
+              encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
       · obtain ⟨_, _, _, _, rd1405⟩ :=
           blindAuctionRevealX_postCallNonempty_toRequire
             (by simpa using rd1350) hout0
@@ -279,6 +281,8 @@ theorem scratch_blindAuctionReveal_decoded_empty_bids
         exact hret.reEquivExecutionGen hcode hd hdec
           hbody
           (by rfl)
-          (returnEquiv.fallthrough rfl rfl (by native_decide))
+          (returnEquiv.fallthrough rfl rfl (by
+            simp [revealTransition, encodeReturnValues?, encodeABIValues?,
+              encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
 
 end BlindAuction

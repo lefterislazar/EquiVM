@@ -35,6 +35,7 @@ theorem blindAuctionHighestBidBodyReturns (evm : EVM.State) (locals : Store)
         (hty := hty) (hloc := blindAuctionConfig_storage_highestBid),
         storageLocLoad_uint256])
 
+open blindAuctionBlocks in
 theorem blindAuctionX_highestBid {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -42,37 +43,21 @@ theorem blindAuctionX_highestBid {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (highestBidWord σ I)) := by
-  obtain ⟨_, _, rd489⟩ := hreach
-  have rd507 := evm_run rd489 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨500⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨373⟩, push1 ⟨6⟩ ]
-  obtain ⟨_, _, rd508₀⟩ := rd507.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd508⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ g A I) ⟨508⟩
-        [highestBidWord σ I, ⟨373⟩, blindAuctionSelWord I] solcFreePtrMem
-        (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [highestBidWord, initState] using! rd508₀⟩
-  have rd373 := evm_run rd508 with [
-    dup2, jump (by jump_dest) ]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeWord373
-    (val := highestBidWord σ I) (ret := ⟨373⟩) (R := [blindAuctionSelWord I])
-    rd373 (by simp only [List.length_singleton]; omega)
-  exact blindAuctionReturnOneWord206 (R := [⟨373⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := blindAuction_block_489_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuction_block_500 (by rd_stack) r1
+  exact blindAuctionReturnWord r2 (by simp)
 
+open blindAuctionBlocks in
 theorem blindAuctionX_highestBid_nonpayable {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨489⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd489⟩ := hreach
-  have rd497 := evm_run rd489 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨500⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd497.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_497 (by rd_stack)
+    (blindAuction_block_489_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem blindAuctionHighestBidSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0xd5, 0x7b, 0xde, 0x79]⟩) :

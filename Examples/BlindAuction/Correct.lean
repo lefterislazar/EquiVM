@@ -13,6 +13,7 @@ import Examples.BlindAuction.HighestBid
 import Reasoning.Initcode
 import Reasoning.SteleArithmetic
 import Stele.Refine
+import Examples.BlindAuction.CreationBlocks_001
 
 variable {fork : Ethereum.Fork}
 
@@ -167,10 +168,10 @@ theorem blindAuctionCorrect :
 /-! ## Constructor side -/
 
 theorem blindAuctionCtorPrefix_size : blindAuctionCtorPrefix.size = 146 := by
-  native_decide
+  decide +kernel
 
 theorem blindAuctionBytecode_size : blindAuctionBytecode.size = 2137 := by
-  native_decide
+  decide +kernel
 
 theorem blindAuctionInitcode_size : blindAuctionInitcode.size = 2283 := by
   rw [blindAuctionInitcode, ByteArray.size_append, blindAuctionCtorPrefix_size,
@@ -199,42 +200,6 @@ theorem blindAuctionCtorParams :
         { name := "revealTime", ty := uint256 },
         { name := "beneficiaryAddress", ty := addr } ] :=
   rfl
-
-theorem blindAuctionInitcode_decode_append (tail : ByteArray) (pc : UInt256)
-    (hpc : pc.toNat < 146) :
-    decode (blindAuctionInitcode ++ tail) pc = decode blindAuctionInitcode pc :=
-  Reasoning.Theory.decode_append_left_window blindAuctionInitcode tail pc
-    (by rw [blindAuctionInitcode_size]; omega) (by rw [blindAuctionInitcode_size]; norm_num)
-
-macro "blind_ctor_decode" : tactic =>
-  `(tactic|
-    (first
-      | rw [blindAuctionInitcode_decode_append _ _ (by decide)]
-      | (unfold blindAuctionCtorCode; rw [blindAuctionInitcode_decode_append _ _ (by decide)]);
-     native_decide))
-
-macro "blind_ctor_jd" : tactic =>
-  `(tactic|
-    (first
-      | (apply Reasoning.Theory.D_J_contains_append_left; unfold blindAuctionInitcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)
-      | (unfold blindAuctionCtorCode; apply Reasoning.Theory.D_J_contains_append_left; unfold blindAuctionInitcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)))
-
-open Lean in
-macro "blind_ctor_run " base:term " with " "[" steps:evmStep,* "]" : term => do
-  let mut acc := base
-  for s in steps.getElems do
-    match s with
-    | `(evmStep| raw $op:ident $args*) =>
-        acc ← `($(acc).$op $args*)
-    | `(evmStep| $op:ident $args*) =>
-        match op.getId with
-        | `jump    => acc ← `($(acc).jump (by blind_ctor_decode) $(args[0]!) (by evm_ov))
-        | `jumpiT  => acc ← `($(acc).jumpiT (by blind_ctor_decode) $(args[0]!) $(args[1]!)
-                            (by evm_ov))
-        | `jumpiNT => acc ← `($(acc).jumpiNT (by blind_ctor_decode) $(args[0]!) (by evm_ov))
-        | _        => acc ← `($(acc).$op $args* (by blind_ctor_decode) (by evm_ov))
-    | _ => Macro.throwUnsupported
-  return acc
 
 theorem blindAuctionDeployment_shape {args : List Value} {deployedInitcode : ByteArray} :
     blindAuctionConfig.selfDeployment blindAuctionInitcode args = some deployedInitcode →
@@ -531,12 +496,6 @@ def blindAuctionReturnMem (biddingTime revealTime : UInt256)
   (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress).write 146
     (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress) 0 2137
 
-theorem blindAuctionRuntime_codecopy_mem (biddingTime revealTime : UInt256)
-    (beneficiaryAddress : AccountAddress) :
-    (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress).write 146
-      (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress) 0 2137 =
-        blindAuctionReturnMem biddingTime revealTime beneficiaryAddress := rfl
-
 theorem blindAuctionReturnMem_read (biddingTime revealTime : UInt256)
     (beneficiaryAddress : AccountAddress) :
     (blindAuctionReturnMem biddingTime revealTime beneficiaryAddress).readWithPadding 0 2137 =
@@ -575,6 +534,69 @@ def blindAuctionCtorBiddingEndWord (σ : AccountMap) (I : ExecutionEnv)
   ((blindAuctionCtorAfterBiddingEndMap σ I biddingTime beneficiaryAddress).get? I.codeOwner).option
     ⟨0⟩ (fun ac => ac.storage.getD ⟨1⟩ ⟨0⟩)
 
+/-! ### Initcode traces
+
+The traces chain the generated block summaries of `CreationBlocks_001.lean`, which are over
+`blindAuctionCreationBytecode ++ tail`; the constructor code is regrouped into that form. -/
+
+theorem blindAuctionCtorCode_eq (biddingTime revealTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    blindAuctionCtorCode biddingTime revealTime beneficiaryAddress =
+      blindAuctionCreationBytecode ++
+        (blindAuctionBytecode ++ blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress) :=
+  ByteArray.append_assoc
+
+/-- The `beneficiaryAddress` word loaded at pc 19 of the initcode. -/
+theorem blindAuctionCtorBeneficiaryLoad (biddingTime revealTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    memLoad ⟨0⟩ ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2347).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      = EVM.word beneficiaryAddress := by
+  rw [← blindAuctionCtorCode_eq]
+  exact blindAuctionBeneficiaryMem_mload biddingTime revealTime beneficiaryAddress
+
+/-- The `biddingTime` word loaded at pc 81 of the initcode. -/
+theorem blindAuctionCtorBiddingLoad (biddingTime revealTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    memLoad ⟨0⟩ ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2283).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2347).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      = biddingTime := by
+  rw [← blindAuctionCtorCode_eq]
+  exact blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress
+
+/-- The `revealTime` word loaded at pc 107 of the initcode. -/
+theorem blindAuctionCtorRevealLoad (biddingTime revealTime : UInt256)
+    (beneficiaryAddress : AccountAddress) :
+    memLoad ⟨0⟩ ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2315).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2283).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2347).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      = revealTime := by
+  rw [← blindAuctionCtorCode_eq]
+  exact blindAuctionRevealMem_mload biddingTime revealTime beneficiaryAddress
+
+/-- The address mask as the initcode pushes it. -/
+theorem blindAuctionCtorMask :
+    UInt256.ofNat 1461501637330902918203684832716283019655932542975 = solcAddrMask := by decide
+
+theorem blindAuctionCtorPacked (old addr : UInt256) :
+    UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) old)
+        (UInt256.land solcAddrMask addr) =
+      blindAuctionSetAddressWord old addr := by
+  unfold blindAuctionSetAddressWord
+  rw [u256_land_comm (UInt256.lnot solcAddrMask) old, u256_land_comm solcAddrMask addr]
+
+open blindAuctionCreationBlocks in
 theorem blindAuctionInitcodeNonpayableRevert
     {σ : AccountMap}
     {A : Substate}
@@ -585,16 +607,17 @@ theorem blindAuctionInitcodeNonpayableRevert
     (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork (blindAuctionInitcode ++ tail) g
       (initState σ g A I) := by
-  have rd0 :
-      RD fork (blindAuctionInitcode ++ tail) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  have rd6 := blind_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩, jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd6.revertStub (by blind_ctor_decode) (by blind_ctor_decode) (by blind_ctor_decode)
-    (by simp)
+  have hc : blindAuctionInitcode ++ tail =
+      blindAuctionCreationBytecode ++ (blindAuctionBytecode ++ tail) :=
+    ByteArray.append_assoc
+  rw [hc] at hcode ⊢
+  have r0 : RD fork (blindAuctionCreationBytecode ++ (blindAuctionBytecode ++ tail)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  exact blindAuctionCreation_block_6 (by rd_stack)
+    (blindAuctionCreation_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
+open blindAuctionCreationBlocks in
 theorem blindAuctionInitcodeBiddingOverflowRevert
     {σ : AccountMap}
     {A : Substate}
@@ -608,68 +631,61 @@ theorem blindAuctionInitcodeBiddingOverflowRevert
     (hover : UInt256.size ≤ (UInt256.ofNat I.block.time).toNat + biddingTime.toNat) :
     RDrev fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) g
       (initState σ g A I) := by
-  have rd0 :
-      RD fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  let oldBeneficiarySlot : UInt256 :=
-    (σ.get? I.codeOwner |>.option ⟨0⟩ (fun ac => ac.storage.getD ⟨0⟩ ⟨0⟩))
-  have rdBeforeSload := blind_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩,
-    jumpiT (by rw [hwv]; decide) (by blind_ctor_jd),
-    jumpdest, pop, push1 ⟨32⟩, push2 ⟨2347⟩, push0,
-    raw codecopy 3 (blindAuctionBeneficiaryMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 (EVM.word beneficiaryAddress) (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBeneficiaryMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    dup1, push20 solcAddrMask, and, push0]
-  obtain ⟨kSload, CSload, rdAfterSload⟩ :=
-    rdBeforeSload.sload (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeStore := blind_ctor_run rdAfterSload with [
-    push20 solcAddrMask, not, and, or, swap1, pop, push0]
-  have hpacked :
-      UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) oldBeneficiarySlot)
-          (UInt256.land solcAddrMask (EVM.word beneficiaryAddress)) =
-        blindAuctionSetAddressWord oldBeneficiarySlot (EVM.word beneficiaryAddress) := by
-    unfold blindAuctionSetAddressWord
-    rw [u256_land_comm (UInt256.lnot solcAddrMask) oldBeneficiarySlot,
-      u256_land_comm solcAddrMask (EVM.word beneficiaryAddress)]
-  rw [hpacked] at rdBeforeStore
-  obtain ⟨k', C', rdAfterStore⟩ :=
-    rdBeforeStore.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeLt := blind_ctor_run rdAfterStore with [
-    push1 ⟨32⟩, push2 ⟨2283⟩, push0,
-    raw codecopy 0 (blindAuctionBiddingMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, dup1, dup3, add, lt]
-  have hlt := constructorCheckedAddOverflowLt (UInt256.ofNat I.block.time)
-    biddingTime hover
-  have rdBeforeJump := rdBeforeLt
-  rw [hlt] at rdBeforeJump
-  have rd142 := blind_ctor_run rdBeforeJump with [
-    swap1, pop, push1 ⟨142⟩, jumpiT one_ne_zero_uint (by blind_ctor_jd), jumpdest]
-  exact rd142.revertStub (by blind_ctor_decode) (by blind_ctor_decode) (by blind_ctor_decode)
-    (by simp)
+  rw [blindAuctionCtorCode_eq] at hcode ⊢
+  have r0 : RD fork (blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := blindAuctionCreation_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuctionCreation_block_9_taken (by rd_stack) hperm
+    (by
+      rw [blindAuctionCtorBiddingLoad,
+        constructorCheckedAddOverflowLt (UInt256.ofNat I.block.time) biddingTime hover]
+      decide) r1
+  exact blindAuctionCreation_block_142 (by rd_stack) r2
 
+/-- The initcode up to the `revealTime` overflow check (pc 92): `beneficiary` and `biddingEnd`
+    are stored. -/
+theorem blindAuctionInitcodeToReveal
+    {σ : AccountMap}
+    {A : Substate}
+    {I : ExecutionEnv}
+    {g : Sat256}
+    (biddingTime revealTime : UInt256)
+    (beneficiaryAddress : AccountAddress)
+    (hcode : I.code = blindAuctionCreationBytecode ++
+      (blindAuctionBytecode ++ blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress))
+    (hperm : I.perm = true)
+    (hwv : I.weiValue = ⟨0⟩)
+    (hnoBid : ¬ UInt256.size ≤ (UInt256.ofNat I.block.time).toNat + biddingTime.toNat) :
+    ∃ aw k C, RD fork (blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)) I g
+      (initState σ g A I) (UInt256.ofNat 92) []
+      ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+        blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2283).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+        blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2347).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+      aw ByteArray.empty
+      (sstoreAccountMap I.codeOwner σ ⟨0⟩
+        (blindAuctionCtorBeneficiaryStoreWord σ I beneficiaryAddress)) k C := by
+  have r0 : RD fork (blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)) I g
+      (initState σ g A I) (UInt256.ofNat 0) [] ByteArray.empty (UInt256.ofNat 0)
+      ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := blindAuctionCreationBlocks.blindAuctionCreation_block_0_taken (by rd_stack)
+    (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuctionCreationBlocks.blindAuctionCreation_block_9_fallthrough
+    (by rd_stack) hperm
+    (by
+      rw [blindAuctionCtorBiddingLoad]
+      exact constructorCheckedAddNoOverflowLt (UInt256.ofNat I.block.time) biddingTime hnoBid) r1
+  simp only [rd_block] at r2
+  rw [blindAuctionCtorBeneficiaryLoad, blindAuctionCtorMask, blindAuctionCtorPacked] at r2
+  exact ⟨_, _, _, r2⟩
+
+open blindAuctionCreationBlocks in
 theorem blindAuctionInitcodeRevealOverflowRevert
     {σ : AccountMap}
     {A : Substate}
@@ -686,119 +702,19 @@ theorem blindAuctionInitcodeRevealOverflowRevert
         + revealTime.toNat) :
     RDrev fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) g
       (initState σ g A I) := by
-  have rd0 :
-      RD fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  let oldBeneficiarySlot : UInt256 :=
-    (σ.get? I.codeOwner |>.option ⟨0⟩ (fun ac => ac.storage.getD ⟨0⟩ ⟨0⟩))
-  let beneficiaryStoreWord : UInt256 :=
-    blindAuctionSetAddressWord oldBeneficiarySlot (EVM.word beneficiaryAddress)
-  have rdBeforeSload := blind_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩,
-    jumpiT (by rw [hwv]; decide) (by blind_ctor_jd),
-    jumpdest, pop, push1 ⟨32⟩, push2 ⟨2347⟩, push0,
-    raw codecopy 3 (blindAuctionBeneficiaryMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 (EVM.word beneficiaryAddress) (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBeneficiaryMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    dup1, push20 solcAddrMask, and, push0]
-  obtain ⟨kSload, CSload, rdAfterSload⟩ :=
-    rdBeforeSload.sload (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeStore := blind_ctor_run rdAfterSload with [
-    push20 solcAddrMask, not, and, or, swap1, pop, push0]
-  have hpacked :
-      UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) oldBeneficiarySlot)
-          (UInt256.land solcAddrMask (EVM.word beneficiaryAddress)) =
-        beneficiaryStoreWord := by
-    unfold beneficiaryStoreWord blindAuctionSetAddressWord
-    rw [u256_land_comm (UInt256.lnot solcAddrMask) oldBeneficiarySlot,
-      u256_land_comm solcAddrMask (EVM.word beneficiaryAddress)]
-  rw [hpacked] at rdBeforeStore
-  obtain ⟨k', C', rdAfterBeneficiaryStore⟩ :=
-    rdBeforeStore.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeBidLt := blind_ctor_run rdAfterBeneficiaryStore with [
-    push1 ⟨32⟩, push2 ⟨2283⟩, push0,
-    raw codecopy 0 (blindAuctionBiddingMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, dup1, dup3, add, lt]
-  have hbidLt := constructorCheckedAddNoOverflowLt (UInt256.ofNat I.block.time)
-    biddingTime hnoBid
-  have rdBeforeBidJump := rdBeforeBidLt
-  rw [hbidLt] at rdBeforeBidJump
-  have rdBeforeBiddingEndStore := blind_ctor_run rdBeforeBidJump with [
-    swap1, pop, push1 ⟨142⟩, jumpiNT (by decide),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, add, push1 ⟨1⟩]
-  obtain ⟨k'', C'', rdAfterBiddingEndStore⟩ :=
-    rdBeforeBiddingEndStore.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeRevealLtSload := blind_ctor_run rdAfterBiddingEndStore with [
-    push1 ⟨32⟩, push2 ⟨2315⟩, push0,
-    raw codecopy 0 (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 revealTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionRevealMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩]
-  obtain ⟨kSloadBid, CSloadBid, rdAfterBidSload⟩ :=
-    rdBeforeRevealLtSload.sload (by blind_ctor_decode) (by evm_ov)
-  let biddingEndWord : UInt256 :=
-    ((sstoreAccountMap I.codeOwner
-      (sstoreAccountMap I.codeOwner σ ⟨0⟩ beneficiaryStoreWord)
-      ⟨1⟩ (UInt256.ofNat I.block.time + biddingTime)).get? I.codeOwner).option
-        ⟨0⟩ (fun ac => ac.storage.getD ⟨1⟩ ⟨0⟩)
-  change RD fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) I g
-    (initState σ g A I) _
-    [biddingEndWord, revealTime]
-    (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress) (UInt256.ofNat 1)
-    ByteArray.empty _ _ _ at rdAfterBidSload
-  have rdBeforeRevealLt := blind_ctor_run rdAfterBidSload with [
-    dup1, dup3, add, lt]
-  have hoverReveal' : UInt256.size ≤
-      biddingEndWord.toNat + revealTime.toNat := by
-    simpa [biddingEndWord, beneficiaryStoreWord, oldBeneficiarySlot,
-      blindAuctionCtorBiddingEndWord, blindAuctionCtorAfterBiddingEndMap,
-      blindAuctionCtorBeneficiaryStoreWord, blindAuctionCtorOldBeneficiarySlot] using hoverReveal
-  have hrevLt := constructorCheckedAddOverflowLt
-    biddingEndWord revealTime hoverReveal'
-  have rdBeforeRevealJump := rdBeforeRevealLt
-  rw [hrevLt] at rdBeforeRevealJump
-  have rd142 := blind_ctor_run rdBeforeRevealJump with [
-    swap1, pop, push1 ⟨142⟩, jumpiT one_ne_zero_uint (by blind_ctor_jd), jumpdest]
-  exact rd142.revertStub (by blind_ctor_decode) (by blind_ctor_decode) (by blind_ctor_decode)
-    (by simp)
+  rw [blindAuctionCtorCode_eq] at hcode ⊢
+  obtain ⟨_, _, _, r2⟩ := blindAuctionInitcodeToReveal (g := g) (A := A) biddingTime revealTime
+    beneficiaryAddress hcode hperm hwv hnoBid
+  obtain ⟨_, _, r3⟩ := blindAuctionCreation_block_92_taken (by rd_stack) hperm
+    (by
+      rw [blindAuctionCtorRevealLoad, blindAuctionCtorBiddingLoad]
+      exact show UInt256.lt
+          (revealTime + blindAuctionCtorBiddingEndWord σ I biddingTime beneficiaryAddress)
+          (blindAuctionCtorBiddingEndWord σ I biddingTime beneficiaryAddress) ≠ _ by
+        rw [constructorCheckedAddOverflowLt _ _ hoverReveal]; decide) r2
+  exact blindAuctionCreation_block_142 (by rd_stack) r3
 
+open blindAuctionCreationBlocks in
 theorem blindAuctionInitcodeSuccess
     {σ : AccountMap}
     {A : Substate}
@@ -824,146 +740,36 @@ theorem blindAuctionInitcodeSuccess
             ⟨1⟩ (UInt256.ofNat I.block.time + biddingTime))
           ⟨2⟩ (revealTime + blindAuctionCtorBiddingEndWord σ I biddingTime beneficiaryAddress))
       blindAuctionBytecode := by
-  have rd0 :
-      RD fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) I g
-        (initState σ g A I) ⟨0⟩ []
-        ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
-    RD.initState hcode
-  let oldBeneficiarySlot : UInt256 :=
-    (σ.get? I.codeOwner |>.option ⟨0⟩ (fun ac => ac.storage.getD ⟨0⟩ ⟨0⟩))
-  let beneficiaryStoreWord : UInt256 :=
-    blindAuctionSetAddressWord oldBeneficiarySlot (EVM.word beneficiaryAddress)
-  have rdBeforeSload := blind_ctor_run rd0 with [
-    callvalue, dup1, iszero, push1 ⟨9⟩,
-    jumpiT (by rw [hwv]; decide) (by blind_ctor_jd),
-    jumpdest, pop, push1 ⟨32⟩, push2 ⟨2347⟩, push0,
-    raw codecopy 3 (blindAuctionBeneficiaryMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 (EVM.word beneficiaryAddress) (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBeneficiaryMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    dup1, push20 solcAddrMask, and, push0]
-  obtain ⟨kSload, CSload, rdAfterSload⟩ :=
-    rdBeforeSload.sload (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeStore := blind_ctor_run rdAfterSload with [
-    push20 solcAddrMask, not, and, or, swap1, pop, push0]
-  have hpacked :
-      UInt256.lor (UInt256.land (UInt256.lnot solcAddrMask) oldBeneficiarySlot)
-          (UInt256.land solcAddrMask (EVM.word beneficiaryAddress)) =
-        beneficiaryStoreWord := by
-    unfold beneficiaryStoreWord blindAuctionSetAddressWord
-    rw [u256_land_comm (UInt256.lnot solcAddrMask) oldBeneficiarySlot,
-      u256_land_comm solcAddrMask (EVM.word beneficiaryAddress)]
-  rw [hpacked] at rdBeforeStore
-  obtain ⟨k', C', rdAfterBeneficiaryStore⟩ :=
-    rdBeforeStore.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeBidLt := blind_ctor_run rdAfterBeneficiaryStore with [
-    push1 ⟨32⟩, push2 ⟨2283⟩, push0,
-    raw codecopy 0 (blindAuctionBiddingMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, dup1, dup3, add, lt]
-  have hbidLt := constructorCheckedAddNoOverflowLt (UInt256.ofNat I.block.time)
-    biddingTime hnoBid
-  have rdBeforeBidJump := rdBeforeBidLt
-  rw [hbidLt] at rdBeforeBidJump
-  have rdBeforeBiddingEndStore := blind_ctor_run rdBeforeBidJump with [
-    swap1, pop, push1 ⟨142⟩, jumpiNT (by decide),
-    push0,
-    raw mload 0 biddingTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionBiddingMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    timestamp, add, push1 ⟨1⟩]
-  obtain ⟨k'', C'', rdAfterBiddingEndStore⟩ :=
-    rdBeforeBiddingEndStore.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeRevealLtSload := blind_ctor_run rdAfterBiddingEndStore with [
-    push1 ⟨32⟩, push2 ⟨2315⟩, push0,
-    raw codecopy 0 (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 revealTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionRevealMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩]
-  obtain ⟨kSloadBid, CSloadBid, rdAfterBidSload⟩ :=
-    rdBeforeRevealLtSload.sload (by blind_ctor_decode) (by evm_ov)
-  let biddingEndWord : UInt256 :=
-    ((sstoreAccountMap I.codeOwner
-      (sstoreAccountMap I.codeOwner σ ⟨0⟩ beneficiaryStoreWord)
-      ⟨1⟩ (UInt256.ofNat I.block.time + biddingTime)).get? I.codeOwner).option
-        ⟨0⟩ (fun ac => ac.storage.getD ⟨1⟩ ⟨0⟩)
-  change RD fork (blindAuctionCtorCode biddingTime revealTime beneficiaryAddress) I g
-    (initState σ g A I) _
-    [biddingEndWord, revealTime]
-    (blindAuctionRevealMem biddingTime revealTime beneficiaryAddress) (UInt256.ofNat 1)
-    ByteArray.empty _ _ _ at rdAfterBidSload
-  have rdBeforeRevealLt := blind_ctor_run rdAfterBidSload with [
-    dup1, dup3, add, lt]
-  have hnoReveal' : ¬ UInt256.size ≤
-      biddingEndWord.toNat + revealTime.toNat := by
-    simpa [biddingEndWord, beneficiaryStoreWord, oldBeneficiarySlot,
-      blindAuctionCtorBiddingEndWord, blindAuctionCtorAfterBiddingEndMap,
-      blindAuctionCtorBeneficiaryStoreWord, blindAuctionCtorOldBeneficiarySlot] using hnoReveal
-  have hrevLt := constructorCheckedAddNoOverflowLt
-    biddingEndWord revealTime hnoReveal'
-  have rdBeforeRevealJump := rdBeforeRevealLt
-  rw [hrevLt] at rdBeforeRevealJump
-  have rdBeforeRevealEndStore := blind_ctor_run rdBeforeRevealJump with [
-    swap1, pop, push1 ⟨142⟩, jumpiNT (by decide),
-    push0,
-    raw mload 0 revealTime (UInt256.ofNat 1)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionRevealMem_mload biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩]
-  obtain ⟨kSloadBid', CSloadBid', rdAfterBidSload'⟩ :=
-    rdBeforeRevealEndStore.sload (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeRevealEndStore' := blind_ctor_run rdAfterBidSload' with [
-    add, push1 ⟨2⟩]
-  obtain ⟨k''', C''', rdAfterRevealEndStore⟩ :=
-    rdBeforeRevealEndStore'.sstore hperm (by blind_ctor_decode) (by evm_ov)
-  have rdBeforeReturn := blind_ctor_run rdAfterRevealEndStore with [
-    push2 ⟨2137⟩, push2 ⟨146⟩, push0,
-    raw codecopy 206 (blindAuctionReturnMem biddingTime revealTime beneficiaryAddress)
-      (UInt256.ofNat 67)
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionRuntime_codecopy_mem biddingTime revealTime beneficiaryAddress)
-      (by decide) (by evm_ov),
-    push2 ⟨2137⟩, push0]
-  simpa [beneficiaryStoreWord, oldBeneficiarySlot, blindAuctionCtorBiddingEndWord,
-    blindAuctionCtorAfterBiddingEndMap, blindAuctionCtorBeneficiaryStoreWord,
-    blindAuctionCtorOldBeneficiarySlot, u256_add_comm, u256_add_assoc] using
-    rdBeforeReturn.ret 0 blindAuctionBytecode
-      (by blind_ctor_decode)
-      mem_cost
-      (blindAuctionReturnMem_read biddingTime revealTime beneficiaryAddress)
-      (by evm_ov)
+  have hout : ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 146).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2315).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2283).toNat ((blindAuctionCreationBytecode ++ (blindAuctionBytecode ++
+      blindAuctionCtorArgTail biddingTime revealTime beneficiaryAddress)).write
+        (UInt256.ofNat 2347).toNat ByteArray.empty (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat)
+        (⟨0⟩ : UInt256).toNat (UInt256.ofNat 2137).toNat).readWithPadding (⟨0⟩ : UInt256).toNat
+        (UInt256.ofNat 2137).toNat = blindAuctionBytecode := by
+    rw [← blindAuctionCtorCode_eq]
+    exact blindAuctionReturnMem_read biddingTime revealTime beneficiaryAddress
+  rw [blindAuctionCtorCode_eq] at hcode ⊢
+  obtain ⟨_, _, _, r2⟩ := blindAuctionInitcodeToReveal (g := g) (A := A) biddingTime revealTime
+    beneficiaryAddress hcode hperm hwv hnoBid
+  obtain ⟨_, _, r3⟩ := blindAuctionCreation_block_92_fallthrough (by rd_stack) hperm
+    (by
+      rw [blindAuctionCtorRevealLoad, blindAuctionCtorBiddingLoad]
+      exact show UInt256.lt
+          (revealTime + blindAuctionCtorBiddingEndWord σ I biddingTime beneficiaryAddress)
+          (blindAuctionCtorBiddingEndWord σ I biddingTime beneficiaryAddress) = _ from
+        constructorCheckedAddNoOverflowLt _ _ hnoReveal) r2
+  simp only [rd_block] at r3
+  have r4 := blindAuctionCreation_block_120 (by rd_stack) hperm r3
+  rw [hout, blindAuctionCtorRevealLoad, blindAuctionCtorBiddingLoad,
+    u256_add_comm _ revealTime] at r4
+  exact r4
 
 def blindAuctionCtorLocals (biddingTime revealTime : Int)
     (beneficiaryAddress : AccountAddress) : Store :=

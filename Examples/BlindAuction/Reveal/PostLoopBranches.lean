@@ -4,6 +4,7 @@ import Lean.Elab.Tactic.AsAuxLemma
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open blindAuctionBlocks
 
 set_option maxRecDepth 2000000
 set_option maxHeartbeats 10000000
@@ -86,7 +87,7 @@ theorem scratch_blindAuctionReveal_postLoop_callDepth_fromCall
     runtimeRefinementFor fork blindAuctionConfig blindAuctionContract
       σ g A I := by
   obtain ⟨k1350, C1350, rd1350₀⟩ :=
-    RD.callValueDepthLimitEmptyInOutOr rd1349 hpv (by decide) hdepthEq (by simp)
+    RD.callValueDepthLimitEmptyInOutOr rd1349 hpv ba_decode1349 hdepthEq (by simp)
   have hawCall' :
       UInt256.ofNat
         (MachineState.M (MachineState.M aDone.aw.toNat aDone.fp.toNat 0) aDone.fp.toNat 0) =
@@ -136,17 +137,12 @@ theorem scratch_blindAuctionReveal_postLoop_callDepth_fromCall
           ⟨4⟩ + revealFakesOffsetWord I + ⟨32⟩, valuesLenWord,
           ⟨4⟩ + revealValuesOffsetWord I + ⟨32⟩, ⟨276⟩, blindAuctionSelWord I]
         aDone.mem aDone.aw ByteArray.empty aDone.acc k' C' := by
-    refine ⟨_, _, evm_run rd1350 with [
-      swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq, push2 ⟨1395⟩,
-      jumpiT (by decide) (by jump_dest), jumpdest, push1 ⟨96⟩, swap2, pop,
-      jumpdest, pop, pop, swap1, pop]⟩
+    exact ⟨_, _, blindAuction_seg_1400_1405 (by rd_stack) (blindAuction_block_1395 (by rd_stack)
+      (blindAuction_block_1350_taken (by rd_stack) (by decide) rd1350))⟩
   have hrev : RDrev fork blindAuctionBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
-    have rd1410 := evm_run rd1405 with [
-      dup1, push2 ⟨1413⟩, jumpiNT (by decide), push0, push0]
-    exact RD.rev _ rd1410 (by decide)
-      (by rfl)
-      (by evm_ov)
+    exact blindAuction_block_1410 (by rd_stack)
+      (blindAuction_seg_1405_1410_fallthrough (by rd_stack) rfl rd1405)
   exact hrev.reEquivExecutionRevert hcode hd hdec (by
     rw [hevmStele] at hbody
     exact hbody)
@@ -161,7 +157,7 @@ theorem scratch_blindAuctionReveal_postLoop_callInsufficient_fromCall
     runtimeRefinementFor fork blindAuctionConfig blindAuctionContract
       σ g A I := by
   obtain ⟨k1350, C1350, rd1350₀⟩ :=
-    RD.callValueInsufficientBalanceEmptyInOutOr rd1349 hpv (by decide) hbalance hdepthLt
+    RD.callValueInsufficientBalanceEmptyInOutOr rd1349 hpv ba_decode1349 hbalance hdepthLt
       (by simp)
   have hawCall' :
       UInt256.ofNat
@@ -238,17 +234,12 @@ theorem scratch_blindAuctionReveal_postLoop_callInsufficient_fromCall
           ⟨4⟩ + revealFakesOffsetWord I + ⟨32⟩, valuesLenWord,
           ⟨4⟩ + revealValuesOffsetWord I + ⟨32⟩, ⟨276⟩, blindAuctionSelWord I]
         aDone.mem aDone.aw ByteArray.empty aDone.acc k' C' := by
-    refine ⟨_, _, evm_run rd1350 with [
-      swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq, push2 ⟨1395⟩,
-      jumpiT (by decide) (by jump_dest), jumpdest, push1 ⟨96⟩, swap2, pop,
-      jumpdest, pop, pop, swap1, pop]⟩
+    exact ⟨_, _, blindAuction_seg_1400_1405 (by rd_stack) (blindAuction_block_1395 (by rd_stack)
+      (blindAuction_block_1350_taken (by rd_stack) (by decide) rd1350))⟩
   have hrev : RDrev fork blindAuctionBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
-    have rd1410 := evm_run rd1405 with [
-      dup1, push2 ⟨1413⟩, jumpiNT (by decide), push0, push0]
-    exact RD.rev _ rd1410 (by decide)
-      (by rfl)
-      (by evm_ov)
+    exact blindAuction_block_1410 (by rd_stack)
+      (blindAuction_seg_1405_1410_fallthrough (by rd_stack) rfl rd1405)
   exact hrev.reEquivExecutionRevert hcode hd hdec (by
     rw [hevmStele] at hbody
     exact hbody)
@@ -281,7 +272,7 @@ theorem scratch_blindAuctionReveal_postLoop_callMade_step
           aDone.mem aDone.aw out σ' k1350 C1350 := by
   obtain ⟨σ', z, out, A_in, callGas, k1350, C1350, hThetaRaw, rd1350₀,
       houtSize⟩ :=
-    RD.callValueMadeEmptyInOutOr rd1349 (by decide) hpv hbalance hdepthLt (by simp)
+    RD.callValueMadeEmptyInOutOr rd1349 ba_decode1349 hpv hbalance hdepthLt (by simp)
   have hawCall' :
       UInt256.ofNat
         (MachineState.M (MachineState.M aDone.aw.toNat aDone.fp.toNat 0) aDone.fp.toNat 0) =
@@ -317,63 +308,15 @@ theorem scratch_blindAuctionReveal_postLoop_postCallNonempty
         ⟨4⟩ + revealFakesOffsetWord I + ⟨32⟩, valuesLenWord,
         ⟨4⟩ + revealValuesOffsetWord I + ⟨32⟩, ⟨276⟩, blindAuctionSelWord I]
       mem' aw' out σ' k' C' := by
-  let rdsz : UInt256 := UInt256.ofNat out.size
-  have hrdsz_toNat : rdsz.toNat = out.size := by
-    simpa [rdsz] using UInt256.toNat_ofNat_of_lt hosz
-  have hrdsz_ne : rdsz ≠ ⟨0⟩ := by
+  have hsz : (UInt256.ofNat out.size).toNat = out.size := UInt256.toNat_ofNat_of_lt hosz
+  have hne : UInt256.ofNat out.size ≠ ⟨0⟩ := by
     intro h
-    have hnat : rdsz.toNat = 0 := by rw [h]; rfl
-    exact ho0 (by rwa [hrdsz_toNat] at hnat)
-  have heq0 : UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ := u256_eq_of_ne hrdsz_ne
-  have rd1359₀ := evm_run rd with [swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq]
-  have rd1359 := rd1359₀
-  change UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ at heq0
-  rw [show UInt256.ofNat out.size = rdsz from rfl, heq0] at rd1359
-  have rd1363 := evm_run rd1359 with [push2 ⟨1395⟩, jumpiNT (by decide)]
-  let rounded : UInt256 := UInt256.land (UInt256.add rdsz ⟨63⟩) (UInt256.lnot ⟨31⟩)
-  let aw1 : UInt256 :=
-    UInt256.ofNat (MachineState.M aDone.aw.toNat (⟨64⟩ : UInt256).toNat 32)
-  let mem2 : ByteArray :=
-    (UInt256.toByteArray (UInt256.add aDone.fp rounded)).write 0 aDone.mem 64 32
-  let aw2 : UInt256 :=
-    UInt256.ofNat (MachineState.M aw1.toNat (⟨64⟩ : UInt256).toNat 32)
-  have rd1381 := evm_run rd1363 with [
-    push1 ⟨64⟩,
-    raw mload (Cₘ aw1 - Cₘ aDone.aw) aDone.fp aw1 (by decide)
-      (by
-        simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide, aw1])
-      aDone.hfpLoad (by rfl) (by evm_ov),
-    swap2, pop, push1 ⟨31⟩, not, push1 ⟨63⟩, returndatasize, add, and, dup3, add,
-    push1 ⟨64⟩,
-    raw mstore (Cₘ aw2 - Cₘ aw1) mem2 aw2 (by decide)
-      (by
-        simp [M, aw2, show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-      (by rfl) (by rfl) (by evm_ov)]
-  let mem3 : ByteArray := (UInt256.toByteArray rdsz).write 0 mem2 aDone.fp.toNat 32
-  let aw3 : UInt256 := UInt256.ofNat (MachineState.M aw2.toNat aDone.fp.toNat 32)
-  have rd1384 := evm_run rd1381 with [
-    returndatasize, dup3,
-    raw mstore (Cₘ aw3 - Cₘ aw2) mem3 aw3 (by decide)
-      (by
-        simp [M, aw3, show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-      (by rfl) (by rfl) (by evm_ov)]
-  have rd1390 := evm_run rd1384 with [returndatasize, push0, push1 ⟨32⟩, dup5, add]
-  let copyDest : UInt256 := aDone.fp + ⟨32⟩
-  let copyLen : UInt256 := UInt256.ofNat out.size
-  have hcopyLen_toNat : copyLen.toNat = out.size := by
-    simpa [copyLen] using UInt256.toNat_ofNat_of_lt hosz
-  let mem4 : ByteArray := out.write 0 mem3 copyDest.toNat copyLen.toNat
-  let aw4 : UInt256 := UInt256.ofNat (MachineState.M aw3.toNat copyDest.toNat copyLen.toNat)
-  have rd1391 := RD.returndatacopy
-    (Cₘ aw4 - Cₘ aw3) mem4 aw4
-    rd1390 (by decide)
-    (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl, hcopyLen_toNat]; omega)
-    (by
-      simp [M, copyDest, copyLen, aw4,
-        hcopyLen_toNat])
-    (by rfl) (by rfl) (by evm_ov)
-  have rd1400 := evm_run rd1391 with [push2 ⟨1400⟩, jump (by jump_dest), jumpdest]
-  exact ⟨_, _, _, _, evm_run rd1400 with [pop, pop, swap1, pop]⟩
+    have hnat : (UInt256.ofNat out.size).toNat = 0 := by rw [h]; rfl
+    exact ho0 (by rwa [hsz] at hnat)
+  have r1 := blindAuction_block_1363 (by rd_stack)
+    (by rw [hsz]; exact Nat.le_of_eq (Nat.zero_add _))
+    (blindAuction_block_1350_fallthrough (by rd_stack) (u256_eq_of_ne hne) rd)
+  exact ⟨_, _, _, _, blindAuction_seg_1400_1405 (by rd_stack) r1⟩
 
 omit rd1349 hawCall in
 theorem scratch_blindAuctionReveal_postLoop_callMade_failure
@@ -433,17 +376,12 @@ theorem scratch_blindAuctionReveal_postLoop_callMade_failure
             ⟨4⟩ + revealValuesOffsetWord I + ⟨32⟩, ⟨276⟩, blindAuctionSelWord I]
           aDone.mem aDone.aw ByteArray.empty σ' k1350 C1350 := by
         simpa [houtEmpty] using rd1350
-      refine ⟨_, _, evm_run rd1350Empty with [
-        swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq,
-        push2 ⟨1395⟩, jumpiT (by decide) (by jump_dest), jumpdest, push1 ⟨96⟩,
-        swap2, pop, jumpdest, pop, pop, swap1, pop]⟩
+      exact ⟨_, _, blindAuction_seg_1400_1405 (by rd_stack) (blindAuction_block_1395 (by rd_stack)
+      (blindAuction_block_1350_taken (by rd_stack) (by decide) rd1350Empty))⟩
     have hrev : RDrev fork blindAuctionBytecode (Sat256.ofUInt256 g)
         (initState σ (Sat256.ofUInt256 g) A I) := by
-      have rd1410 := evm_run rd1405 with [
-        dup1, push2 ⟨1413⟩, jumpiNT (by decide), push0, push0]
-      exact RD.rev _ rd1410 (by decide)
-        (by rfl)
-        (by evm_ov)
+      exact blindAuction_block_1410 (by rd_stack)
+        (blindAuction_seg_1405_1410_fallthrough (by rd_stack) rfl rd1405)
     exact hrev.reEquivExecutionRevert hcode hd hdec (by
       rw [hevmStele] at hbody
       exact hbody)
@@ -457,11 +395,8 @@ theorem scratch_blindAuctionReveal_postLoop_callMade_failure
         (z := ⟨0⟩) rd1350 hout0 houtSize
     have hrev : RDrev fork blindAuctionBytecode (Sat256.ofUInt256 g)
         (initState σ (Sat256.ofUInt256 g) A I) := by
-      have rd1410 := evm_run rd1405 with [
-        dup1, push2 ⟨1413⟩, jumpiNT (by decide), push0, push0]
-      exact RD.rev _ rd1410 (by decide)
-        (by rfl)
-        (by evm_ov)
+      exact blindAuction_block_1410 (by rd_stack)
+        (blindAuction_seg_1405_1410_fallthrough (by rd_stack) rfl rd1405)
     exact hrev.reEquivExecutionRevert hcode hd hdec (by
       rw [hevmStele] at hbody
       exact hbody)
@@ -530,25 +465,21 @@ theorem scratch_blindAuctionReveal_postLoop_callMade_success
             ⟨4⟩ + revealValuesOffsetWord I + ⟨32⟩, ⟨276⟩, blindAuctionSelWord I]
           aDone.mem aDone.aw ByteArray.empty σ' k1350 C1350 := by
         simpa [houtEmpty] using rd1350
-      refine ⟨_, _, evm_run rd1350Empty with [
-        swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq,
-        push2 ⟨1395⟩, jumpiT (by decide) (by jump_dest), jumpdest, push1 ⟨96⟩,
-        swap2, pop, jumpdest, pop, pop, swap1, pop]⟩
+      exact ⟨_, _, blindAuction_seg_1400_1405 (by rd_stack) (blindAuction_block_1395 (by rd_stack)
+      (blindAuction_block_1350_taken (by rd_stack) (by decide) rd1350Empty))⟩
     have hret : RDret fork blindAuctionBytecode (Sat256.ofUInt256 g)
         (initState σ (Sat256.ofUInt256 g) A I)
         σ' ByteArray.empty := by
-      have rd1413 := evm_run rd1405 with [
-        dup1, push2 ⟨1413⟩, jumpiT one_ne_zero_uint (by jump_dest)]
-      have rd276 := evm_run rd1413 with [
-        jumpdest, pop, pop, pop, pop, pop, pop, pop, pop, pop, pop, pop,
-        jump (by jump_dest), jumpdest]
-      exact rd276.stop (by decide) (by evm_ov)
+      exact blindAuction_block_276 (by rd_stack) (blindAuction_block_1413 (by rd_stack)
+        (by jump_dest) (blindAuction_seg_1405_1410_taken (by rd_stack) (by decide) rd1405))
     exact hret.reEquivExecutionGen hcode hd hdec
       (by
         rw [hevmStele] at hbody
         exact hbody)
       hAccounts
-      (returnEquiv.fallthrough rfl rfl (by native_decide))
+      (returnEquiv.fallthrough rfl rfl (by
+              simp [revealTransition, encodeReturnValues?, encodeABIValues?,
+                encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
   · as_aux_lemma =>
     obtain ⟨mem1405, aw1405, k1405, C1405, rd1405⟩ :=
       scratch_blindAuctionReveal_postLoop_postCallNonempty
@@ -560,18 +491,16 @@ theorem scratch_blindAuctionReveal_postLoop_callMade_success
     have hret : RDret fork blindAuctionBytecode (Sat256.ofUInt256 g)
         (initState σ (Sat256.ofUInt256 g) A I)
         σ' ByteArray.empty := by
-      have rd1413 := evm_run rd1405 with [
-        dup1, push2 ⟨1413⟩, jumpiT one_ne_zero_uint (by jump_dest)]
-      have rd276 := evm_run rd1413 with [
-        jumpdest, pop, pop, pop, pop, pop, pop, pop, pop, pop, pop, pop,
-        jump (by jump_dest), jumpdest]
-      exact rd276.stop (by decide) (by evm_ov)
+      exact blindAuction_block_276 (by rd_stack) (blindAuction_block_1413 (by rd_stack)
+        (by jump_dest) (blindAuction_seg_1405_1410_taken (by rd_stack) (by decide) rd1405))
     exact hret.reEquivExecutionGen hcode hd hdec
       (by
         rw [hevmStele] at hbody
         exact hbody)
       hAccounts
-      (returnEquiv.fallthrough rfl rfl (by native_decide))
+      (returnEquiv.fallthrough rfl rfl (by
+              simp [revealTransition, encodeReturnValues?, encodeABIValues?,
+                encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
 
 set_option maxHeartbeats 10000000 in
 theorem scratch_blindAuctionReveal_postLoop_callMade_fromCall

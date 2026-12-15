@@ -1246,8 +1246,7 @@ theorem scratch_assign_reveal_blinded_zero (evm : EVM.State) (locals : Store)
       (hloc := by simpa only [blindAuctionConfig, solidityStorageBackend] using
         scratch_revealBid_blinded_layout evm i)
       (hstore := by
-        apply storageLocStore_bytes32
-        native_decide)]
+        exact storageLocStore_bytes32 _ _ _ _ (valueToWord_bytes32_word _))]
   rfl
 
 theorem scratch_assign_local_value (evm : EVM.State) (locals : Store)

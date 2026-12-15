@@ -970,7 +970,7 @@ theorem scratch_revealLoopBody_revert_placeBid_pendingOverflow_of_get (evm : EVM
       secret false fakeRaw hbids hvalues hfakes hsecrets hi hlen hboundBids hboundValues
       hboundFakes hboundSecrets hvalueLookup hfakeLookup hfakeNorm hsecretLookup htail
 
-set_option maxHeartbeats 1000000 in
+open blindAuctionBlocks in
 theorem scratch_RD_placeBid_true_nonzero_overflow_anyMem {g : Sat256} {s0 : State}
     {I : ExecutionEnv}
     {σ : AccountMap}
@@ -987,114 +987,22 @@ theorem scratch_RD_placeBid_true_nonzero_overflow_anyMem {g : Sat256} {s0 : Stat
     (haw : 3 ≤ aw.toNat)
     (hov : R.length + 16 ≤ 1024) :
     RDrev fork blindAuctionBytecode g s0 := by
-  let key := UInt256.land (scratch_placeBidHighestBidderWord σ I) solcAddrMask
-  let memKey := scratch_placeBidPendingKeyMem mem key
-  let memHash := scratch_placeBidPendingHashMem mem key
-  let aw1 := UInt256.ofNat (MachineState.M aw.toNat (⟨0⟩ : UInt256).toNat 32)
-  let aw2 := UInt256.ofNat (MachineState.M aw1.toNat (⟨32⟩ : UInt256).toNat 32)
-  let aw3 := UInt256.ofNat (MachineState.M aw2.toNat (⟨0⟩ : UInt256).toNat 64)
-  have haw1 : 3 ≤ aw1.toNat := by
-    simpa [aw1] using!
-      activeWords_expand_ge3 (aw := aw) (off := (⟨0⟩ : UInt256))
-        (len := (⟨32⟩ : UInt256)) haw
-  have haw2 : 3 ≤ aw2.toNat := by
-    simpa [aw2] using!
-      activeWords_expand_ge3 (aw := aw1) (off := (⟨32⟩ : UInt256))
-        (len := (⟨32⟩ : UInt256)) haw1
-  have haw3 : 3 ≤ aw3.toNat := by
-    simpa [aw3] using!
-      activeWords_expand_ge3 (aw := aw2) (off := (⟨0⟩ : UInt256))
-        (len := (⟨64⟩ : UInt256)) haw2
-  have rd1538 := evm_run rd with [jumpdest, push0, push1 ⟨6⟩]
-  obtain ⟨_, _, rd1539₀⟩ := rd1538.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1539⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1539⟩
-      (scratch_placeBidHighestBidWord σ I :: ⟨0⟩ :: value :: bidder :: ret :: R)
-      mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [scratch_placeBidHighestBidWord] using! rd1539₀⟩
-  have hgt : UInt256.gt value (scratch_placeBidHighestBidWord σ I) = ⟨1⟩ := ugt_one hlt
-  have rd1540₀ := evm_run rd1539 with [dup3, gt]
-  have rd1540 := rd1540₀
-  rw [hgt] at rd1540
-  have rd1554 := evm_run rd1540 with [push2 ⟨1551⟩, jumpiT one_ne_zero_uint (by jump_dest),
-    jumpdest, push1 ⟨5⟩]
-  obtain ⟨_, _, rd1555₀⟩ := rd1554.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1555⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1555⟩
-      (scratch_placeBidHighestBidderWord σ I :: ⟨0⟩ :: value :: bidder :: ret :: R)
-      mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [scratch_placeBidHighestBidderWord] using! rd1555₀⟩
-  have rd1564₀ := evm_run rd1555 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and]
-  have hmaskNonzero :
-      UInt256.land (((⟨1⟩ : UInt256).shiftLeft ⟨160⟩).sub ⟨1⟩)
-        (scratch_placeBidHighestBidderWord σ I) ≠ ⟨0⟩ := by
-    change UInt256.land solcAddrMask (scratch_placeBidHighestBidderWord σ I) ≠ ⟨0⟩
-    rw [Reasoning.Theory.u256_land_comm solcAddrMask (scratch_placeBidHighestBidderWord σ I)]
-    exact hnonzero
-  have rd1564 := rd1564₀
-  have rd1565₀ := evm_run rd1564 with [iszero]
-  have rd1565 := rd1565₀
-  rw [isZero_eq_zero_of_ne hmaskNonzero] at rd1565
-  have rd1571 := evm_run rd1565 with [push2 ⟨1618⟩, jumpiNT (by decide), push1 ⟨6⟩]
-  obtain ⟨_, _, rd1572₀⟩ := rd1571.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1572⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1572⟩
-      (scratch_placeBidHighestBidWord σ I :: ⟨0⟩ :: value :: bidder :: ret :: R)
-      mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [scratch_placeBidHighestBidWord] using! rd1572₀⟩
-  have rd1574 := evm_run rd1572 with [push1 ⟨5⟩]
-  obtain ⟨_, _, rd1575₀⟩ := rd1574.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1575⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1575⟩
-      (scratch_placeBidHighestBidderWord σ I :: scratch_placeBidHighestBidWord σ I ::
-        ⟨0⟩ :: value :: bidder :: ret :: R)
-      mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa [scratch_placeBidHighestBidderWord] using! rd1575₀⟩
-  have rd1587₀ := evm_run rd1575 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and, push0, swap1, dup2]
-  have hmask :
-      UInt256.land (((⟨1⟩ : UInt256).shiftLeft ⟨160⟩).sub ⟨1⟩)
-        (scratch_placeBidHighestBidderWord σ I) =
-        UInt256.land (scratch_placeBidHighestBidderWord σ I) solcAddrMask := by
-    change UInt256.land solcAddrMask (scratch_placeBidHighestBidderWord σ I) =
-      UInt256.land (scratch_placeBidHighestBidderWord σ I) solcAddrMask
-    exact Reasoning.Theory.u256_land_comm solcAddrMask (scratch_placeBidHighestBidderWord σ I)
-  have rd1587 := rd1587₀
-  rw [hmask] at rd1587
-  have rd1588 := evm_run rd1587 with [
-    raw mstore (Cₘ aw1 - Cₘ aw) memKey aw1 (by decide)
-      (by
-        simp [M, aw1, show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-      (by simp [memKey, scratch_placeBidPendingKeyMem, key])
-      (by rfl) (by evm_ov)]
-  have rd1593 := evm_run rd1588 with [
-    push1 ⟨7⟩, push1 ⟨32⟩,
-    raw mstore (Cₘ aw2 - Cₘ aw1) memHash aw2 (by decide)
-      (by
-        simp [M, aw2, show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-      (by
-        rw [show (⟨32⟩ : UInt256).toNat = 32 by native_decide]
-        simp [memHash, scratch_placeBidPendingHashMem, memKey])
-      (by rfl) (by evm_ov),
-    push1 ⟨64⟩, dup2]
-  have hkeyCanon := solcAddrMask_result_canonical
-    (scratch_placeBidHighestBidderWord σ I)
-  have hslot := scratch_placeBidPendingKeccak_any mem key hkeyCanon
-  have rd1597 := evm_run rd1593 with [
-    raw keccak256 (Cₘ aw3 - Cₘ aw2) (scratch_placeBidPendingSlot σ I) aw3 (by decide)
-      (by
-        simp [M, aw3,
-          show (⟨64⟩ : UInt256).toNat = 64 by native_decide])
-      (by simpa [memHash, key, scratch_placeBidPendingSlot] using! hslot) (by rfl) (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd1598₀⟩ := rd1597.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1599⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1599⟩
-      (scratch_placeBidPendingWord σ I :: scratch_placeBidPendingSlot σ I ::
-        ⟨0⟩ :: scratch_placeBidHighestBidWord σ I :: ⟨0⟩ :: value :: bidder :: ret :: R)
-      memHash aw3 rdata σ k' C' := by
-    exact ⟨_, _, by simpa [scratch_placeBidPendingWord, scratch_placeBidPendingSlot,
-      memHash] using! rd1598₀⟩
-  have rd1611 := evm_run rd1599 with [
-    swap1, swap2, swap1, push2 ⟨1612⟩, swap1, dup5, swap1, push2 ⟨2045⟩,
-    jump (by jump_dest)]
-  exact scratch_blindAuctionCheckedAddOverflowRevert rd1611 hover haw3 (by evm_ov)
+  obtain ⟨_, _, r1⟩ := blindAuction_block_1534_taken (by rd_stack)
+    (by exact ba_ne_zero_of_eq_one (ugt_one hlt)) rd
+  obtain ⟨_, _, r2⟩ := blindAuction_block_1551_fallthrough (by rd_stack)
+    (by rw [ba_addrMask, Reasoning.Theory.u256_land_comm]; exact isZero_eq_zero_of_ne hnonzero) r1
+  obtain ⟨_, _, r3⟩ := blindAuction_block_1569 (by rd_stack) r2
+  have hslot := scratch_placeBidPendingKeccak_any mem _
+    (solcAddrMask_result_canonical (scratch_placeBidHighestBidderWord σ I))
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) ((UInt256.ofNat 7).toByteArray.write 0
+      ((UInt256.land solcAddrMask (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+        (fun ac => ac.storage.getD (UInt256.ofNat 5) (⟨0⟩ : UInt256)))).toByteArray.write 0
+        mem (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 32).toNat 32) =
+      scratch_placeBidPendingSlot σ I := by
+    rw [Reasoning.Theory.u256_land_comm]; exact hslot
+  simp only [rd_block, ba_addrMask] at r3
+  rw [hk] at r3
+  exact scratch_blindAuctionCheckedAddOverflowRevert r3 (by exact hover) (by rd_stack)
 
 theorem scratch_blindAuctionRevealX_placeCond_placeBid_true_nonzero_overflow_revert {I}
     {g : Sat256} {s0 : State} {k C : ℕ} {mem : ByteArray} {aw : UInt256}

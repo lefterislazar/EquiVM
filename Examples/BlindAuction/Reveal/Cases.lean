@@ -71,6 +71,7 @@ theorem RevealLoopInv_shape (loopLen : UInt256) (values fakes secrets : List Val
   exact ⟨hi, hlen, hrefund, hvariant, hidxLe⟩
 
 
+open blindAuctionBlocks in
 theorem scratch_revealLoopBody_refundOverflow_from1247_pair {I} {g : Sat256}
     {s0 : State} {k C : ℕ} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
     {σ : AccountMap}
@@ -130,21 +131,11 @@ theorem scratch_revealLoopBody_refundOverflow_from1247_pair {I} {g : Sat256}
       hashBytes hbids hvalues hfakes hsecrets hi hrefund hlen hboundBids hboundValues
       hboundFakes hboundSecrets hvalueLookup hfakeLookup hfakeNorm hsecretLookup hblinded
       hdeposit hhash heq hover
-  have rd1252₀ := evm_run rd with [jumpdest, push1 ⟨1⟩, dup5, add]
-  obtain ⟨_, _, rd1253₀⟩ := rd1252₀.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1253⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1253⟩
-      [deposit, secret, fakeWord, value, slot, i, refund, len, revealEnd, biddingEnd,
-        secretsLen, secretsEnd, fakesLen, fakesEnd, valuesLen, valuesEnd, ⟨276⟩, sel]
-      mem aw rdata σ k' C' := by
-    exact ⟨_, _, by simpa only [hdepositEvm] using! rd1253₀⟩
-  have rd2045 := evm_run rd1253 with [push2 ⟨1262⟩, swap1, dup8, push2 ⟨2045⟩,
-    jump (by jump_dest)]
-  exact ⟨hsrc,
-    scratch_blindAuctionCheckedAddOverflowRevert
-      (a := refund) (b := deposit) (ret := ⟨1262⟩)
-      (R := [secret, fakeWord, value, slot, i, refund, len, revealEnd, biddingEnd,
-        secretsLen, secretsEnd, fakesLen, fakesEnd, valuesLen, valuesEnd, ⟨276⟩, sel])
-      rd2045 hover haw (by simp)⟩
+  have hd : (σ.get? I.codeOwner).option ⟨0⟩
+      (fun ac => ac.storage.getD (slot + UInt256.ofNat 1) ⟨0⟩) = deposit := hdepositEvm
+  obtain ⟨_, _, r1⟩ := blindAuction_block_1247 (by rd_stack) rd
+  simp only [rd_block, hd] at r1
+  exact ⟨hsrc, scratch_blindAuctionCheckedAddOverflowRevert r1 hover (by rd_stack)⟩
 
 
 theorem scratch_revealLoopBody_toPacked_fromElemSlot_cursor {I} {g : Sat256}
@@ -471,6 +462,7 @@ theorem scratch_placeBidPendingHashMem_preserve_fp {mem : ByteArray} {fp key : U
     omega
   exact ⟨hhashRead, hhashSize⟩
 
+open blindAuctionBlocks in
 theorem scratch_blindAuctionRevealX_loopBody_toElemSlot_curLen_concrete {I} {g : Sat256}
     {s0 : State} {k C : ℕ} {mem : ByteArray} {aw : UInt256} {rdata : ByteArray}
     {acc : AccountMap}
@@ -509,97 +501,43 @@ theorem scratch_blindAuctionRevealX_loopBody_toElemSlot_curLen_concrete {I} {g :
         biddingEnd, secretsLen, secretsEnd, fakesLen, fakesEnd, valuesLen, valuesEnd, ⟨276⟩, sel]
       mem3 aw rdata acc k' C' := by
   intro mem1 mem2 mem3
-  have rd' : RD fork blindAuctionBytecode I g s0 ⟨1023⟩
-      [i, refund, len, revealEnd, biddingEnd, secretsLen, secretsEnd, fakesLen, fakesEnd,
-        valuesLen, valuesEnd, ⟨276⟩, sel]
-      mem aw rdata acc k C := by
-    simpa [scratch_revealEvmLoopStack] using rd
-  have rd1027 := evm_run rd' with [
-    caller, push0, swap1, dup2,
-    raw mstore 0 mem1 aw (by decide)
-      (by
-        simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-        rw [haw0]
-        simp)
-      (by rfl) haw0 (by evm_ov)]
-  have rd1033 := evm_run rd1027 with [
-    push1 ⟨4⟩, push1 ⟨32⟩,
-    raw mstore 0 mem2 aw (by decide)
-      (by
-        simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-        rw [haw32]
-        simp)
-      (by rfl) haw32 (by evm_ov),
-    push1 ⟨64⟩, dup2,
-    raw keccak256 0 (revealScratchBidsLengthSlot I) aw (by decide)
-      (by
-        simp [M]
-        rw [show (⟨64⟩ : UInt256).toNat = 64 by native_decide]
-        rw [haw64]
-        simp)
-      (by
-        have hword :
-            UInt256.ofNat (fromByteArrayBigEndian
-              (KEC
-                (((UInt256.toByteArray (⟨4⟩ : UInt256)).write 0
-                  ((UInt256.toByteArray (revealScratchSenderWord I)).write 0 mem 0 32)
-                    32 32).readWithPadding 0 64))) =
-              revealScratchBidsLengthSlot I := by
-          have hdecode := congrArg
-            (fun arr => UInt256.ofNat (fromByteArrayBigEndian arr)) hbaseHash
-          simpa [fromByteArrayBigEndian_toByteArray, u256_ofNat_toNat] using hdecode
-        simpa [mem2, mem1, revealScratchSenderWord] using! hword) haw64
-      (by evm_ov),
-    dup1]
-  obtain ⟨_, _, rd1039₀⟩ := rd1033.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd1039⟩ : ∃ k' C', RD fork blindAuctionBytecode I g s0 ⟨1039⟩
-      [curLen, revealScratchBidsLengthSlot I, ⟨0⟩, i, refund, len, revealEnd, biddingEnd,
-        secretsLen, secretsEnd, fakesLen, fakesEnd, valuesLen, valuesEnd, ⟨276⟩, sel]
-      mem2 aw rdata acc k' C' := by
-    exact ⟨_, _, by simpa only [hlenLoad] using! rd1039₀⟩
-  have hlt : UInt256.lt i curLen = ⟨1⟩ := ult_one hbound
-  have rd1047₀ := evm_run rd1039 with [dup4, swap1, dup2, lt]
-  have rd1047 := rd1047₀
-  rw [hlt] at rd1047
-  have rd1054 := evm_run rd1047 with [
-    push2 ⟨1054⟩, jumpiT one_ne_zero_uint (by jump_dest), jumpdest]
-  have rd1062 := evm_run rd1054 with [
-    swap1, push0,
-    raw mstore 0 mem3 aw (by decide)
-      (by
-        simp [M, show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-        rw [haw0]
-        simp)
-      (by rfl) haw0 (by evm_ov),
-    push1 ⟨32⟩, push0,
-    raw keccak256 0
-      (uInt256OfByteArray (KEC (UInt256.toByteArray (revealScratchBidsLengthSlot I))))
-      aw (by decide)
-      (by
-        simp [M]
-        rw [show (⟨32⟩ : UInt256).toNat = 32 by native_decide]
-        rw [haw0]
-        simp)
-      (by simpa [mem3, mem2, mem1, revealScratchSenderWord] using! hdataHash) haw0
-      (by evm_ov)]
+  have hk : keccakWord ⟨0⟩ (UInt256.ofNat 64) ((UInt256.ofNat 4).toByteArray.write 0 ((UInt256.ofNat I.source.val).toByteArray.write 0 mem
+      (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 32).toNat 32) = revealScratchBidsLengthSlot I := by
+    have hword :
+        UInt256.ofNat (fromByteArrayBigEndian
+          (KEC
+            (((UInt256.toByteArray (⟨4⟩ : UInt256)).write 0
+              ((UInt256.toByteArray (revealScratchSenderWord I)).write 0 mem 0 32)
+                32 32).readWithPadding 0 64))) =
+          revealScratchBidsLengthSlot I := by
+      have hdecode := congrArg
+        (fun arr => UInt256.ofNat (fromByteArrayBigEndian arr)) hbaseHash
+      simpa [fromByteArrayBigEndian_toByteArray, u256_ofNat_toNat] using hdecode
+    exact hword
+  obtain ⟨_, _, r1⟩ := blindAuction_block_1023_taken (by rd_stack)
+    (by rw [hk, hlenLoad]; exact ba_ne_zero_of_eq_one (ult_one hbound)) rd
+  simp only [rd_block, hk] at r1
+  have r2 := blindAuction_seg_1054_1069 (by rd_stack) r1
+  have hd : keccakWord ⟨0⟩ (UInt256.ofNat 32)
+      ((revealScratchBidsLengthSlot I).toByteArray.write 0 ((UInt256.ofNat 4).toByteArray.write 0 ((UInt256.ofNat I.source.val).toByteArray.write 0 mem
+      (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 32).toNat 32) (⟨0⟩ : UInt256).toNat 32) =
+      uInt256OfByteArray (KEC (UInt256.toByteArray (revealScratchBidsLengthSlot I))) := hdataHash
   have hslot :
-      UInt256.mul ⟨2⟩ i +
+      UInt256.mul (UInt256.ofNat 2) i +
           uInt256OfByteArray (KEC (UInt256.toByteArray (revealScratchBidsLengthSlot I))) =
         bidsElemSlot (.address I.source) (.int (Int.ofNat i.toNat)) := by
-    have hmul : UInt256.mul ⟨2⟩ i = UInt256.mul i ⟨2⟩ := by
+    have hmul : UInt256.mul (UInt256.ofNat 2) i = UInt256.mul i ⟨2⟩ := by
       apply u256_inj
-      show ((⟨2⟩ : UInt256).val * i.val).val = (i.val * (⟨2⟩ : UInt256).val).val
-      rw [Fin.val_mul, Fin.val_mul, Nat.mul_comm]
-    rw [hmul]
-    rw [u256_add_comm]
+      show ((UInt256.ofNat 2).val * i.val).val = (i.val * (⟨2⟩ : UInt256).val).val
+      rw [Fin.val_mul, Fin.val_mul, Nat.mul_comm]; rfl
+    rw [hmul, u256_add_comm]
     exact scratch_revealBidsElemSlot_eq I i
-  have rd1069 := evm_run rd1062 with [swap1, push1 ⟨2⟩, mul, add, swap1, pop]
-  have hpc1069 :
-      (⟨1054⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + UInt256.ofNat 2 + ⟨1⟩ +
-          ⟨1⟩ + ⟨1⟩ + UInt256.ofNat 2 + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ + ⟨1⟩ :
-          UInt256) = ⟨1069⟩ := by
-    native_decide
-  exact ⟨_, _, by simpa [hslot, hpc1069] using rd1069⟩
+  have e0 : M aw ⟨0⟩ ⟨32⟩ = aw := haw0
+  have e0' : M aw ⟨0⟩ (UInt256.ofNat 32) = aw := haw0
+  have e32 : M aw (UInt256.ofNat 32) ⟨32⟩ = aw := haw32
+  have e64 : M aw ⟨0⟩ (UInt256.ofNat 64) = aw := haw64
+  simp only [rd_block, hd, hslot, e0, e0', e32, e64] at r2
+  exact ⟨_, _, r2⟩
 
 theorem scratch_blindAuctionDecode_reveal_fakes_slt {I : ExecutionEnv} {callargs : Store}
     {values fakes secrets : List Value} {i : UInt256} {word : Nat}
@@ -657,7 +595,7 @@ theorem scratch_blindAuctionDecode_reveal_fakes_slt {I : ExecutionEnv} {callargs
     rfl
   change UInt256.slt (UInt256.sub (start + ⟨32⟩) start) ⟨32⟩ = ⟨0⟩
   rw [hsubEq]
-  native_decide
+  decide
 
 theorem scratch_blindAuctionDecode_reveal_fakes_word_toNat {I : ExecutionEnv}
     {callargs : Store} {values fakes secrets : List Value} {i : UInt256} {word : Nat}

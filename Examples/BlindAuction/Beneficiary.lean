@@ -42,6 +42,7 @@ theorem blindAuctionBeneficiaryBodyReturns (evm : EVM.State) (locals : Store)
         (hty := hty) (hloc := blindAuctionConfig_storage_beneficiary),
         storageLocLoad_address_offset0])
 
+open blindAuctionBlocks in
 theorem blindAuctionX_beneficiary {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -49,46 +50,27 @@ theorem blindAuctionX_beneficiary {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (beneficiaryReturnWord σ I)) := by
-  obtain ⟨_, _, rd278⟩ := hreach
-  have rd289 := evm_run rd278 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨289⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest)]
-  have rd292 := evm_run rd289 with [jumpdest, pop, push0]
-  obtain ⟨_, _, rd293₀⟩ := rd292.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd293⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ g A I) ⟨293⟩
-        [beneficiaryWord σ I, blindAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [beneficiaryWord, initState] using! rd293₀⟩
-  have rd308 := evm_run rd293 with [
-    push2 ⟨308⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeAddress308
-    (val := UInt256.land solcAddrMask (beneficiaryWord σ I)) (ret := ⟨308⟩)
-    (R := [blindAuctionSelWord I]) rd308 (by simp only [List.length_singleton]; omega)
-  have hval : UInt256.land solcAddrMask (beneficiaryWord σ I) =
-      UInt256.land (beneficiaryWord σ I) solcAddrMask :=
-    Reasoning.Theory.u256_land_comm solcAddrMask (beneficiaryWord σ I)
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := blindAuction_block_278_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuction_block_289 (by rd_stack) r1
+  have r3 := blindAuctionReturnAddress r2 (by simp)
   have hclean : UInt256.land (UInt256.land solcAddrMask (beneficiaryWord σ I)) solcAddrMask =
       beneficiaryReturnWord σ I := by
-    rw [hval]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (beneficiaryWord σ I))
-  have hret := blindAuctionReturnOneWord206 (R := [⟨308⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [beneficiaryReturnWord, hclean] using hret
+    rw [u256_land_comm solcAddrMask (beneficiaryWord σ I)]
+    exact solcAddrMask_clean (solcAddrMask_result_canonical _)
+  simp only [ba_addrMask] at r3
+  exact hclean ▸ r3
 
+open blindAuctionBlocks in
 theorem blindAuctionX_beneficiary_nonpayable {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨278⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd278⟩ := hreach
-  have rd286 := evm_run rd278 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨289⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd286.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_286 (by rd_stack)
+    (blindAuction_block_278_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem blindAuctionBeneficiarySelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x38, 0xaf, 0x3e, 0xed]⟩) :

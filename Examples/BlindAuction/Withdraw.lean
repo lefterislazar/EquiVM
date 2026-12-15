@@ -1,4 +1,5 @@
 import Examples.BlindAuction.Storage
+import Examples.BlindAuction.RuntimeSegments
 import Examples.SimpleAuction.Withdraw
 import Reasoning.ExternalCall
 import Reasoning.SteleBody
@@ -40,12 +41,6 @@ def withdrawAmountStore (amount : UInt256) : Store :=
 def withdrawCallStore (amount : UInt256) (success : Bool) (out : ByteArray) : Store :=
   ((withdrawAmountStore amount).insert "success" (.bool success)).insert "_data" (.bytes out)
 
-def withdrawBaseSlotMem : ByteArray :=
-  (UInt256.toByteArray (⟨7⟩ : UInt256)).write 0 solcFreePtrMem 32 32
-
-def withdrawHashMem (I : ExecutionEnv) : ByteArray :=
-  (UInt256.toByteArray (withdrawSourceWord I)).write 0 withdrawBaseSlotMem 0 32
-
 def withdrawKeyMem (I : ExecutionEnv) : ByteArray :=
   (UInt256.toByteArray (withdrawSourceWord I)).write 0 solcFreePtrMem 0 32
 
@@ -63,20 +58,6 @@ theorem withdrawAmountSlot_spec (I : ExecutionEnv) :
   unfold withdrawAmountSlot pendingReturnsSlot blindAuctionMappingSlot withdrawSenderKey
   rw [show keyValueToWord (.address I.source) = withdrawSourceWord I by
     simpa [withdrawSourceWord] using keyValueToWord_address I.source]
-
-theorem withdrawBaseSlotMem_size : withdrawBaseSlotMem.size = 96 := by
-  unfold withdrawBaseSlotMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [solcFreePtrMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, solcFreePtrMem_size, toByteArray_size]
-  norm_num
-
-theorem withdrawHashMem_size (I : ExecutionEnv) : (withdrawHashMem I).size = 96 := by
-  unfold withdrawHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [withdrawBaseSlotMem_size]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
-    ByteArray.size_extract, withdrawBaseSlotMem_size, toByteArray_size]
-  norm_num
 
 theorem withdrawKeyMem_size (I : ExecutionEnv) : (withdrawKeyMem I).size = 96 := by
   unfold withdrawKeyMem
@@ -105,28 +86,6 @@ theorem withdrawRehashMem_size (I : ExecutionEnv) : (withdrawRehashMem I).size =
     ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract, ByteArray.size_extract,
     ByteArray.size_extract, withdrawRehashKeyMem_size, toByteArray_size]
   norm_num
-
-theorem withdrawBaseSlotMem_read32 :
-    withdrawBaseSlotMem.readWithPadding 32 32 = UInt256.toByteArray (⟨7⟩ : UInt256) := by
-  unfold withdrawBaseSlotMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [solcFreePtrMem_size]; omega)]
-  rw [show (UInt256.toByteArray (⟨7⟩ : UInt256)).extract 0 32 =
-      UInt256.toByteArray (⟨7⟩ : UInt256) from by
-        apply ByteArray.ext
-        rw [ByteArray.data_extract, Array.extract_eq_self_of_le]
-        show (UInt256.toByteArray (⟨7⟩ : UInt256)).data.size ≤ 32
-        rw [show (UInt256.toByteArray (⟨7⟩ : UInt256)).data.size =
-          (UInt256.toByteArray (⟨7⟩ : UInt256)).size from rfl, toByteArray_size]]
-
-theorem withdrawBaseSlotMem_read64 :
-    withdrawBaseSlotMem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
-  unfold withdrawBaseSlotMem
-  rw [write32_read_above _ _ 32 64 (by rw [toByteArray_size])
-    (by rw [solcFreePtrMem_size]; omega)
-    (by omega)
-    (by rw [solcFreePtrMem_size])]
-  exact solcFreePtrMem_read64
 
 theorem withdrawKeyMem_read0 (I : ExecutionEnv) :
     (withdrawKeyMem I).readWithPadding 0 32 =
@@ -252,14 +211,6 @@ theorem withdrawRehashMem_read64 (I : ExecutionEnv) :
     (by rw [withdrawLoadHashMem_size])]
   exact withdrawLoadHashMem_read64 I
 
-theorem withdrawLoadHashMem_mload64 (I : ExecutionEnv) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (withdrawLoadHashMem I).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((withdrawLoadHashMem I).readWithPadding
-         (⟨64⟩ : UInt256).toNat 32))) = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [withdrawLoadHashMem_size]; decide)
-    (withdrawLoadHashMem_read64 I)
-
 theorem withdrawRehashMem_mload64 (I : ExecutionEnv) :
     (if (⟨64⟩ : UInt256).toNat ≥ (withdrawRehashMem I).size then ⟨0⟩
      else UInt256.ofNat
@@ -267,62 +218,6 @@ theorem withdrawRehashMem_mload64 (I : ExecutionEnv) :
          (⟨64⟩ : UInt256).toNat 32))) = ⟨128⟩ :=
   mloadFreePtrValue (by rw [withdrawRehashMem_size]; decide)
     (withdrawRehashMem_read64 I)
-
-set_option maxHeartbeats 2000000 in
-theorem withdrawHashMem_read0_64 (I : ExecutionEnv) :
-    (withdrawHashMem I).readWithPadding 0 64 =
-      UInt256.toByteArray (withdrawSourceWord I) ++ UInt256.toByteArray (⟨7⟩ : UInt256) := by
-  rw [readWithPadding_eq_extract' (withdrawHashMem I) 0 64
-    (by norm_num) (by norm_num) (by rw [withdrawHashMem_size]; omega)]
-  unfold withdrawHashMem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size]) (by rw [withdrawBaseSlotMem_size]; omega)]
-  have hempty : withdrawBaseSlotMem.extract 0 0 = ByteArray.empty := by
-    apply ByteArray.ext
-    rw [ByteArray.data_extract]
-    simp
-  rw [hempty, empty_append]
-  have hfirst :
-      ((UInt256.toByteArray (withdrawSourceWord I) ++ withdrawBaseSlotMem.extract 32
-          withdrawBaseSlotMem.size).extract 0 64) =
-        UInt256.toByteArray (withdrawSourceWord I) ++
-          (withdrawBaseSlotMem.extract 32 withdrawBaseSlotMem.size).extract 0 32 := by
-    rw [extract_append_span (UInt256.toByteArray (withdrawSourceWord I))
-      (withdrawBaseSlotMem.extract 32 withdrawBaseSlotMem.size) 0 64
-      (by omega) (by rw [toByteArray_size]; omega)]
-    rw [show (UInt256.toByteArray (withdrawSourceWord I)).extract 0
-        (UInt256.toByteArray (withdrawSourceWord I)).size =
-        UInt256.toByteArray (withdrawSourceWord I) from by
-          apply ByteArray.ext
-          rw [ByteArray.data_extract, Array.extract_eq_self_of_le]
-          rfl]
-    rw [toByteArray_size]
-  rw [show (UInt256.toByteArray (withdrawSourceWord I)).extract 0 32 =
-      UInt256.toByteArray (withdrawSourceWord I) from by
-        apply ByteArray.ext
-        rw [ByteArray.data_extract, Array.extract_eq_self_of_le]
-        show (UInt256.toByteArray (withdrawSourceWord I)).data.size ≤ 32
-        rw [show (UInt256.toByteArray (withdrawSourceWord I)).data.size =
-          (UInt256.toByteArray (withdrawSourceWord I)).size from rfl, toByteArray_size]]
-  simp only [Nat.zero_add]
-  rw [hfirst]
-  have htail :
-      (withdrawBaseSlotMem.extract 32 withdrawBaseSlotMem.size).extract 0 32 =
-        UInt256.toByteArray (⟨7⟩ : UInt256) := by
-    rw [extract_extract_BA]
-    rw [show 32 + 0 = 32 by norm_num]
-    rw [show min (32 + 32) withdrawBaseSlotMem.size = 64 by
-      rw [withdrawBaseSlotMem_size]; norm_num]
-    rw [← readWithPadding_eq_extract withdrawBaseSlotMem 32
-      (by rw [withdrawBaseSlotMem_size]; omega)]
-    exact withdrawBaseSlotMem_read32
-  rw [htail]
-
-theorem withdrawMappingKeccak (I : ExecutionEnv) :
-    UInt256.ofNat
-        (fromByteArrayBigEndian (KEC ((withdrawHashMem I).readWithPadding 0 64)))
-      = withdrawAmountSlot I := by
-  rw [withdrawHashMem_read0_64, withdrawAmountSlot_spec]
-  exact mappingSlot_single (withdrawSourceWord I) ⟨7⟩
 
 theorem withdrawLoadMappingKeccak (I : ExecutionEnv) :
     UInt256.ofNat
@@ -663,19 +558,18 @@ theorem blindAuctionDecode_withdraw {I : ExecutionEnv} (hsz : 4 ≤ I.calldata.s
   show decodeCalldata [] [] I.calldata = some ∅
   exact decodeCalldata_empty_ok hsz
 
+open blindAuctionBlocks in
 theorem blindAuctionX_withdraw_nonpayable {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨332⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd332⟩ := hreach
-  have rd340 := evm_run rd332 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨343⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd340.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_340 (by rd_stack)
+    (blindAuction_block_332_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
+open blindAuctionBlocks in
 theorem blindAuctionX_withdraw_entry {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -684,44 +578,34 @@ theorem blindAuctionX_withdraw_entry {σ A I} {g : Sat256}
     ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨834⟩ [⟨276⟩, blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd332⟩ := hreach
-  have rd834 := evm_run rd332 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨343⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨276⟩, push2 ⟨834⟩, jump (by jump_dest)]
-  exact ⟨_, _, rd834⟩
+  obtain ⟨_, _, r0⟩ := hreach
+  exact ⟨_, _, blindAuction_block_343 (by rd_stack)
+    (blindAuction_block_332_taken (by rd_stack) (by rw [hwv]; decide) r0)⟩
 
-theorem blindAuctionX_withdraw_loadAmount {σ A I} {g : Sat256}
-    (hwv : I.weiValue = ⟨0⟩)
-    (hreach : ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ g A I) ⟨332⟩ [blindAuctionSelWord I]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
-    ∃ k C, RD fork blindAuctionBytecode I g
-      (initState σ g A I) ⟨850⟩
-      [withdrawAmountWord σ I, ⟨276⟩, blindAuctionSelWord I]
-      (withdrawLoadHashMem I) (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd834⟩ := blindAuctionX_withdraw_entry
-    (σ := σ) (A := A) (I := I) (g := g) hwv hreach
-  have rd849₀ := evm_run rd834 with [
-    jumpdest, caller, push0, swap1, dup2,
-    raw mstore 0 (withdrawKeyMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by
-        change (UInt256.toByteArray (withdrawSourceWord I)).write 0 solcFreePtrMem 0 32 =
-          withdrawKeyMem I
-        rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨7⟩, push1 ⟨32⟩,
-    raw mstore 0 (withdrawLoadHashMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, swap1,
-    raw keccak256 0 (withdrawAmountSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost (withdrawLoadMappingKeccak I) (by decide) (by evm_ov)]
-  obtain ⟨_, _, rd850₀⟩ := rd849₀.sload (by decide) (by evm_ov)
-  exact ⟨_, _, by simpa [withdrawAmountWord, initState] using! rd850₀⟩
+/-- `pendingReturns[msg.sender]` as loaded at pc 834 (key at 0, slot 7 at 32 over the free
+    pointer memory). -/
+theorem withdrawLoadKeccak (I : ExecutionEnv) :
+    keccakWord ⟨0⟩ (UInt256.ofNat 64) ((UInt256.ofNat 7).toByteArray.write 0
+      ((UInt256.ofNat I.source.val).toByteArray.write 0 solcFreePtrMem (⟨0⟩ : UInt256).toNat 32)
+      (UInt256.ofNat 32).toNat 32) = withdrawAmountSlot I :=
+  withdrawLoadMappingKeccak I
 
+theorem withdrawLoadAmount (σ : AccountMap) (I : ExecutionEnv) :
+    (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256) (fun ac => ac.storage.getD
+      (keccakWord (⟨0⟩ : UInt256) (UInt256.ofNat 64) ((UInt256.ofNat 7).toByteArray.write 0
+        ((UInt256.ofNat I.source.val).toByteArray.write 0 solcFreePtrMem (⟨0⟩ : UInt256).toNat 32)
+        (UInt256.ofNat 32).toNat 32)) (⟨0⟩ : UInt256))) = withdrawAmountWord σ I := by
+  rw [withdrawLoadKeccak]; rfl
+
+/-- The memory after the key/slot stores at pc 856, over the one of pc 834. -/
+theorem withdrawRehashMem_eq (I : ExecutionEnv) :
+    (UInt256.ofNat 7).toByteArray.write 0 ((UInt256.ofNat I.source.val).toByteArray.write 0
+      ((UInt256.ofNat 7).toByteArray.write 0
+        ((UInt256.ofNat I.source.val).toByteArray.write 0 solcFreePtrMem (⟨0⟩ : UInt256).toNat 32)
+        (UInt256.ofNat 32).toNat 32) (⟨0⟩ : UInt256).toNat 32) (UInt256.ofNat 32).toNat 32 =
+      withdrawRehashMem I := rfl
+
+open blindAuctionBlocks in
 theorem blindAuctionX_withdraw_zero {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -730,16 +614,14 @@ theorem blindAuctionX_withdraw_zero {σ A I} {g : Sat256}
     (hzero : withdrawAmountWord σ I = ⟨0⟩) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       ByteArray.empty := by
-  obtain ⟨_, _, rd850⟩ := blindAuctionX_withdraw_loadAmount
-    (σ := σ) (A := A) (I := I) (g := g) hwv hreach
-  have rd852₀ := evm_run rd850 with [dup1, iszero]
-  have rd852 := rd852₀
-  rw [hzero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd852
-  have rd884 := evm_run rd852 with [push2 ⟨884⟩, jumpiT one_ne_zero_uint (by jump_dest)]
-  have rd276 := evm_run rd884 with [jumpdest, pop, jump (by jump_dest), jumpdest]
-  exact rd276.stop (by decide) (by evm_ov)
+  obtain ⟨_, _, r0⟩ := blindAuctionX_withdraw_entry (σ := σ) (A := A) (I := I) (g := g) hwv hreach
+  obtain ⟨_, _, r1⟩ := blindAuction_block_834_taken (by rd_stack)
+    (by rw [withdrawLoadAmount, hzero]; decide) r0
+  exact blindAuction_block_276 (by rd_stack)
+    (blindAuction_block_884 (by rd_stack) (by jump_dest) r1)
 
 set_option maxHeartbeats 1000000 in
+open blindAuctionBlocks in
 theorem blindAuctionX_withdraw_toCall {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -756,45 +638,27 @@ theorem blindAuctionX_withdraw_toCall {σ A I} {g : Sat256}
       (withdrawRehashMem I) (UInt256.ofNat 3) ByteArray.empty
       (withdrawZeroMap σ I) k C) ∨
       (I.perm = false ∧ RDstatic fork blindAuctionBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd850⟩ := blindAuctionX_withdraw_loadAmount
-    (σ := σ) (A := A) (I := I) (g := g) hwv hreach
-  have hnez : UInt256.isZero (withdrawAmountWord σ I) = ⟨0⟩ :=
-    isZero_eq_zero_of_ne hpos
-  have rd852₀ := evm_run rd850 with [dup1, iszero]
-  have rd852 := rd852₀
-  rw [hnez] at rd852
-  have rd873₀ := evm_run rd852 with [
-    push2 ⟨884⟩, jumpiNT (by decide),
-    caller, push0, dup2, dup2,
-    raw mstore 0 (withdrawRehashKeyMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨7⟩, push1 ⟨32⟩,
-    raw mstore 0 (withdrawRehashMem I) (UInt256.ofNat 3) (by decide)
-      mem_cost
-      (by rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, dup1, dup3,
-    raw keccak256 0 (withdrawAmountSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost (withdrawRehashMappingKeccak I) (by decide) (by evm_ov),
-    dup3, swap1]
+  obtain ⟨_, _, r0⟩ := blindAuctionX_withdraw_entry (σ := σ) (A := A) (I := I) (g := g) hwv hreach
+  obtain ⟨_, _, r1⟩ := blindAuction_block_834_fallthrough (by rd_stack)
+    (by rw [withdrawLoadAmount]; exact isZero_eq_zero_of_ne hpos) r0
+  simp only [rd_block, withdrawLoadAmount] at r1
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd873₀.sstoreStatic (by simpa using hperm) (by decide) (by evm_ov)⟩
+  · have hpf : I.perm = false := by simpa using hperm
+    have r2 := blindAuction_seg_856_873 (by rd_stack) r1
+    exact Or.inr ⟨hpf, r2.sstoreStatic hpf
+      ((Examples.BlindAuction.Bytecode.decodes_code (t := 834) rfl).drop 31 873 rfl).head
+      (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd874₀⟩ := rd873₀.sstore hperm (by decide) (by evm_ov)
-  have rd765₀ := evm_run rd874₀ with [
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (withdrawRehashMem_mload64 I) (by decide) (by evm_ov),
-    swap1, swap2, swap1, dup4, swap1, push2 ⟨754⟩, jump (by jump_dest),
-    jumpdest, push0, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (withdrawRehashMem_mload64 I) (by decide) (by evm_ov),
-    dup1, dup4, sub, dup2, dup6, dup8]
-  obtain ⟨gasArg, rd766⟩ := rd765₀.gas (by decide) (by evm_ov)
-  exact ⟨gasArg, _, _, by simpa [withdrawZeroMap] using! rd766⟩
+  obtain ⟨_, _, r2⟩ := blindAuction_block_856 (by rd_stack) hperm r1
+  simp only [rd_block, withdrawRehashMem_eq] at r2
+  have hm : memLoad (UInt256.ofNat 64) (withdrawRehashMem I) = ⟨128⟩ :=
+    withdrawRehashMem_mload64 I
+  erw [show keccakWord ⟨0⟩ (UInt256.ofNat 64) (withdrawRehashMem I) = withdrawAmountSlot I
+    from withdrawRehashMappingKeccak I, hm] at r2
+  have r3 := blindAuction_block_754 (by rd_stack) r2
+  simp only [rd_block, hm] at r3
+  exact ⟨_, _, _, r3.baCast rfl rfl (by decide) rfl⟩
 
 set_option maxHeartbeats 1000000 in
 theorem blindAuctionX_withdraw_callMade {σ A I} {g : Sat256}
@@ -826,7 +690,8 @@ theorem blindAuctionX_withdraw_callMade {σ A I} {g : Sat256}
     (σ := σ) (A := A) (I := I) (g := g)
     hwv hreach hpos)
   obtain ⟨σ', z, o, A_in, callGas, k', C', hΘ, rd767₀, hosz⟩ :=
-    rd766.callValueMade (by decide) hperm hbalance hdepth (by evm_ov)
+    rd766.callValueMade
+      ((Examples.BlindAuction.Bytecode.decodes_code (t := 754) rfl).drop 11 766 rfl).head hperm hbalance hdepth (by evm_ov)
   have hmin : (min (⟨0⟩ : UInt256) (UInt256.ofNat o.size)).toNat = 0 := by
     have hle : (⟨0⟩ : UInt256) ≤ UInt256.ofNat o.size := by
       show (0 : Nat) ≤ (UInt256.ofNat o.size).val.val
@@ -872,7 +737,8 @@ theorem blindAuctionX_withdraw_callDepth {σ A I} {g : Sat256}
   obtain ⟨gasArg, _, _, rd766⟩ := permSplit_true hperm (blindAuctionX_withdraw_toCall
     (σ := σ) (A := A) (I := I) (g := g)
     hwv hreach hpos)
-  obtain ⟨k', C', rd767₀⟩ := rd766.callValueDepthLimit hperm (by decide) hdepth (by evm_ov)
+  obtain ⟨k', C', rd767₀⟩ := rd766.callValueDepthLimit hperm
+    ((Examples.BlindAuction.Bytecode.decodes_code (t := 754) rfl).drop 11 766 rfl).head hdepth (by evm_ov)
   have hmin : (min (⟨0⟩ : UInt256) (UInt256.ofNat ByteArray.empty.size)).toNat = 0 := by
     decide
   have haw : UInt256.ofNat
@@ -903,7 +769,7 @@ theorem blindAuctionX_withdraw_callInsufficient {σ A I} {g : Sat256}
     hwv hreach hpos)
   obtain ⟨k', C', rd767₀⟩ :=
     RD.callValueInsufficientBalance rd766 hperm
-      (by decide) hbalance hdepth (by evm_ov)
+      ((Examples.BlindAuction.Bytecode.decodes_code (t := 754) rfl).drop 11 766 rfl).head hbalance hdepth (by evm_ov)
   have hmin : (min (⟨0⟩ : UInt256) (UInt256.ofNat ByteArray.empty.size)).toNat = 0 := by
     decide
   have haw : UInt256.ofNat
@@ -914,119 +780,6 @@ theorem blindAuctionX_withdraw_callInsufficient {σ A I} {g : Sat256}
   rw [hmin, byteArray_write_len_zero, haw] at rd767₀
   exact ⟨k', C', by simpa [withdrawZeroMap, initState] using! rd767₀⟩
 
-theorem blindAuctionX_withdraw_postCallEmpty_toBranch {σ A I} {g : Sat256}
-    {acc : AccountMap}
-    {mem : ByteArray} {aw : UInt256} {k C : ℕ} {z amount sender : UInt256}
-    (rd : RD fork blindAuctionBytecode I g (initState σ g A I) ⟨767⟩
-      [z, ⟨128⟩, amount, sender, ⟨0⟩, amount, ⟨276⟩, blindAuctionSelWord I]
-      mem aw ByteArray.empty acc k C) :
-    ∃ k' C', RD fork blindAuctionBytecode I g (initState σ g A I) ⟨822⟩
-      [z, amount, ⟨276⟩, blindAuctionSelWord I] mem aw ByteArray.empty acc k' C' := by
-  refine ⟨_, _, evm_run rd with [
-    swap3, pop, pop, pop,
-    returndatasize, dup1, push0, dup2, eq, push2 ⟨812⟩,
-    jumpiT (by decide) (by jump_dest),
-    jumpdest, push1 ⟨96⟩, swap2, pop,
-    jumpdest, pop, pop, swap1, pop]⟩
-
-set_option maxHeartbeats 1000000 in
-theorem blindAuctionX_withdraw_postCallNonempty_toBranch {σ A I} {g : Sat256}
-    {acc : AccountMap}
-    {mem : ByteArray} {k C : ℕ} {z amount sender : UInt256} {o : ByteArray}
-    (rd : RD fork blindAuctionBytecode I g (initState σ g A I) ⟨767⟩
-      [z, ⟨128⟩, amount, sender, ⟨0⟩, amount, ⟨276⟩, blindAuctionSelWord I]
-      mem (UInt256.ofNat 3) o acc k C)
-    (hfp : (if (⟨64⟩ : UInt256).toNat ≥ mem.size then ⟨0⟩
-        else UInt256.ofNat
-          (fromByteArrayBigEndian (mem.readWithPadding (⟨64⟩ : UInt256).toNat 32))) =
-        ⟨128⟩)
-    (ho0 : o.size ≠ 0) (hosz : o.size < UInt256.size) :
-    ∃ mem' aw' k' C', RD fork blindAuctionBytecode I g (initState σ g A I) ⟨822⟩
-      [z, amount, ⟨276⟩, blindAuctionSelWord I] mem' aw' o acc k' C' := by
-  let rdsz : UInt256 := UInt256.ofNat o.size
-  have hrdsz_toNat : rdsz.toNat = o.size := by
-    simpa [rdsz] using UInt256.toNat_ofNat_of_lt hosz
-  have hrdsz_ne : rdsz ≠ ⟨0⟩ := by
-    intro h
-    have hnat : rdsz.toNat = 0 := by rw [h]; rfl
-    exact ho0 (by rwa [hrdsz_toNat] at hnat)
-  have heq0 : UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ := u256_eq_of_ne hrdsz_ne
-  have rd776₀ := evm_run rd with [swap3, pop, pop, pop, returndatasize, dup1, push0, dup2, eq]
-  have rd776 := rd776₀
-  change UInt256.eq rdsz (⟨0⟩ : UInt256) = ⟨0⟩ at heq0
-  rw [show UInt256.ofNat o.size = rdsz from rfl, heq0] at rd776
-  have rd780 := evm_run rd776 with [push2 ⟨812⟩, jumpiNT (by decide)]
-  let rounded : UInt256 := UInt256.land (UInt256.add rdsz ⟨63⟩) (UInt256.lnot ⟨31⟩)
-  let mem2 : ByteArray := (UInt256.toByteArray (UInt256.add ⟨128⟩ rounded)).write 0 mem 64 32
-  have rd798 := evm_run rd780 with [
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost hfp (by decide) (by evm_ov),
-    swap2, pop, push1 ⟨31⟩, not, push1 ⟨63⟩, returndatasize, add, and, dup3, add,
-    push1 ⟨64⟩,
-    raw mstore 0 mem2 (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov)]
-  let mem3 : ByteArray := (UInt256.toByteArray rdsz).write 0 mem2 128 32
-  have rd801 := evm_run rd798 with [
-    returndatasize, dup3,
-    raw mstore (Cₘ (UInt256.ofNat 5) - Cₘ (UInt256.ofNat 3))
-      mem3 (UInt256.ofNat 5) (by decide)
-      (by
-        simp [M]
-        decide)
-      (by rfl) (by decide) (by evm_ov)]
-  have rd807 := evm_run rd801 with [returndatasize, push0, push1 ⟨32⟩, dup5, add]
-  let copyDest : UInt256 := (⟨128⟩ : UInt256) + ⟨32⟩
-  let copyLen : UInt256 := UInt256.ofNat o.size
-  have hcopyDest_toNat : copyDest.toNat = 160 := by
-    decide
-  have hcopyLen_toNat : copyLen.toNat = o.size := by
-    simpa [copyLen] using UInt256.toNat_ofNat_of_lt hosz
-  let mem4 : ByteArray := o.write 0 mem3 copyDest.toNat copyLen.toNat
-  have haw4 :
-      UInt256.ofNat (MachineState.M (UInt256.ofNat 5).toNat copyDest.toNat copyLen.toNat) =
-        SimpleAuction.withdrawReturnDataActiveWords o := by
-    simp [SimpleAuction.withdrawReturnDataActiveWords, copyDest, copyLen, hcopyDest_toNat,
-      hcopyLen_toNat]
-  have rd808 := RD.returndatacopy
-    (Cₘ (SimpleAuction.withdrawReturnDataActiveWords o) - Cₘ (UInt256.ofNat 5))
-    mem4
-    (SimpleAuction.withdrawReturnDataActiveWords o)
-    rd807 (by decide)
-    (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl, hcopyLen_toNat]; omega)
-    (by
-      simp [M, copyDest, copyLen,
-        SimpleAuction.withdrawReturnDataActiveWords, hcopyDest_toNat, hcopyLen_toNat])
-    (by rfl)
-    haw4
-    (by evm_ov)
-  have rd817 := evm_run rd808 with [push2 ⟨817⟩, jump (by jump_dest), jumpdest]
-  exact ⟨_, _, _, _, evm_run rd817 with [pop, pop, swap1, pop]⟩
-
-theorem blindAuctionX_withdraw_requireSuccess_return {σ A I} {g : Sat256}
-    {acc : AccountMap}
-    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {k C : ℕ} {amount : UInt256}
-    (rd : RD fork blindAuctionBytecode I g (initState σ g A I) ⟨822⟩
-      [⟨1⟩, amount, ⟨276⟩, blindAuctionSelWord I]
-      mem aw rdata acc k C) :
-    RDret fork blindAuctionBytecode g (initState σ g A I) acc ByteArray.empty := by
-  have rd276 := evm_run rd with [
-    dup1, push2 ⟨830⟩, jumpiT (by decide) (by jump_dest),
-    jumpdest, pop, pop, jump (by jump_dest), jumpdest]
-  exact rd276.stop (by decide) (by evm_ov)
-
-theorem blindAuctionX_withdraw_requireSuccess_revert {σ A I} {g : Sat256}
-    {acc : AccountMap}
-    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {k C : ℕ} {amount : UInt256}
-    (rd : RD fork blindAuctionBytecode I g (initState σ g A I) ⟨822⟩
-      [⟨0⟩, amount, ⟨276⟩, blindAuctionSelWord I]
-      mem aw rdata acc k C) :
-    RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  have rd827 := evm_run rd with [dup1, push2 ⟨830⟩, jumpiNT (by decide), push0, push0]
-  exact RD.rev _ rd827 (by decide)
-    (by rfl)
-    (by evm_ov)
-
 theorem blindAuctionX_withdraw_afterCall_revert {σ A I} {g : Sat256}
     {acc : AccountMap} {o : ByteArray} {k C : ℕ}
     {amount : UInt256}
@@ -1036,18 +789,7 @@ theorem blindAuctionX_withdraw_afterCall_revert {σ A I} {g : Sat256}
       (withdrawRehashMem I) (UInt256.ofNat 3) o acc k C)
     (hosz : o.size < UInt256.size) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  by_cases ho : o.size = 0
-  · have hoempty : o = ByteArray.empty := byteArray_eq_empty_of_size_eq_zero o ho
-    subst o
-    obtain ⟨_, _, rd822⟩ :=
-      blindAuctionX_withdraw_postCallEmpty_toBranch
-        (σ := σ) (A := A) (I := I) (g := g) rd
-    exact blindAuctionX_withdraw_requireSuccess_revert rd822
-  · obtain ⟨_, _, _, _, rd822⟩ :=
-      blindAuctionX_withdraw_postCallNonempty_toBranch
-        (σ := σ) (A := A) (I := I) (g := g) rd
-        (withdrawRehashMem_mload64 I) ho hosz
-    exact blindAuctionX_withdraw_requireSuccess_revert rd822
+  exact (blindAuctionAfterCall rd hosz).2 rfl
 
 theorem blindAuctionX_withdraw_afterCall_return {σ A I} {g : Sat256}
     {acc : AccountMap} {o : ByteArray} {k C : ℕ}
@@ -1058,18 +800,7 @@ theorem blindAuctionX_withdraw_afterCall_return {σ A I} {g : Sat256}
       (withdrawRehashMem I) (UInt256.ofNat 3) o acc k C)
     (hosz : o.size < UInt256.size) :
     RDret fork blindAuctionBytecode g (initState σ g A I) acc ByteArray.empty := by
-  by_cases ho : o.size = 0
-  · have hoempty : o = ByteArray.empty := byteArray_eq_empty_of_size_eq_zero o ho
-    subst o
-    obtain ⟨_, _, rd822⟩ :=
-      blindAuctionX_withdraw_postCallEmpty_toBranch
-        (σ := σ) (A := A) (I := I) (g := g) rd
-    exact blindAuctionX_withdraw_requireSuccess_return rd822
-  · obtain ⟨_, _, _, _, rd822⟩ :=
-      blindAuctionX_withdraw_postCallNonempty_toBranch
-        (σ := σ) (A := A) (I := I) (g := g) rd
-        (withdrawRehashMem_mload64 I) ho hosz
-    exact blindAuctionX_withdraw_requireSuccess_return rd822
+  exact (blindAuctionAfterCall rd hosz).1 (by decide)
 
 theorem blindAuctionX_withdraw_callDepth_revert {σ A I} {g : Sat256}
     (hperm : I.perm = true) (hwv : I.weiValue = ⟨0⟩)
@@ -1081,10 +812,7 @@ theorem blindAuctionX_withdraw_callDepth_revert {σ A I} {g : Sat256}
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd767⟩ :=
     blindAuctionX_withdraw_callDepth (g := g) hperm hwv hreach hpos hdepth
-  obtain ⟨_, _, rd822⟩ :=
-    blindAuctionX_withdraw_postCallEmpty_toBranch
-      (σ := σ) (A := A) (I := I) (g := g) rd767
-  exact blindAuctionX_withdraw_requireSuccess_revert rd822
+  exact (blindAuctionAfterCall rd767 (by decide)).2 rfl
 
 theorem blindAuctionX_withdraw_callInsufficient_revert {σ A I} {g : Sat256}
     (hperm : I.perm = true) (hwv : I.weiValue = ⟨0⟩)
@@ -1098,10 +826,7 @@ theorem blindAuctionX_withdraw_callInsufficient_revert {σ A I} {g : Sat256}
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd767⟩ :=
     blindAuctionX_withdraw_callInsufficient (g := g) hperm hwv hreach hpos hbalance hdepth
-  obtain ⟨_, _, rd822⟩ :=
-    blindAuctionX_withdraw_postCallEmpty_toBranch
-      (σ := σ) (A := A) (I := I) (g := g) rd767
-  exact blindAuctionX_withdraw_requireSuccess_revert rd822
+  exact (blindAuctionAfterCall rd767 (by decide)).2 rfl
 
 theorem blindAuctionWithdrawBodyReverts_nonpayable {evm : EVM.State} {locals : Store}
     (h : evm.executionEnv.weiValue ≠ ⟨0⟩) :
@@ -1148,7 +873,9 @@ theorem blindAuctionWithdrawBodyCore {σ A I}
           (by simpa [evmS, initState] using hwv) hamountS hzeroS
       exact (blindAuctionX_withdraw_zero (g := Sat256.ofUInt256 g) hwv hreach hzero)
         |>.reEquivExecution hcode hd hdec hbody
-          (returnEquiv.fallthrough rfl rfl (by native_decide))
+          (returnEquiv.fallthrough rfl rfl (by
+            simp [withdrawTransition, encodeReturnValues?, encodeABIValues?,
+              encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
     · have hnonzero : withdrawAmountWord σ I ≠ ⟨0⟩ := hzero
       have hposS : withdrawAmountWord σ I ≠ ⟨0⟩ := hnonzero
       let evmS := initState σ (Sat256.ofUInt256 g) A I
@@ -1292,7 +1019,9 @@ theorem blindAuctionWithdrawBodyCore {σ A I}
                 (by simpa using rd767) houtsz
             exact hret.reEquivExecutionGen hcode hd hdec hbody
               (by simp [evmSCall])
-              (returnEquiv.fallthrough rfl rfl (by native_decide))
+              (returnEquiv.fallthrough rfl rfl (by
+            simp [withdrawTransition, encodeReturnValues?, encodeABIValues?,
+              encodeABIValuesFrom?, abiTupleHeadSize?]; rfl))
         · let evmSFail : EVM.State :=
             { evmSZero with
               substate := (Ethereum.EVM.callSubstate fork evmSZero.accountMap

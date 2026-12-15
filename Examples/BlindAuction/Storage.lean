@@ -26,19 +26,5 @@ def blindAuctionSetAddressWord (old addr : UInt256) : UInt256 :=
   UInt256.lor (UInt256.land old (UInt256.lnot solcAddrMask)) (UInt256.land addr solcAddrMask)
 
 
-theorem blindAuctionSetAddressWord_eq (old addr : UInt256)
-    (hcanon : addr.toNat < EVM.addressModulus) :
-    blindAuctionSetAddressWord old addr =
-      UInt256.ofNat (addr.toNat + (old.toNat / 2 ^ 160) * 2 ^ 160) := by
-  simpa [blindAuctionSetAddressWord, setAddressOffset0Word] using
-    setAddressOffset0Word_eq old addr hcanon
-
-theorem blindAuctionSetAddressWord_toNat (old addr : UInt256)
-    (hcanon : addr.toNat < EVM.addressModulus) :
-    (blindAuctionSetAddressWord old addr).toNat =
-      addr.toNat + (old.toNat / 2 ^ 160) * 2 ^ 160 := by
-  simpa [blindAuctionSetAddressWord, setAddressOffset0Word] using
-    setAddressOffset0Word_toNat old addr hcanon
-
 
 end BlindAuction

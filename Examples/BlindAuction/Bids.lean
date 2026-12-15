@@ -18,10 +18,6 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 namespace BlindAuction
 
-theorem bidsSubRet64_toNat :
-    (UInt256.sub ((⟨64⟩ : UInt256) + ⟨128⟩) ⟨128⟩).toNat = 64 := by
-  decide
-
 end BlindAuction
 
 end
@@ -349,25 +345,6 @@ theorem bidsBaseSlotMem_read64 :
       (by rw [solcFreePtrMem_size]),
     solcFreePtrMem_read64]
 
-theorem bidsHashMem_read0 (a : UInt256) :
-    (bidsHashMem a).readWithPadding 0 32 = UInt256.toByteArray a := by
-  unfold bidsHashMem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size]) (by omega),
-    show (UInt256.toByteArray a).extract 0 32 = UInt256.toByteArray a from by
-      apply ByteArray.ext
-      rw [ByteArray.data_extract]
-      exact Array.extract_eq_self_of_le (by
-        change (UInt256.toByteArray a).size ≤ 32
-        rw [toByteArray_size])]
-
-theorem bidsHashMem_read32 (a : UInt256) :
-    (bidsHashMem a).readWithPadding 32 32 = UInt256.toByteArray (⟨4⟩ : UInt256) := by
-  unfold bidsHashMem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size])
-      (by rw [bidsBaseSlotMem_size]; omega) (by omega)
-      (by rw [bidsBaseSlotMem_size]; omega),
-    bidsBaseSlotMem_read32]
-
 theorem bidsHashMem_read64 (a : UInt256) :
     (bidsHashMem a).readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩ := by
   unfold bidsHashMem
@@ -418,14 +395,6 @@ theorem bidsHashMem_read0_64 (a : UInt256) :
       (by rw [bidsBaseSlotMem_size]; omega)]
     exact bidsBaseSlotMem_read32
   rw [htail]
-
-theorem bidsHashMem_mload64 (a : UInt256) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (bidsHashMem a).size then ⟨0⟩
-     else UInt256.ofNat
-       (fromByteArrayBigEndian ((bidsHashMem a).readWithPadding (⟨64⟩ : UInt256).toNat 32)))
-      = ⟨128⟩ :=
-  mloadFreePtrValue (by rw [bidsHashMem_size]; decide)
-    (bidsHashMem_read64 a)
 
 theorem bidsMappingBaseKeccak (I : ExecutionEnv)
     (hcanon : (bidsAddressWord I).toNat < EVM.addressModulus) :
@@ -652,18 +621,18 @@ theorem blindAuctionDecode_bids_none_huge {I : ExecutionEnv}
   simpa [addr, uint256, abiUInt256] using!
     decodeCalldata_addr_uint256_none_huge (cd := I.calldata) (x := "a") (y := "i") hbig
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_callvalue_ne {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨158⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C)
     (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd158⟩ := hreach
-  exact evm_run rd158 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨169⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_166 (by rd_stack)
+    (blindAuction_block_158_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_toDecoder {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -672,13 +641,11 @@ theorem blindAuctionBidsX_toDecoder {σ A I} {g : Sat256}
     ∃ k C, RD fork blindAuctionBytecode I g (initState σ g A I) ⟨1660⟩
       [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨184⟩, ⟨189⟩, blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd158⟩ := hreach
-  exact ⟨_, _, evm_run rd158 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨169⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨189⟩, push2 ⟨184⟩, calldatasize, push1 ⟨4⟩,
-    push2 ⟨1660⟩, jump (by jump_dest) ]⟩
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := blindAuction_block_158_taken (by rd_stack) (by rw [hwv]; decide) r0
+  exact ⟨_, _, blindAuction_block_169 (by rd_stack) r1⟩
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_decoded {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsz68 : 68 ≤ I.calldata.size)
     (hsize : I.calldata.size < UInt256.size) (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -700,21 +667,14 @@ theorem blindAuctionBidsX_decoded {σ A I} {g : Sat256}
           (uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
           (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨1⟩ := by
     simpa [bidsAddressWord, calldataWord, solcAddrMask] using! hclean
-  obtain ⟨_, _, rd1660⟩ := blindAuctionBidsX_toDecoder
-    (σ := σ) (A := A) (g := g) hwv hreach
-  have rd1700 := evm_run rd1660 with [
-      jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-      push2 ⟨1677⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-      jumpdest, dup3, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-      dup2, and, dup2, eq, push2 ⟨1699⟩, jumpiT (by rw [hclean']; decide) (by jump_dest),
-      jumpdest ]
-  have rd1701 := RD.swap5 rd1700 (by decide) (by evm_ov)
-  exact ⟨_, _, by
-    simpa [bidsAddressWord, bidsIndexWord, calldataWord] using! evm_run rd1701 with [
-      push1 ⟨32⟩, swap4, swap1, swap4, add, calldataload,
-      swap4, pop, pop, pop, jump (by jump_dest),
-      jumpdest, push2 ⟨510⟩, jump (by jump_dest) ]⟩
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_toDecoder (σ := σ) (A := A) (g := g) hwv hreach
+  have r1 := blindAuction_block_1660_taken (by rd_stack) (by erw [hslt]; decide) r0
+  have r2 := blindAuction_block_1677_taken (by rd_stack) (by erw [hclean']; decide) r1
+  have r3 := blindAuction_block_184 (by rd_stack) (blindAuction_block_1699 (by rd_stack)
+    (by jump_dest) r2)
+  exact ⟨_, _, r3.baCast (by simp only [rd_block]; rfl) rfl rfl rfl⟩
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_decodeRevert_short {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsz4 : 4 ≤ I.calldata.size)
     (hsize : I.calldata.size < UInt256.size) (hshort : I.calldata.size < 68)
@@ -724,13 +684,11 @@ theorem blindAuctionBidsX_decodeRevert_short {σ A I} {g : Sat256}
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
   have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
     solcDecodeLenCheckShort_4_64 hsz4 hshort hsize
-  obtain ⟨_, _, rd1660⟩ := blindAuctionBidsX_toDecoder
-    (σ := σ) (A := A) (g := g) hwv hreach
-  exact evm_run rd1660 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1677⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_toDecoder (σ := σ) (A := A) (g := g) hwv hreach
+  exact blindAuction_block_1674 (by rd_stack)
+    (blindAuction_block_1660_fallthrough (by rd_stack) (by erw [hslt]; decide) r0)
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_decodeRevert_huge {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsize : I.calldata.size < UInt256.size)
     (hbig : 2 ^ 255 + 4 ≤ I.calldata.size)
@@ -740,13 +698,11 @@ theorem blindAuctionBidsX_decodeRevert_huge {σ A I} {g : Sat256}
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
   have hslt : UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨64⟩ = ⟨1⟩ :=
     solcDecodeLenCheckHuge_4_64 hbig hsize
-  obtain ⟨_, _, rd1660⟩ := blindAuctionBidsX_toDecoder
-    (σ := σ) (A := A) (g := g) hwv hreach
-  exact evm_run rd1660 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1677⟩, jumpiNT (by rw [hslt]; decide),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_toDecoder (σ := σ) (A := A) (g := g) hwv hreach
+  exact blindAuction_block_1674 (by rd_stack)
+    (blindAuction_block_1660_fallthrough (by rd_stack) (by erw [hslt]; decide) r0)
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_decodeRevert_noncanon {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsz68 : 68 ≤ I.calldata.size)
     (hsize : I.calldata.size < UInt256.size) (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -763,16 +719,34 @@ theorem blindAuctionBidsX_decodeRevert_noncanon {σ A I} {g : Sat256}
           (uInt256OfByteArray (I.calldata.readBytes (⟨4⟩ : UInt256).toNat 32))
           (UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩)) = ⟨0⟩ := by
     simpa [bidsAddressWord, calldataWord, solcAddrMask] using! hnc
-  obtain ⟨_, _, rd1660⟩ := blindAuctionBidsX_toDecoder
-    (σ := σ) (A := A) (g := g) hwv hreach
-  exact evm_run rd1660 with [
-    jumpdest, push0, push0, push1 ⟨64⟩, dup4, dup6, sub, slt, iszero,
-    push2 ⟨1677⟩, jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, dup3, calldataload, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup2, and, dup2, eq, push2 ⟨1699⟩, jumpiNT (by rw [hnc']),
-    raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_toDecoder (σ := σ) (A := A) (g := g) hwv hreach
+  have r1 := blindAuction_block_1660_taken (by rd_stack) (by erw [hslt]; decide) r0
+  exact blindAuction_block_1696 (by rd_stack)
+    (blindAuction_block_1677_fallthrough (by rd_stack) (by erw [hnc']; rfl) r1)
+
+theorem bidsHashKeccak (I : ExecutionEnv)
+    (hcanon : (bidsAddressWord I).toNat < EVM.addressModulus) :
+    keccakWord ⟨0⟩ (UInt256.ofNat 64) ((bidsAddressWord I).toByteArray.write 0
+      ((UInt256.ofNat 4).toByteArray.write 0 solcFreePtrMem (UInt256.ofNat 32).toNat 32)
+      (⟨0⟩ : UInt256).toNat 32) = bidsLengthSlot I :=
+  bidsMappingBaseKeccak I hcanon
+
+theorem bidsLengthWord_lt (σ : AccountMap) (I : ExecutionEnv) (v : UInt256)
+    (h : UInt256.lt (bidsIndexWord I) (bidsLengthWord σ I) = v) :
+    UInt256.lt (bidsIndexWord I)
+      (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+        (fun ac => ac.storage.getD (bidsLengthSlot I) (⟨0⟩ : UInt256))) = v := h
+
+theorem memLoad64_bidsArrayDataMem (a base : UInt256) :
+    memLoad (UInt256.ofNat 64) (bidsArrayDataMem a base) = ⟨128⟩ :=
+  bidsArrayDataMem_mload64 a base
+
+theorem memLoad64_bidsReturnMem (a base blinded deposit : UInt256) :
+    memLoad (UInt256.ofNat 64) (bidsReturnMem a base blinded deposit) = ⟨128⟩ :=
+  bidsReturnMem_mload64 a base blinded deposit
 
 set_option maxHeartbeats 700000 in
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_ok {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsz68 : 68 ≤ I.calldata.size)
     (hsize : I.calldata.size < UInt256.size) (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -783,92 +757,38 @@ theorem blindAuctionBidsX_ok {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (bidsBlindedWord σ I) ++ UInt256.toByteArray (bidsDepositWord σ I)) := by
-  obtain ⟨_, _, rd510⟩ := blindAuctionBidsX_decoded
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_decoded
     (σ := σ) (A := A) (g := g) hwv hsz68 hsize hszhi hcanon hreach
-  have hmapping := bidsMappingBaseKeccak I hcanon
-  have hdata := bidsArrayDataKeccak I
-  have hElemSlotL :
-      uInt256OfByteArray (KEC (UInt256.toByteArray (bidsLengthSlot I))) +
-        UInt256.mul (bidsIndexWord I) ⟨2⟩ = bidsElementSlot I := by
-    rw [bidsElementSlot_spec I hcanon]
+  have hk := bidsHashKeccak I hcanon
+  have hdata : keccakWord ⟨0⟩ (UInt256.ofNat 32) ((bidsLengthSlot I).toByteArray.write 0
+      ((bidsAddressWord I).toByteArray.write 0
+        ((UInt256.ofNat 4).toByteArray.write 0 solcFreePtrMem (UInt256.ofNat 32).toNat 32)
+        (⟨0⟩ : UInt256).toNat 32) (⟨0⟩ : UInt256).toNat 32) =
+      uInt256OfByteArray (KEC (UInt256.toByteArray (bidsLengthSlot I))) := bidsArrayDataKeccak I
   have hElemSlotR :
-      UInt256.mul (bidsIndexWord I) ⟨2⟩ +
+      UInt256.mul (bidsIndexWord I) (UInt256.ofNat 2) +
         uInt256OfByteArray (KEC (UInt256.toByteArray (bidsLengthSlot I))) =
         bidsElementSlot I := by
-    rw [u256_add_comm, hElemSlotL]
-  have rd523 := evm_run rd510 with [
-    jumpdest, push1 ⟨4⟩, push1 ⟨32⟩,
-    raw mstore 0 bidsBaseSlotMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup2, push0,
-    raw mstore 0 (bidsHashMem (bidsAddressWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (bidsLengthSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hmapping (by decide) (by evm_ov),
-    dup2, dup2 ]
-  obtain ⟨_, _, rd525⟩ := rd523.sload (by decide) (by evm_ov)
-  have hlt : UInt256.lt (bidsIndexWord I) (bidsLengthWord σ I) = ⟨1⟩ :=
-    ult_one hbound
-  have rd535 := evm_run rd525 with [
-    dup2, lt, push2 ⟨535⟩,
-    jumpiT (by
-      have hlt' :
-          (bidsIndexWord I).lt
-              (σ.get? I.codeOwner |>.option ⟨0⟩
-                (fun acc => acc.storage.getD (bidsLengthSlot I) ⟨0⟩)) = ⟨1⟩ := by
-        simpa [bidsLengthWord] using hlt
-      rw [hlt']; decide) (by jump_dest) ]
-  have rd551 := evm_run rd535 with [
-    jumpdest, push0, swap2, dup3,
-    raw mstore 0 (bidsArrayDataMem (bidsAddressWord I) (bidsLengthSlot I))
-      (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, swap1, swap2,
-    raw keccak256 0 (uInt256OfByteArray (KEC (UInt256.toByteArray (bidsLengthSlot I))))
-      (UInt256.ofNat 3) (by decide) mem_cost hdata (by decide) (by evm_ov),
-    push1 ⟨2⟩, swap1, swap2, mul, add, dup1 ]
-  have rd551' := rd551
-  rw [hElemSlotR] at rd551'
-  obtain ⟨_, _, rd552⟩ := rd551'.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd558⟩ := (evm_run rd552 with [
-    push1 ⟨1⟩, swap1, swap2, add ]).sload (by decide) (by evm_ov)
-  have rd189 := evm_run rd558 with [
-    swap1, swap3, pop, swap1, pop, dup3, jump (by jump_dest) ]
-  exact evm_run rd189 with [
-    jumpdest, push1 ⟨64⟩,
-    dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost (bidsArrayDataMem_mload64 (bidsAddressWord I) (bidsLengthSlot I))
-      (by decide) (by evm_ov),
-    swap3, dup4,
-    raw mstore 6
-      (bidsReturnBlindedMem (bidsAddressWord I) (bidsLengthSlot I) (bidsBlindedWord σ I))
-      (UInt256.ofNat 5) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup4, add, swap2, swap1, swap2,
-    raw mstore 3
-      (bidsReturnMem (bidsAddressWord I) (bidsLengthSlot I) (bidsBlindedWord σ I)
-        (bidsDepositWord σ I))
-      (UInt256.ofNat 6) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    add,
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (bidsReturnMem_mload64 (bidsAddressWord I) (bidsLengthSlot I)
-        (bidsBlindedWord σ I) (bidsDepositWord σ I))
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0
-      (UInt256.toByteArray (bidsBlindedWord σ I) ++ UInt256.toByteArray (bidsDepositWord σ I))
-      (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide, bidsSubRet64_toNat]
-        exact bidsReturnMem_read128_64 (bidsAddressWord I) (bidsLengthSlot I)
-          (bidsBlindedWord σ I) (bidsDepositWord σ I))
-      (by evm_ov) ]
+    rw [u256_add_comm, bidsElementSlot_spec I hcanon]; rfl
+  obtain ⟨_, _, r1⟩ := blindAuction_block_510_taken (by rd_stack)
+    (by rw [hk, bidsLengthWord_lt σ I _ (ult_one hbound)]; decide) r0
+  simp only [rd_block, hk] at r1
+  obtain ⟨_, _, r2⟩ := blindAuction_block_535 (by rd_stack) (by jump_dest) r1
+  have r2 := r2.baCast (stk' := [bidsDepositWord σ I, bidsBlindedWord σ I, ⟨189⟩,
+      blindAuctionSelWord I])
+    (mem' := bidsArrayDataMem (bidsAddressWord I) (bidsLengthSlot I))
+    (by simp only [rd_block]; rw [hdata, hElemSlotR]; rfl) rfl rfl rfl
+  have r3 := blindAuction_block_189 (by rd_stack) r2
+  simp only [rd_block, memLoad64_bidsArrayDataMem] at r3
+  have r3 := r3.baCast (stk' := [UInt256.ofNat 64 + ⟨128⟩, ⟨189⟩, blindAuctionSelWord I])
+    (mem' := bidsReturnMem (bidsAddressWord I) (bidsLengthSlot I) (bidsBlindedWord σ I)
+      (bidsDepositWord σ I)) rfl rfl rfl rfl
+  have r4 := blindAuction_block_206 (by rd_stack) r3
+  rwa [memLoad64_bidsReturnMem, show (⟨128⟩ : UInt256).toNat = 128 from rfl,
+    show (UInt256.sub (UInt256.ofNat 64 + ⟨128⟩) ⟨128⟩).toNat = 64 from by decide,
+    bidsReturnMem_read128_64] at r4
 
+open blindAuctionBlocks in
 theorem blindAuctionBidsX_oob {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩) (hsz68 : 68 ≤ I.calldata.size)
     (hsize : I.calldata.size < UInt256.size) (hszhi : I.calldata.size < 2 ^ 255 + 4)
@@ -878,33 +798,12 @@ theorem blindAuctionBidsX_oob {σ A I} {g : Sat256}
       (initState σ g A I) ⟨158⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd510⟩ := blindAuctionBidsX_decoded
+  obtain ⟨_, _, r0⟩ := blindAuctionBidsX_decoded
     (σ := σ) (A := A) (g := g) hwv hsz68 hsize hszhi hcanon hreach
-  have hmapping := bidsMappingBaseKeccak I hcanon
-  have rd523 := evm_run rd510 with [
-    jumpdest, push1 ⟨4⟩, push1 ⟨32⟩,
-    raw mstore 0 bidsBaseSlotMem (UInt256.ofNat 3) (by decide) mem_cost
-      (by rfl) (by decide) (by evm_ov),
-    dup2, push0,
-    raw mstore 0 (bidsHashMem (bidsAddressWord I)) (UInt256.ofNat 3) (by decide)
-      mem_cost (by rfl) (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (bidsLengthSlot I) (UInt256.ofNat 3) (by decide)
-      mem_cost hmapping (by decide) (by evm_ov),
-    dup2, dup2 ]
-  obtain ⟨_, _, rd525⟩ := rd523.sload (by decide) (by evm_ov)
-  have hlt : UInt256.lt (bidsIndexWord I) (bidsLengthWord σ I) = ⟨0⟩ :=
-    ult_zero (by omega)
-  exact evm_run rd525 with [
-    dup2, lt, push2 ⟨535⟩,
-    jumpiNT (by
-      have hlt' :
-          (bidsIndexWord I).lt
-              (σ.get? I.codeOwner |>.option ⟨0⟩
-                (fun acc => acc.storage.getD (bidsLengthSlot I) ⟨0⟩)) = ⟨0⟩ := by
-        simpa [bidsLengthWord] using hlt
-      exact hlt'),
-    push0, dup1, raw rev 0 (by decide) mem_cost (by evm_ov) ]
+  have hk := bidsHashKeccak I hcanon
+  obtain ⟨_, _, r1⟩ := blindAuction_block_510_fallthrough (by rd_stack)
+    (by rw [hk]; exact bidsLengthWord_lt σ I _ (ult_zero (by omega))) r0
+  exact blindAuction_block_532 (by rd_stack) r1
 
 /-- `bids(address,uint256)` getter body (pc 158) refines its transition. -/
 theorem blindAuctionBidsBodyCore {σ A I} {g : UInt256}

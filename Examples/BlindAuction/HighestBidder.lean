@@ -42,6 +42,7 @@ theorem blindAuctionHighestBidderBodyReturns (evm : EVM.State) (locals : Store)
         (hty := hty) (hloc := blindAuctionConfig_storage_highestBidder),
         storageLocLoad_address_offset0])
 
+open blindAuctionBlocks in
 theorem blindAuctionX_highestBidder {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -49,48 +50,27 @@ theorem blindAuctionX_highestBidder {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (highestBidderReturnWord σ I)) := by
-  obtain ⟨_, _, rd418⟩ := hreach
-  have rd431 := evm_run rd418 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨429⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push1 ⟨5⟩]
-  obtain ⟨_, _, rd434₀⟩ := rd431.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd434⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ g A I) ⟨434⟩
-        [highestBidderWord σ I, blindAuctionSelWord I] solcFreePtrMem (UInt256.ofNat 3)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [highestBidderWord, initState] using! rd434₀⟩
-  have rd308 := evm_run rd434 with [
-    push2 ⟨308⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩,
-    shl, sub, and, dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeAddress308
-    (val := UInt256.land solcAddrMask (highestBidderWord σ I)) (ret := ⟨308⟩)
-    (R := [blindAuctionSelWord I]) rd308 (by simp only [List.length_singleton]; omega)
-  have hval : UInt256.land solcAddrMask (highestBidderWord σ I) =
-      UInt256.land (highestBidderWord σ I) solcAddrMask :=
-    Reasoning.Theory.u256_land_comm solcAddrMask (highestBidderWord σ I)
-  have hclean :
-      UInt256.land (UInt256.land solcAddrMask (highestBidderWord σ I)) solcAddrMask =
-        UInt256.land (highestBidderWord σ I) solcAddrMask := by
-    rw [hval]
-    exact solcAddrMask_clean (solcAddrMask_result_canonical (highestBidderWord σ I))
-  have hret := blindAuctionReturnOneWord206
-    (R := [⟨308⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  simpa [highestBidderReturnWord, hclean] using hret
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := blindAuction_block_418_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuction_block_429 (by rd_stack) r1
+  have r3 := blindAuctionReturnAddress r2 (by simp)
+  have hclean : UInt256.land (UInt256.land solcAddrMask (highestBidderWord σ I)) solcAddrMask =
+      highestBidderReturnWord σ I := by
+    rw [u256_land_comm solcAddrMask (highestBidderWord σ I)]
+    exact solcAddrMask_clean (solcAddrMask_result_canonical _)
+  simp only [ba_addrMask] at r3
+  exact hclean ▸ r3
 
+open blindAuctionBlocks in
 theorem blindAuctionX_highestBidder_nonpayable {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨418⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd418⟩ := hreach
-  have rd426 := evm_run rd418 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨429⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd426.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_426 (by rd_stack)
+    (blindAuction_block_418_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem blindAuctionHighestBidderSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0x91, 0xf9, 0x01, 0x57]⟩) :

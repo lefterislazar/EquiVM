@@ -33,6 +33,7 @@ theorem blindAuctionRevealEndBodyReturns (evm : EVM.State) (locals : Store)
         (hty := hty) (hloc := blindAuctionConfig_storage_revealEnd)]
       erw [storageLocLoad_uint256])
 
+open blindAuctionBlocks in
 theorem blindAuctionX_revealEnd {σ A I} {g : Sat256}
     (hwv : I.weiValue = ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
@@ -40,37 +41,21 @@ theorem blindAuctionX_revealEnd {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork blindAuctionBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (blindAuctionRevealEndWord σ I)) := by
-  obtain ⟨_, _, rd468⟩ := hreach
-  have rd486 := evm_run rd468 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨479⟩,
-    jumpiT (by rw [hwv]; decide) (by jump_dest),
-    jumpdest, pop, push2 ⟨373⟩, push1 ⟨2⟩]
-  obtain ⟨_, _, rd487₀⟩ := rd486.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd487⟩ :
-      ∃ k C, RD fork blindAuctionBytecode I g (initState σ g A I) ⟨487⟩
-        [blindAuctionRevealEndWord σ I, ⟨373⟩, blindAuctionSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [blindAuctionRevealEndWord, initState] using! rd487₀⟩
-  have rd373 := evm_run rd487 with [
-    dup2, jump (by jump_dest)]
-  obtain ⟨_, _, rd206⟩ := blindAuctionRoutineEncodeWord373
-    (val := blindAuctionRevealEndWord σ I) (ret := ⟨373⟩) (R := [blindAuctionSelWord I])
-    rd373 (by simp only [List.length_singleton]; omega)
-  exact blindAuctionReturnOneWord206 (R := [⟨373⟩, blindAuctionSelWord I]) rd206
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  have r1 := blindAuction_block_468_taken (by rd_stack) (by rw [hwv]; decide) r0
+  obtain ⟨_, _, r2⟩ := blindAuction_block_479 (by rd_stack) r1
+  exact blindAuctionReturnWord r2 (by simp)
 
+open blindAuctionBlocks in
 theorem blindAuctionX_revealEnd_nonpayable {σ A I} {g : Sat256}
     (hwv : I.weiValue ≠ ⟨0⟩)
     (hreach : ∃ k C, RD fork blindAuctionBytecode I g
       (initState σ g A I) ⟨468⟩ [blindAuctionSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork blindAuctionBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd468⟩ := hreach
-  have rd476 := evm_run rd468 with [
-    jumpdest, callvalue, dup1, iszero, push2 ⟨479⟩,
-    jumpiNT (isZero_eq_zero_of_ne hwv)]
-  exact rd476.revertStub (by decide) (by decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact blindAuction_block_476 (by rd_stack)
+    (blindAuction_block_468_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem blindAuctionRevealEndSelector_size {I : ExecutionEnv}
     (hsel : selIs I ⟨#[0xa6, 0xe6, 0x64, 0x77]⟩) :
