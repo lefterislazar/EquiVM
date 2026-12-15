@@ -33,11 +33,11 @@ theorem uniswapBurnRuntimeFirstBalanceOfStaticcallMadeOfTail
         (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
         balanceOfThisStaticcallActiveWords o σ' k' C' ∧ o.size < UInt256.size := by
   obtain ⟨_, _, _, rd4282⟩ := RD.solcExtcodesizeGuardOkGas (okPc := ⟨4279⟩) rd4267 hcode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by jump_dest) (by native_decide)
-    (by native_decide) (by native_decide) (by simp only [List.length_cons]; omega)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by jump_dest) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by simp only [List.length_cons]; omega)
   obtain ⟨σ', z, o, A_in, callGas, k', C', hΘ, rd4283, hoSize⟩ :=
-    RD.solcStaticcall rd4282 (by native_decide) hdepth
+    RD.solcStaticcall rd4282 (by uniswap_decode) hdepth
       (by simp only [List.length_cons]; omega)
   exact ⟨σ', z, o, A_in, callGas, k', C', hΘ,
     by simpa only [balanceOfThisStaticcallMem, balanceOfThisStaticcallActiveWords] using! rd4283,
@@ -80,10 +80,10 @@ theorem uniswapBurnRuntimeFirstBalanceOfResultBranchesOfTail
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨4299⟩) rd4283 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) hoSize
       (by simp only [List.length_cons]; omega)
   · intro hz hshort
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -91,16 +91,16 @@ theorem uniswapBurnRuntimeFirstBalanceOfResultBranchesOfTail
       decide
     obtain ⟨_, _, rd4301⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨4299⟩) rd4283 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     exact RD.uniswapBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨4301⟩) (okPc := ⟨4321⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd4301 hshort hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+      (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
       (by omega)
   · intro hz ho32
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -108,17 +108,17 @@ theorem uniswapBurnRuntimeFirstBalanceOfResultBranchesOfTail
       decide
     obtain ⟨_, _, rd4301⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨4299⟩) rd4283 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by jump_dest) (by uniswap_decode) (by uniswap_decode)
         (by simp only [List.length_cons]; omega)
     obtain ⟨k', C', rd4324⟩ :=
       RD.uniswapBalanceOfReturnWordDecodeOk
         (pc := ⟨4301⟩) (okPc := ⟨4321⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd4301 ho32 hoSize
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+        (by jump_dest) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
         (by omega)
     exact ⟨k', C', rd4324⟩
 
@@ -134,14 +134,14 @@ theorem uniswapBurnRuntimeFirstBalanceOfDepthReverts
     (hdepth : I.depth = 1024) (hcode : extCodeSizeWord σ target ≠ ⟨0⟩)
     (hov : R.length + 20 ≤ 1024) : RDrev fork uniswapV2PairBytecode g s0 := by
   obtain ⟨_, _, _, rd4282⟩ := RD.solcExtcodesizeGuardOkGas (okPc := ⟨4279⟩) rd4267 hcode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by jump_dest) (by native_decide)
-    (by native_decide) (by native_decide) (by simp only [List.length_cons]; omega)
-  obtain ⟨_, _, rd4283⟩ := RD.solcStaticcallDepthLimit rd4282 (by native_decide) hdepth (by omega)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by jump_dest) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by simp only [List.length_cons]; omega)
+  obtain ⟨_, _, rd4283⟩ := RD.solcStaticcallDepthLimit rd4282 (by uniswap_decode) hdepth (by omega)
   exact RD.solcCallSuccessGuardMissing (okPc := ⟨4299⟩) rd4283 rfl
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
     (by decide) (by omega)
 
 end UniswapV2Pair

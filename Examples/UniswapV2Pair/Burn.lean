@@ -355,7 +355,7 @@ theorem uniswapBurnBody
                                 (uniswapBurnBodyReverts_secondTransfer evmS evmBurn evmTransfer0 I _
                                   hbeforeTransfers htransfer0 htransfer1)
                             · have hfitTransfer1 : ptr1.toNat + outTransfer1.size + 355 < UInt256.size := by
-                                have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 355 < UInt256.size := by native_decide
+                                have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 355 < UInt256.size := by decide
                                 omega
                               obtain ⟨ptr2, hmTransfer1, hgapTransfer1, hptrTransfer1, hbaseTransfer1,
                                 hcapTransfer1, hawTransfer1, hawLoTransfer1, h64Transfer1, h96Transfer1⟩ :=
@@ -443,7 +443,7 @@ theorem uniswapBurnBody
                                   obtain ⟨_, hawBalance3, hcoverBalance3⟩ := balanceDynamicWords_bounds
                                     (balanceDynamicCalldataWords wordsTransfer1 ptr2) ptr2 hawBalance2 hfitPtr2
                                   have hfitUpdate : ptr2.toNat + 131 < UInt256.size := by
-                                    have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 358 < UInt256.size := by native_decide
+                                    have hnum : 2 ^ 255 + 1024 + 2 ^ 138 + 358 < UInt256.size := by decide
                                     omega
                                   let newBalance1 := UInt256.ofNat (fromByteArrayBigEndian (outBalance3.extract 0 32))
                                   have hargsUpdate := evalExprs_burn_updateArgs evmL evm1 evmFee evmBalance3 I

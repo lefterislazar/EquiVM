@@ -1,10 +1,23 @@
 import Examples.UniswapV2Pair.MintInternalMintRuntime
+import Examples.UniswapV2Pair.RuntimeBlocks_030
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
+
+theorem uniswapBurnMask160 :
+    UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160)) (UInt256.ofNat 1) =
+      solcAddrMask := by decide
+
+theorem uniswapBurnJump6879 :
+    UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by decide
+
+theorem uniswapBurnHashWords :
+    M (M (M feeToStaticcallActiveWords (UInt256.ofNat 0) ⟨32⟩) (UInt256.ofNat 32) ⟨32⟩)
+      (UInt256.ofNat 0) (UInt256.ofNat 64) = feeToStaticcallActiveWords := by decide
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapInternalBurnRuntimeBalanceSubEntry
@@ -20,28 +33,11 @@ theorem uniswapInternalBurnRuntimeBalanceSubEntry
         ⟨8343⟩ :: value :: holder :: ret :: R)
       (uniswapInternalMintBalanceHashMem holder mem) feeToStaticcallActiveWords rdata
       σ k' C' := by
-  have rd8313 := evm_run rd8302 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup3, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd8313
-  have rd8317 := evm_run rd8313 with [push1 ⟨0⟩, swap1, dup2]
-  have rd8318 := rd8317.mstore 0 (wordAt0Mem (UInt256.land holder solcAddrMask) mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8323pre := evm_run rd8318 with [push1 ⟨1⟩, push1 ⟨32⟩]
-  have rd8323 := rd8323pre.mstore 0 (uniswapInternalMintBalanceHashMem holder mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8326 := evm_run rd8323 with [push1 ⟨64⟩, swap1]
-  have rd8327 := rd8326.keccak256 0 (uniswapInternalMintBalanceHashSlot holder mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  obtain ⟨_, _, rd8328⟩ := rd8327.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8342 := evm_run rd8328 with [
-    push2 ⟨8343⟩, swap1, dup3, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide] at rd8342
-  exact ⟨_, _, rd8342.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_8302 (by rd_stack)
+    (by rw [uniswapBurnJump6879]; jump_dest) rd8302
+  simp only [rd_block] at r
+  rw [uniswapBurnMask160, uniswapBurnJump6879, uniswapBurnHashWords] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapInternalBurnRuntimeStoreBalanceSupplySubEntry
@@ -61,29 +57,11 @@ theorem uniswapInternalBurnRuntimeStoreBalanceSupplySubEntry
       (uniswapInternalMintBalanceHashMem holder mem) feeToStaticcallActiveWords rdata
       (sstoreAccountMap I.codeOwner σ
         (uniswapInternalMintBalanceHashSlot holder mem) newBalance) k' C' := by
-  have rd8354 := evm_run rd8343 with [
-    jumpdest, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup4, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd8354
-  have rd8358 := evm_run rd8354 with [push1 ⟨0⟩, swap1, dup2]
-  have rd8359 := rd8358.mstore 0 (wordAt0Mem (UInt256.land holder solcAddrMask) mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8364pre := evm_run rd8359 with [push1 ⟨1⟩, push1 ⟨32⟩]
-  have rd8364 := rd8364pre.mstore 0 (uniswapInternalMintBalanceHashMem holder mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8367 := evm_run rd8364 with [push1 ⟨64⟩, dup2]
-  have rd8368 := rd8367.keccak256 0 (uniswapInternalMintBalanceHashSlot holder mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd8371 := evm_run rd8368 with [swap2, swap1, swap2]
-  obtain ⟨_, _, rd8372⟩ := rd8371.sstore hperm (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd8373⟩ := rd8372.sload (by native_decide) (by evm_ov)
-  have rd8387 := evm_run rd8373 with [
-    push2 ⟨8388⟩, swap1, dup3, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide] at rd8387
-  exact ⟨_, _, rd8387.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_8343 (by rd_stack) hperm
+    (by rw [uniswapBurnJump6879]; jump_dest) rd8343
+  simp only [rd_block] at r
+  rw [uniswapBurnMask160, uniswapBurnJump6879, uniswapBurnHashWords] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapInternalBurnRuntimeStoreSupplyEmitAndJump
@@ -101,33 +79,20 @@ theorem uniswapInternalBurnRuntimeStoreSupplyEmitAndJump
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ret R
       (uniswapInternalMintLogMem value mem) feeToStaticcallActiveWords rdata
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ newSupply) k' C' := by
-  have rd8393 := evm_run rd8388 with [jumpdest, push1 ⟨0⟩, swap1, dup2]
-  obtain ⟨_, _, rd8394⟩ := rd8393.sstore hperm (by native_decide) (by evm_ov)
-  have rd8397 := evm_run rd8394 with [push1 ⟨64⟩, dup1]
-  have rd8398 := rd8397.mload 0 ⟨128⟩ feeToStaticcallActiveWords
-    (by native_decide) mem_cost
-    (mloadFreePtrValue (by omega) hread64)
-    (by native_decide) (by evm_ov)
-  have rd8400 := evm_run rd8398 with [dup4, dup2]
-  have rd8401 := rd8400.mstore 0 (uniswapInternalMintLogMem value mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by evm_ov)
-  have rd8402 := evm_run rd8401 with [swap1]
-  have rd8403 := rd8402.mload 0 ⟨128⟩ feeToStaticcallActiveWords
-    (by native_decide) mem_cost
-    (mloadFreePtrValue
-      (by rw [uniswapInternalMintLogMem_size_of_ge160 value hmem]; omega) (uniswapInternalMintLogMem_read64_of_ge160 value hmem hread64))
-    (by native_decide) (by evm_ov)
-  have rd8414 := evm_run rd8403 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup6, and, swap2]
-  have rd8447 := rd8414.pushConst
-    (⟨100389287136786176327247604509743168900146139575972864366142685224231313322991⟩ : UInt256)
-    (width := 32) (op := .PUSH32) (by native_decide) (by decide +kernel) (by evm_ov)
-  have rd8456 := evm_run rd8447 with [
-    swap2, swap1, dup2, swap1, sub, push1 ⟨32⟩, add, swap1]
-  have rd8457 := rd8456.log3 0 feeToStaticcallActiveWords (by native_decide) hperm
-    mem_cost (by native_decide) (by evm_ov)
-  have rd8459 := evm_run rd8457 with [pop, pop]
-  exact ⟨_, _, rd8459.jump (by native_decide) hret (by evm_ov)⟩
+  have hload : memLoad (UInt256.ofNat 64) mem = ⟨128⟩ := mloadFreePtrValue (by omega) hread64
+  have hloadLog : memLoad (UInt256.ofNat 64) (uniswapInternalMintLogMem value mem) = ⟨128⟩ :=
+    mloadFreePtrValue (by rw [uniswapInternalMintLogMem_size_of_ge160 value hmem]; omega)
+      (uniswapInternalMintLogMem_read64_of_ge160 value hmem hread64)
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_8388 (by rd_stack) hperm hret rd8388
+  simp only [rd_block] at r
+  rw [hload] at r
+  have r' : RD fork uniswapV2PairBytecode I g s0 ret R (uniswapInternalMintLogMem value mem)
+      (M (M (M (M feeToStaticcallActiveWords (UInt256.ofNat 64) ⟨32⟩) ⟨128⟩ ⟨32⟩)
+        (UInt256.ofNat 64) ⟨32⟩) (memLoad (UInt256.ofNat 64) (uniswapInternalMintLogMem value mem))
+        (UInt256.ofNat 32 + UInt256.sub ⟨128⟩
+          (memLoad (UInt256.ofNat 64) (uniswapInternalMintLogMem value mem))))
+      rdata (sstoreAccountMap I.codeOwner σ (UInt256.ofNat 0) newSupply) _ _ := r
+  rw [hloadLog] at r'
+  exact ⟨_, _, r'⟩
 
 end UniswapV2Pair

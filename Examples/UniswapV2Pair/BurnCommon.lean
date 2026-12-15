@@ -1,6 +1,7 @@
 import Examples.UniswapV2Pair.ExternalWrappers
 import Examples.UniswapV2Pair.BurnRoutines
 import Examples.UniswapV2Pair.MutatorDispatch
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -9,6 +10,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 /-! ## `burn(address)` source slice and wrapper decode -/
 
@@ -102,7 +104,10 @@ theorem uniswapBurnX_locked {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd4093⟩ := hdecoded
-  have rd4097 := evm_run rd4093 with [jumpdest, push1 ⟨0⟩, dup1]
+  have rd4097 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨4097⟩
+      [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2Pair_seg_4093_4097 (by rd_stack) rd4093
   exact RD.uniswapLockEnterBodyLocked
     (okPc := ⟨4171⟩)
     (R := [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel])
@@ -125,7 +130,10 @@ theorem uniswapBurnX_lockEntered {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
       (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C := by
   obtain ⟨_, _, rd4093⟩ := hdecoded
-  have rd4097 := evm_run rd4093 with [jumpdest, push1 ⟨0⟩, dup1]
+  have rd4097 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨4097⟩
+      [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2Pair_seg_4093_4097 (by rd_stack) rd4093
   obtain ⟨_, _, rd4179⟩ := RD.uniswapLockEnterBodyOk
     (pc := ⟨4097⟩) (okPc := ⟨4171⟩)
     (R := [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel])
@@ -145,7 +153,10 @@ theorem uniswapBurnX_lockEnteredStatic {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDstatic fork uniswapV2PairBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd4093⟩ := hdecoded
-  have rd4097 := evm_run rd4093 with [jumpdest, push1 ⟨0⟩, dup1]
+  have rd4097 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨4097⟩
+      [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2Pair_seg_4093_4097 (by rd_stack) rd4093
   exact RD.uniswapLockEnterBodyOkStatic
     (pc := ⟨4097⟩) (okPc := ⟨4171⟩)
     (R := [⟨0⟩, ⟨0⟩, burnToMaskedWord I, ⟨1201⟩, sel])

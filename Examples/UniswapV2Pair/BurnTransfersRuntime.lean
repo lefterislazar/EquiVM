@@ -1,9 +1,11 @@
 import Examples.UniswapV2Pair.BurnBeforeTransfersSource
+import Examples.UniswapV2Pair.RuntimeBlocks_019
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -20,8 +22,7 @@ theorem uniswapBurnRuntimeFirstSafeTransferEntry
       (amount0 :: toWord :: token0 :: ⟨4628⟩ ::
         totalSupply :: feeOn :: liquidity :: balance1 :: balance0 :: token1 :: token0 ::
         reserve1 :: reserve0 :: amount1 :: amount0 :: toWord :: R) mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run rd4617 with [jumpdest, push2 ⟨4628⟩, dup8, dup14, dup14,
-    push2 ⟨6370⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_4617 (by rd_stack) rd4617⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapBurnRuntimeSecondSafeTransferEntry
@@ -37,7 +38,6 @@ theorem uniswapBurnRuntimeSecondSafeTransferEntry
       (amount1 :: toWord :: token1 :: ⟨4639⟩ ::
         totalSupply :: feeOn :: liquidity :: balance1 :: balance0 :: token1 :: token0 ::
         reserve1 :: reserve0 :: amount1 :: amount0 :: toWord :: R) mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run rd4628 with [jumpdest, push2 ⟨4639⟩, dup7, dup14, dup13,
-    push2 ⟨6370⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_4628 (by rd_stack) rd4628⟩
 
 end UniswapV2Pair

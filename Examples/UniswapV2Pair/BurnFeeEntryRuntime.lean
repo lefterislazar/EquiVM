@@ -1,10 +1,12 @@
 import Examples.UniswapV2Pair.MintFeeCallRuntimeCases
 import Examples.UniswapV2Pair.BurnInternalCases
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 
@@ -26,26 +28,16 @@ theorem uniswapBurnRuntimeMintFeeEntry
       (uniswapInternalMintBalanceHashMem (UInt256.ofNat I.codeOwner.val) mem)
       feeToStaticcallActiveWords rdata σ k' C' := by
   have hclean := codeOwnerWord_clean I
-  have rd4449 := evm_run rd4444 with [address, push1 ⟨0⟩, swap1, dup2]
-  have rd4450 := rd4449.mstore 0
-    (wordAt0Mem (UInt256.ofNat I.codeOwner.val) mem) feeToStaticcallActiveWords
-    (by native_decide) mem_cost rfl (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd4454 := evm_run rd4450 with [push1 ⟨1⟩, push1 ⟨32⟩]
-  have rd4455 := rd4454.mstore 0
-    (uniswapInternalMintBalanceHashMem (UInt256.ofNat I.codeOwner.val) mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost
-    (by simp only [uniswapInternalMintBalanceHashMem, hclean]; rfl)
-    (by native_decide) (by simp only [List.length_cons]; omega)
-  have rd4458 := evm_run rd4455 with [push1 ⟨64⟩, dup2]
-  have rd4459 := rd4458.keccak256 0
-    (uniswapInternalMintBalanceHashSlot (UInt256.ofNat I.codeOwner.val) mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost rfl (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  obtain ⟨_, _, rd4460⟩ := rd4459.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7696 := evm_run rd4460 with [swap2, swap3, pop,
-    push2 ⟨4472⟩, dup9, dup9, push2 ⟨7696⟩, jump (by jump_dest)]
-  exact ⟨_, _, rd7696⟩
+  have hmem : (UInt256.ofNat 1).toByteArray.write 0
+      ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0 mem (UInt256.ofNat 0).toNat 32)
+      (UInt256.ofNat 32).toNat 32 =
+      uniswapInternalMintBalanceHashMem (UInt256.ofNat I.codeOwner.val) mem := by
+    simp only [uniswapInternalMintBalanceHashMem, hclean]; rfl
+  have haw : M (M (M feeToStaticcallActiveWords (UInt256.ofNat 0) ⟨32⟩) (UInt256.ofNat 32) ⟨32⟩)
+      (UInt256.ofNat 0) (UInt256.ofNat 64) = feeToStaticcallActiveWords := by decide
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_4444_4472 (by rd_stack) rd4444
+  simp only [rd_block] at r
+  rw [hmem, haw] at r
+  exact ⟨_, _, r⟩
 
 end UniswapV2Pair

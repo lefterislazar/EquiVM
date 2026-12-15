@@ -1,15 +1,14 @@
 import Examples.UniswapV2Pair.SyncDynamicCore
 import Examples.UniswapV2Pair.Dup16Routines
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
-
-abbrev uniswapBurnTopic : UInt256 :=
-  ⟨99871480218394181533792129255988232578950765970976763863841734512143989171350⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapBurnEmitEvent {g : Sat256} {s0 : State} {I : ExecutionEnv}
@@ -38,29 +37,27 @@ theorem RD.uniswapBurnEmitEvent {g : Sat256} {s0 : State} {I : ExecutionEnv}
   have hw1 := UInt256_M_same_of_cover aw (ptr + ⟨32⟩) haw (by rw [h32]; omega)
   change memoryWordActiveWords aw (ptr + ⟨32⟩) = aw at hw1
   have hmLog := (pairDynamicMem_mload64 aw ptr amount0 amount1 hin hlo hgap hfit haw hread).1
-  have rd4937 := evm_run rd with [jumpdest, push1 ⟨64⟩, dup1]
-  have rd4938 := RD.mloadWord rd4937 (by native_decide) hm64 (by evm_ov)
-  rw [hw64] at rd4938
-  have rd4940 := evm_run rd4938 with [dup13, dup2]
-  have rd4941 := RD.mstoreWord rd4940 (by native_decide) (by evm_ov)
-  rw [hw0] at rd4941
-  have rd4947 := evm_run rd4941 with [push1 ⟨32⟩, dup2, add, dup13, swap1]
-  have rd4948 := RD.mstoreWord rd4947 (by native_decide) (by evm_ov)
-  rw [hw1] at rd4948
-  have rd4949 := evm_run rd4948 with [dup2]
-  have rd4950 := RD.mloadWord rd4949 (by native_decide) hmLog (by evm_ov)
-  rw [hw64] at rd4950
-  have rd4963 := evm_run rd4950 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub,
-    dup16, and, swap3, caller, swap3]
-  have rd4996 := rd4963.pushConst uniswapBurnTopic (width := 32) (op := .PUSH32)
-    (by native_decide) (by decide +kernel) (by evm_ov)
-  have rd5005 := evm_run rd4996 with [swap3, swap1, dup2, swap1, sub, swap1, swap2, add, swap1]
-  rw [u256_sub_self, show (⟨64⟩ : UInt256) + ⟨0⟩ = ⟨64⟩ by rfl] at rd5005
   have hwLog := UInt256_M_same_of_cover_len aw ptr 64 hcover
-  exact ⟨_, _, rd5005.log3 0 aw (by native_decide) hperm (by
-    simp only [M]
-    change Cₘ (UInt256.ofNat (MachineState.M aw.toNat ptr.toNat 64)) - Cₘ aw = 0
-    rw [hwLog, Nat.sub_self]) hwLog (by evm_ov)⟩
+  have hload : memLoad (UInt256.ofNat 64) mem = ptr := hm64
+  have r := uniswapV2Pair_seg_4933_5006 (by rd_stack) hperm rd
+  simp only [rd_block] at r
+  rw [hload] at r
+  have r' : RD fork uniswapV2PairBytecode I g s0 (UInt256.ofNat 5006)
+      (supply :: fee :: liquidity :: balance1 :: balance0 :: token1 :: token0 :: reserve1 :: reserve0 ::
+        amount1 :: amount0 :: toWord :: ret :: R)
+      (pairDynamicMem mem ptr amount0 amount1)
+      (M (M (M (M (M aw (UInt256.ofNat 64) ⟨32⟩) ptr ⟨32⟩) (ptr + UInt256.ofNat 32) ⟨32⟩)
+        (UInt256.ofNat 64) ⟨32⟩)
+        (memLoad (UInt256.ofNat 64) (pairDynamicMem mem ptr amount0 amount1))
+        (UInt256.ofNat 64 + UInt256.sub ptr
+          (memLoad (UInt256.ofNat 64) (pairDynamicMem mem ptr amount0 amount1)))) rdata σ _ _ := r
+  rw [show memLoad (UInt256.ofNat 64) (pairDynamicMem mem ptr amount0 amount1) = ptr from hmLog,
+    show M aw (UInt256.ofNat 64) ⟨32⟩ = aw from hw64,
+    show M aw ptr ⟨32⟩ = aw from hw0,
+    show M aw (ptr + UInt256.ofNat 32) ⟨32⟩ = aw from hw1,
+    show M aw (UInt256.ofNat 64) ⟨32⟩ = aw from hw64, u256_sub_self,
+    show M aw ptr (UInt256.ofNat 64 + ⟨0⟩) = aw from hwLog] at r'
+  exact ⟨_, _, r'⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapBurnUnlockAndJump {g : Sat256} {s0 : State} {I : ExecutionEnv}
@@ -74,9 +71,6 @@ theorem RD.uniswapBurnUnlockAndJump {g : Sat256} {s0 : State} {I : ExecutionEnv}
     (hov : R.length + 13 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ret (amount1 :: amount0 :: R) mem aw rdata
       (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨1⟩) k' C' := by
-  have rd5021 := evm_run rd with [pop, pop, pop, pop, pop, pop, pop, pop, pop,
-    push1 ⟨1⟩, push1 ⟨12⟩, dup2, swap1]
-  obtain ⟨_, _, rd5022⟩ := rd5021.sstore hperm (by native_decide) (by evm_ov)
-  exact ⟨_, _, evm_run rd5022 with [pop, swap2, pop, swap2, jump hret]⟩
+  exact uniswapV2Pair_seg_5006_5027 (by rd_stack) hperm hret rd
 
 end UniswapV2Pair

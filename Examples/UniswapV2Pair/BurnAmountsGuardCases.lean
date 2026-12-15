@@ -73,7 +73,7 @@ theorem uniswapBurnAmountsGuardAndBurnCasesWithMemory
         EvalResult.bind, bind, pure, henv]
     have hholder : I.codeOwner = AccountAddress.ofNat (UInt256.ofNat I.codeOwner.val).toNat := by
       rw [UInt256.toNat_ofNat_of_lt (lt_trans I.codeOwner.isLt
-        (by native_decide : 2 ^ 160 < UInt256.size))]
+        (by decide : 2 ^ 160 < UInt256.size))]
       apply Fin.ext
       simp [AccountAddress.ofNat]
     rcases uniswapInternalBurnCallRuntimeCasesWithMemory (retVar := "_burnResult") evm I.codeOwner rd8302

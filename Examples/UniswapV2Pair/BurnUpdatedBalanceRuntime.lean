@@ -1,8 +1,10 @@
 import Examples.UniswapV2Pair.PairBalanceHeaderRuntime
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 set_option maxHeartbeats 1000000 in
@@ -24,15 +26,12 @@ theorem RD.uniswapBurnUpdatedBalance0Prepared
         supply :: fee :: liquidity :: balance1 :: balance0 :: token1 :: token0 :: R)
       (balanceDynamicCalldataMem mem ptr (UInt256.ofNat I.codeOwner.val))
       (balanceDynamicCalldataWords aw ptr) rdata acc k' C' := by
-  have rd4640 := evm_run rd4639 with [jumpdest]
+  have rd4640 := RD.jumpdest rd4639 (by uniswap_decode) (by simp only [List.length_cons]; omega)
   obtain ⟨_, _, rd4662⟩ := RD.uniswapPairBalanceHeaderStored (site := .burn0) rd4640
     hin hgap hlo haw hawLo hfit hread (by simp only [List.length_cons]; omega)
-  have rd4679 := evm_run rd4662 with [push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup10, and,
-    swap2, push4 balanceOfSelectorWord, swap2]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ = solcAddrMask by native_decide] at rd4679
-  have rd4697 := evm_run rd4679 with [push1 ⟨36⟩, dup1, dup4, add, swap3, push1 ⟨32⟩,
-    swap3, swap2, swap1, dup3, swap1, sub, add, dup2, dup7, dup1]
-  rw [u256_sub_self, show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ by native_decide] at rd4697
-  exact ⟨_, _, rd4697⟩
+  have r := uniswapV2Pair_seg_4662_4697 (by rd_stack) rd4662
+  simp only [rd_block] at r
+  rw [u256_sub_self, show (⟨0⟩ : UInt256) + UInt256.ofNat 36 = ⟨36⟩ by decide] at r
+  exact ⟨_, _, r⟩
 
 end UniswapV2Pair

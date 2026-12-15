@@ -1,9 +1,11 @@
 import Examples.UniswapV2Pair.MintRuntimeBalance
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxRecDepth 2000000 in
 set_option maxHeartbeats 1000000 in
@@ -17,9 +19,11 @@ theorem uniswapBurnRuntimeReservesLoaded
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨4189⟩
       [reserve1Word σ I, reserve0Word σ I, ⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨0⟩, toWord, ret, sel]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k' C' := by
-  have rd2852 := evm_run rd4179 with [dup1, push2 ⟨4187⟩, push2 ⟨2852⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd4187⟩ := RD.uniswapGetReservesRoutine rd2852 (by jump_dest) (by evm_ov)
-  have rd4189 := evm_run rd4187 with [jumpdest, pop]
+  have rd2852 := uniswapV2Pair_seg_4179_4187 (by rd_stack) rd4179
+  simp only [rd_block] at rd2852
+  obtain ⟨_, _, rd4187⟩ := RD.uniswapGetReservesRoutine rd2852 (by jump_dest) (by simp)
+  have rd4189 := uniswapV2Pair_seg_4187_4189 (by simp) rd4187
+  simp only [rd_block] at rd4189
   exact ⟨_, _, rd4189⟩
 
 set_option maxRecDepth 2000000 in
@@ -42,35 +46,17 @@ theorem uniswapBurnRuntimeFirstBalanceOfExtcodesize
       (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
       ByteArray.empty σ k' C' := by
   obtain ⟨_, _, rd4189⟩ := uniswapBurnRuntimeReservesLoaded rd4179
-  have rd4191 := evm_run rd4189 with [push1 ⟨6⟩]
-  obtain ⟨_, _, rd4192⟩ := rd4191.sload (by native_decide) (by evm_ov)
-  have rd4194 := evm_run rd4192 with [push1 ⟨7⟩]
-  obtain ⟨_, _, rd4195⟩ := rd4194.sload (by native_decide) (by evm_ov)
-  have rd4208 := evm_run rd4195 with [push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd4209 := rd4208.mstore 6 balanceOfThisSelectorMem (UInt256.ofNat 5)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd4214 := evm_run rd4209 with [address, push1 ⟨4⟩, dup3, add]
-  have rd4215 := rd4214.mstore 3
-    (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd4238 := evm_run rd4215 with [swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (balanceOfThisCalldataMem_mload64 (UInt256.ofNat I.codeOwner.val))
-      (by decide) (by evm_ov),
-    swap5, swap7, pop, swap3, swap5, pop,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap2, dup3, and, swap4, swap2, and, swap2]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-    solcAddrMask from by decide] at rd4238
-  have rd4267 := evm_run rd4238 with [push1 ⟨0⟩, swap2, dup5, swap2,
-    push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup4, add,
-    swap3, push1 ⟨32⟩, swap3, swap2, swap1, dup3, swap1, sub, add, dup2, dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd4267
-  exact ⟨_, _, by simpa [solcSlotWordAt, solcSlotWord] using! rd4267⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_4189_4267 (by rd_stack) rd4189
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ from solcFreePtrMem_mload64] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        solcFreePtrMem (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val) from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) =
+      ⟨128⟩ from balanceOfThisCalldataMem_mload64 _] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapBurnRuntimeFirstBalanceOfMissingCodeReverts
@@ -82,8 +68,8 @@ theorem uniswapBurnRuntimeFirstBalanceOfMissingCodeReverts
     (hnoCode : extCodeSizeWord σ target = ⟨0⟩) (hov : R.length + 4 ≤ 1024) :
     RDrev fork uniswapV2PairBytecode g s0 := by
   exact RD.solcExtcodesizeGuardMissing (okPc := ⟨4279⟩) rd4267 hnoCode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) hov
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) (by uniswap_decode) (by uniswap_decode) (by uniswap_decode)
+    (by uniswap_decode) hov
 
 end UniswapV2Pair

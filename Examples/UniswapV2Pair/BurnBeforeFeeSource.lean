@@ -79,7 +79,7 @@ theorem burnLiquidityWord_eq_runtime
     burnLiquidityWord evm = uniswapCodeOwnerStorageWord I σ
       (uniswapInternalMintBalanceHashSlot (UInt256.ofNat I.codeOwner.val) mem) := by
   have hsize : I.codeOwner.val < UInt256.size :=
-    lt_trans I.codeOwner.isLt (by native_decide : 2 ^ 160 < UInt256.size)
+    lt_trans I.codeOwner.isLt (by decide : 2 ^ 160 < UInt256.size)
   have hholder : evm.executionEnv.codeOwner =
       AccountAddress.ofNat (UInt256.ofNat I.codeOwner.val).toNat := by
     rw [henv, UInt256.toNat_ofNat_of_lt hsize]

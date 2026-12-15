@@ -1,8 +1,10 @@
 import Examples.UniswapV2Pair.Routines
+import Examples.UniswapV2Pair.RuntimeBlocks_020
 
 variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 set_option maxRecDepth 2000000
 
 
@@ -13,10 +15,7 @@ theorem RD.uniswapBurnAfterUpdateFeeOff {g : Sat256} {s0 : State} {I : Execution
     (rd : RD fork uniswapV2PairBytecode I g s0 ⟨4885⟩ (supply :: fee :: R) mem aw rdata acc k C)
     (hfee : fee = ⟨0⟩) (hov : R.length + 4 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode I g s0 ⟨4933⟩ (supply :: fee :: R) mem aw rdata acc k' C' := by
-  have rd4891 := evm_run rd with [jumpdest, dup2, iszero, push2 ⟨4933⟩]
-  rw [hfee, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ by native_decide] at rd4891
-  subst fee
-  exact ⟨_, _, evm_run rd4891 with [jumpiT one_ne_zero_uint (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_4885_taken (by rd_stack) (by rw [hfee]; decide) rd⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapBurnAfterUpdateFeeOn {g : Sat256} {s0 : State} {I : ExecutionEnv}
@@ -34,26 +33,16 @@ theorem RD.uniswapBurnAfterUpdateFeeOn {g : Sat256} {s0 : State} {I : ExecutionE
   let slot8 := solcSlotWordAt ⟨8⟩ σ I
   let packedReserve0 := UInt256.land slot8 reserve112Mask
   let packedReserve1 := UInt256.land (UInt256.div slot8 reserve112Shift) reserve112Mask
-  have rd4891 := evm_run rd with [jumpdest, dup2, iszero, push2 ⟨4933⟩]
-  rw [isZero_eq_zero_of_ne hfee] at rd4891
-  have rd4894 := evm_run rd4891 with [jumpiNT (by native_decide), push1 ⟨8⟩]
-  obtain ⟨k4895, C4895, rd4895₀⟩ := rd4894.sload (by native_decide) (by evm_ov)
-  have rd4895 : RD fork uniswapV2PairBytecode I g s0 ⟨4895⟩
-      (slot8 :: supply :: fee :: R) mem aw rdata σ k4895 C4895 := by
-    simpa only [slot8, solcSlotWordAt, solcSlotWord] using! rd4895₀
-  have rd4928 := evm_run rd4895 with [
-    push2 ⟨4929⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup1, dup3,
-    and, swap2, push1 ⟨1⟩, push1 ⟨112⟩, shl, swap1, div, and, push4 ⟨0xffffffff⟩,
-    push2 ⟨6780⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ = reserve112Mask from rfl,
-    show UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩ = reserve112Shift from rfl,
-    show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ by native_decide] at rd4928
-  have rd6780 := rd4928.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have rd4892 := uniswapV2Pair_block_4885_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hfee) rd
+  obtain ⟨_, _, rd6780⟩ := uniswapV2Pair_block_4892 (by rd_stack) (by rw [h6780]; jump_dest) rd4892
+  simp only [rd_block] at rd6780
+  rw [h6780] at rd6780
   obtain ⟨_, _, rd4929⟩ := RD.uniswapSafeMathMulSuccess
     (a := packedReserve0) (b := packedReserve1) rd6780 hfit (by jump_dest)
     (by simp only [List.length_cons]; omega)
-  have rd4932 := evm_run rd4929 with [jumpdest, push1 ⟨11⟩]
-  obtain ⟨_, _, rd4933⟩ := rd4932.sstore hperm (by native_decide) (by evm_ov)
+  obtain ⟨_, _, rd4933⟩ := uniswapV2Pair_block_4929 (by rd_stack) hperm rd4929
   exact ⟨_, _, rd4933⟩
 
 end UniswapV2Pair
