@@ -3,6 +3,15 @@ import Reasoning.ABIViews
 import Reasoning.Stepping
 import Reasoning.WordArithmetic
 import Examples.StringStoreLite.Bytecode
+import Examples.StringStoreLite.RuntimeBlocks_001
+import Examples.StringStoreLite.RuntimeBlocks_002
+import Examples.StringStoreLite.RuntimeBlocks_003
+import Examples.StringStoreLite.RuntimeBlocks_004
+import Examples.StringStoreLite.RuntimeBlocks_005
+import Examples.StringStoreLite.RuntimeBlocks_006
+import Examples.StringStoreLite.RuntimeBlocks_007
+import Examples.StringStoreLite.RuntimeBlocks_008
+import Examples.StringStoreLite.RuntimeBlocks_009
 import Examples.StringStoreLite.Selectors
 import Examples.StringStoreLite.Initcode
 import Reasoning.ABI
@@ -53,93 +62,45 @@ def stringStoreLiteSelBytes : Nat -> ByteArray
   | 1 => ⟨#[0xa6, 0xdf, 0xa2, 0x62]⟩ -- clearCurrent()
   | _ => ⟨#[0xa3, 0xd3, 0x5f, 0x36]⟩ -- currentLength()
 
-/-- Selectors in the linear bytecode dispatcher arm order chosen by solc. -/
-def stringStoreLiteArmSelBytes : Nat -> ByteArray
-  | 0 => ⟨#[0x4e, 0xd3, 0x88, 0x5e]⟩ -- set(string)
-  | 1 => ⟨#[0xa3, 0xd3, 0x5f, 0x36]⟩ -- currentLength()
-  | _ => ⟨#[0xa6, 0xdf, 0xa2, 0x62]⟩ -- clearCurrent()
-
 /-- The 4-byte function selector word the dispatcher computes from `calldata[0:32]`. -/
 abbrev stringStoreLiteSelWord (I : ExecutionEnv) : UInt256 :=
   UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
-
-/-- The first selector arm after the standard solc dispatch prefix. -/
-abbrev stringStoreLiteFirstArmPc : UInt256 := ⟨30⟩
 
 theorem stringStoreLiteTransitions :
     stringStoreLiteContract.transitions =
       [setTransition, clearCurrentTransition, currentLengthGetter] :=
   rfl
 
+/-! ## EVM dispatcher traces
 
-theorem stringStoreLiteArmsWellFormed :
-    ∀ j, j ≤ 2 → armWellFormed stringStoreLiteBytecode
-      (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc j) := by
-  intro j hj
-  interval_cases j <;>
-    exact ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
+The traces in this file chain the block summaries generated from the runtime bytecode
+(`RuntimeBlocks_00*.lean`, `scripts/scaffold.py blocks`); their instruction decodes come from the
+kernel-checked disassembly in `Bytecode.lean`.  The arms are tested in the order `set` (pc 25),
+`currentLength` (pc 41), `clearCurrent` (pc 52). -/
 
-theorem stringStoreLiteArmEq (I : ExecutionEnv) (hsz : 4 ≤ I.calldata.size)
-    (j : Nat) (hj : j < 3) :
-    UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc j))
-        (stringStoreLiteSelWord I)
-      = if (stringStoreLiteArmSelBytes j == I.calldata.extract 0 4) then ⟨1⟩ else ⟨0⟩ := by
-  interval_cases j <;> exact evmSelectorDecode hsz _ _ _ _ _ (by decide)
+open stringStoreLiteBlocks
 
-theorem stringStoreLiteArmMatches {I : ExecutionEnv} (i : Nat) (hi : i < 3)
-    (hsz : 4 ≤ I.calldata.size)
-    (hsel : (stringStoreLiteArmSelBytes i == I.calldata.extract 0 4) = true) :
-    (∀ j, j < i →
-      UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc j))
-        (stringStoreLiteSelWord I) = ⟨0⟩)
-    ∧ UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc i))
-        (stringStoreLiteSelWord I) ≠ ⟨0⟩ := by
-  have hci : I.calldata.extract 0 4 = stringStoreLiteArmSelBytes i :=
-    (byteArray_eq_of_beq hsel).symm
-  refine ⟨fun j hj => ?_, ?_⟩
-  · rw [stringStoreLiteArmEq I hsz j (by omega), hci]
-    interval_cases i <;> interval_cases j <;> decide
-  · rw [stringStoreLiteArmEq I hsz i hi, hci]
-    interval_cases i <;> decide
+/-- `MLOAD 0x40` over the initial free-pointer memory reads `0x80`. -/
+theorem memLoad64_solcFreePtrMem : memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ :=
+  solcFreePtrMem_mload64
 
-theorem stringStoreLiteReachBody {σ A I} {g : Sat256}
-    (i : Nat) (hi : i ≤ 2) (bodyPC : UInt256)
+/-- `MLOAD 0x40` after a return word is stored at `0x80` still reads `0x80`. -/
+theorem memLoad64_solcReturnMem (v : UInt256) :
+    memLoad (UInt256.ofNat 64) (solcReturnMem v) = ⟨128⟩ :=
+  solcReturnMem_mload64 v
+
+/-- Dispatcher prefix: the non-payable guard and the size check pass; the selector arms start at
+    pc 25 with the free pointer stored. -/
+theorem stringStoreLiteX_toArms {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (heq0 : ∀ j, j < i →
-      UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc j))
-        (stringStoreLiteSelWord I) = ⟨0⟩)
-    (htake : UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc i))
-        (stringStoreLiteSelWord I) ≠ ⟨0⟩)
-    (hjd : (D_J stringStoreLiteBytecode 0).contains bodyPC = true)
-    (hbody : armTgt stringStoreLiteBytecode
-        (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc i) = bodyPC) :
-    ∃ k C, RD fork stringStoreLiteBytecode I g (initState σ g A I) bodyPC
-        [stringStoreLiteSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-        σ k C := by
-  have hprefix : solcDispatchPrefixWellFormed stringStoreLiteBytecode stringStoreLiteFirstArmPc := by
-    solc_dispatch_prefix
-  simpa [stringStoreLiteSelWord, solcSelectorWord] using
-    (solcDispatchReachBody
-      (σ := σ) (A := A) (I := I) (g := g)
-      (code := stringStoreLiteBytecode) (firstArmPc := stringStoreLiteFirstArmPc)
-      (bodyPC := bodyPC) (i := i)
-      hcode hwv hsz hsize hprefix (by jump_dest)
-      (fun j hj => stringStoreLiteArmsWellFormed j (le_trans hj hi))
-      (fun j hj => by
-        simpa [stringStoreLiteSelWord, solcSelectorWord] using heq0 j hj)
-      (by simpa [stringStoreLiteSelWord, solcSelectorWord] using htake)
-      hjd hbody)
+    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size) :
+    ∃ k C, RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨25⟩ []
+        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
+  have r0 : RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := stringStoreLite_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  exact ⟨_, _, stringStoreLite_block_15_fallthrough (by rd_stack)
+    (lt_four_eq_zero_of_ge hsz hsize) r1⟩
 
 theorem stringStoreLiteReachCurrentLength {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
@@ -148,11 +109,12 @@ theorem stringStoreLiteReachCurrentLength {σ A I} {g : Sat256}
     ∃ k C, RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨115⟩
         [stringStoreLiteSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
         σ k C := by
-  rcases stringStoreLiteArmMatches 1 (by decide) hsz
-      (by simpa [selIs, stringStoreLiteArmSelBytes] using hsel) with
-    ⟨heq0, htake⟩
-  exact stringStoreLiteReachBody 1 (by decide) ⟨115⟩ hcode hwv hsz hsize heq0 htake
-    (by jump_dest) (by decide)
+  obtain ⟨_, _, r⟩ := stringStoreLiteX_toArms (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have hcd := (byteArray_eq_of_beq hsel).symm
+  have r1 := stringStoreLite_block_25_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0x4e 0xd3 0x88 0x5e ⟨1322485854⟩ (by decide), hcd]; rfl) r
+  exact ⟨_, _, stringStoreLite_block_41_taken (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0xa3 0xd3 0x5f 0x36 ⟨2748538678⟩ (by decide), hcd]; decide) r1⟩
 
 theorem stringStoreLiteReachClearCurrent {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
@@ -161,25 +123,18 @@ theorem stringStoreLiteReachClearCurrent {σ A I} {g : Sat256}
     ∃ k C, RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨145⟩
         [stringStoreLiteSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
         σ k C := by
-  rcases stringStoreLiteArmMatches 2 (by decide) hsz
-      (by simpa [selIs, stringStoreLiteArmSelBytes] using hsel) with
-    ⟨heq0, htake⟩
-  exact stringStoreLiteReachBody 2 (by decide) ⟨145⟩ hcode hwv hsz hsize heq0 htake
-    (by jump_dest) (by decide)
+  obtain ⟨_, _, r⟩ := stringStoreLiteX_toArms (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have hcd := (byteArray_eq_of_beq hsel).symm
+  have r1 := stringStoreLite_block_25_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0x4e 0xd3 0x88 0x5e ⟨1322485854⟩ (by decide), hcd]; rfl) r
+  have r2 := stringStoreLite_block_41_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0xa3 0xd3 0x5f 0x36 ⟨2748538678⟩ (by decide), hcd]; rfl) r1
+  exact ⟨_, _, stringStoreLite_block_52_taken (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0xa6 0xdf 0xa2 0x62 ⟨2799673954⟩ (by decide), hcd]; decide) r2⟩
 
-theorem stringStoreLiteReachSet {σ A I} {g : Sat256}
-    (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
-    (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
-    (hsel : selIs I ⟨#[0x4e, 0xd3, 0x88, 0x5e]⟩) :
-    ∃ k C, RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨67⟩
-        [stringStoreLiteSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-        σ k C := by
-  rcases stringStoreLiteArmMatches 0 (by decide) hsz
-      (by simpa [selIs, stringStoreLiteArmSelBytes] using hsel) with
-    ⟨heq0, htake⟩
-  exact stringStoreLiteReachBody 0 (by decide) ⟨67⟩ hcode hwv hsz hsize heq0 htake
-    (by jump_dest) (by decide)
-
+/-- **`set` arm → argument decoder (pc 25 → 645).**  `set`'s wrapper pushes the return addresses
+    (`88` after decode, `93` after the body) and `[headStart = 4, dataEnd]`, and jumps into solc's
+    `abi_decode_tuple_(string)` at pc 645. -/
 theorem stringStoreLiteReachSetDecoder {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
@@ -188,19 +143,14 @@ theorem stringStoreLiteReachSetDecoder {σ A I} {g : Sat256}
       (initState σ g A I) ⟨645⟩
       [⟨4⟩, UInt256.ofNat I.calldata.size, ⟨88⟩, ⟨93⟩, stringStoreLiteSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, hreach⟩ := stringStoreLiteReachSet
-    (σ := σ) (A := A) (I := I)
-    (g := g) hcode hwv hsz hsize hsel
-  have hsizeWord :
-      (⟨4⟩ : UInt256) + UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩ =
-        UInt256.ofNat I.calldata.size := by
-    exact uadd_lit_usub_ofNat_lit hsz hsize
-  exact ⟨_, _, by
-    simpa [hsizeWord] using
-      (evm_run hreach with [
-        jumpdest, push2 ⟨93⟩, push1 ⟨4⟩, dup1, calldatasize, sub, dup2, add, swap1,
-        push2 ⟨88⟩, swap2, swap1, push2 ⟨645⟩,
-        jump (by jump_dest) ])⟩
+  obtain ⟨_, _, r⟩ := stringStoreLiteX_toArms (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have hcd := (byteArray_eq_of_beq hsel).symm
+  have r1 := stringStoreLite_block_25_taken (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0x4e 0xd3 0x88 0x5e ⟨1322485854⟩ (by decide), hcd]; decide) r
+  have r2 := stringStoreLite_block_67 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [uadd_lit_usub_ofNat_lit hsz hsize] at r2
+  exact ⟨_, _, r2⟩
 
 theorem stringStoreLiteDispatch_set {cd : ByteArray}
     (hsel : (⟨#[0x4e, 0xd3, 0x88, 0x5e]⟩ == cd.extract 0 4) = true) :
@@ -393,7 +343,6 @@ theorem decodeCalldata_set_none_payloadShort {I : ExecutionEnv}
   show decodeCalldata ["value"] [.string] I.calldata = none
   exact decodeCalldata_string_none_payload_short (x := "value") hsz36 hhi hoffMax hlenWord
     hlenMax hpayload
-
 
 theorem decodeCalldata_set_empty {I : ExecutionEnv}
     (hsz36 : 36 ≤ I.calldata.size) (_hhi : I.calldata.size < 2 ^ 255 + 4)
@@ -889,7 +838,6 @@ theorem setBodyRevertsOfWrite {evm : EVM.State} {value : ByteArray}
 def currentLengthHeaderWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
   σ.get? I.codeOwner |>.option ⟨0⟩ (fun acc => acc.storage.getD ⟨0⟩ ⟨0⟩)
 
-
 theorem currentLengthBaseSlot :
     stringStoreLiteLayout { base := "current" } = some (.anchor ⟨0⟩) :=
   stringStoreLiteLayout_current
@@ -1142,7 +1090,6 @@ theorem assignCurrentEmptyFromZero {evm : EVM.State}
     (evm := evm) (ref := currentRef) (er := { base := "current", steps := [] })
     (baseSlot := ⟨0⟩) rfl hresolve currentLengthBaseSlot hload
 
-
 theorem setDecodedValueBytes_size_ne_zero {I : ExecutionEnv}
     (hoffMax : ¬ ABI.solcMaxU64 < (calldataWord I.calldata 4).toNat)
     (hpayload :
@@ -1160,16 +1107,6 @@ theorem setDecodedValueBytes_size_ne_zero {I : ExecutionEnv}
   rw [calldataLengthWord_eq_abi I.calldata hoffMax]
   exact uint256_toNat_eq_zero hzero
 
-
-def solcPanicSelectorWord : UInt256 :=
-  ⟨35408467139433450592217433187231851964531694900788300625387963629091585785856⟩
-
-def solcPanic22Mem1 : ByteArray :=
-  solcPanicSelectorWord.toByteArray.write 0 solcFreePtrMem 0 32
-
-def solcPanic22Mem : ByteArray :=
-  (⟨34⟩ : UInt256).toByteArray.write 0 solcPanic22Mem1 4 32
-
 def currentLengthZeroAllocMem : ByteArray :=
   (⟨160⟩ : UInt256).toByteArray.write 0 solcFreePtrMem 64 32
 
@@ -1178,18 +1115,6 @@ def currentLengthZeroMem : ByteArray :=
 
 def currentLengthZeroReturnMem : ByteArray :=
   (⟨0⟩ : UInt256).toByteArray.write 0 currentLengthZeroMem 160 32
-
-def setMalformedPanicMem1 : ByteArray :=
-  solcPanicSelectorWord.toByteArray.write 0 currentLengthZeroReturnMem 0 32
-
-def setMalformedPanicMem : ByteArray :=
-  (⟨34⟩ : UInt256).toByteArray.write 0 setMalformedPanicMem1 4 32
-
-def setMalformedPanicMem1Of (mem : ByteArray) : ByteArray :=
-  solcPanicSelectorWord.toByteArray.write 0 mem 0 32
-
-def setMalformedPanicMemOf (mem : ByteArray) : ByteArray :=
-  (⟨34⟩ : UInt256).toByteArray.write 0 (setMalformedPanicMem1Of mem) 4 32
 
 def setEmptyReturnMem : ByteArray :=
   (⟨0⟩ : UInt256).toByteArray.write 0 currentLengthZeroReturnMem 160 32
@@ -1289,7 +1214,6 @@ theorem currentLengthPayloadReturnMem_read192 (len header : UInt256) :
     (currentLengthPayloadReturnMem len header).readWithPadding 192 32 =
       UInt256.toByteArray len := by
   exact solcBytesReturnPayloadReturnMem_read192 len (currentLengthPayloadWord header)
-
 
 theorem currentLengthFreePtr_eq_192_of_short_nonzero {len : UInt256}
     (hnonzero : len ≠ ⟨0⟩) (hlt32 : len.toNat < 32) :
@@ -1529,81 +1453,38 @@ theorem stringStoreLiteBodyReverts_nonPayable (t : TransitionDecl)
 theorem stringStoreLiteX_callvalue_ne {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  exact solcGuardCallvalueNonzeroRevert
-    (ctgt := solcGuardTgt stringStoreLiteBytecode)
-    (opC := solcGuardTgtOp stringStoreLiteBytecode)
-    (wC := solcGuardTgtWidth stringStoreLiteBytecode)
-    (solcGuardPrologueRD hcode (by decide) (by decide) (by decide) (by decide)
-      (by decide) (by decide))
-    hwv (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have r0 : RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  exact stringStoreLite_block_12 (by rd_stack)
+    (stringStoreLite_block_0_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hwv) r0)
 
 theorem stringStoreLiteX_short {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : I.calldata.size < 4) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have h0 := solcGuardPrologueRD (fork := fork) (σ := σ)     (A := A) (g := g) hcode (by decide) (by decide) (by decide) (by decide) (by decide)
-      (by decide)
-  obtain ⟨_, _, h1⟩ := solcGuardCallvalueZero
-    (ctgt := solcGuardTgt stringStoreLiteBytecode)
-    (opC := solcGuardTgtOp stringStoreLiteBytecode)
-    (wC := solcGuardTgtWidth stringStoreLiteBytecode) h0 hwv
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by jump_dest)
-  exact solcCalldataShortRevert
-    (bodyPc := solcDispatchBodyPc stringStoreLiteBytecode)
-    (rtgt := solcCalldataRevertTgt stringStoreLiteBytecode)
-    (opR := solcCalldataRevertTgtOp stringStoreLiteBytecode)
-    (wR := solcCalldataRevertTgtWidth stringStoreLiteBytecode)
-    h1 hsz (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by jump_dest) (by decide) (by decide) (by decide)
+  have r0 : RD fork stringStoreLiteBytecode I g (initState σ g A I) ⟨0⟩ [] ByteArray.empty
+      (UInt256.ofNat 0) ByteArray.empty σ 0 0 := RD.initState hcode
+  have r1 := stringStoreLite_block_0_taken (by rd_stack) (by rw [hwv]; decide) r0
+  exact stringStoreLite_block_63 (by rd_stack)
+    (stringStoreLite_block_15_taken (by rd_stack) (lt_four_ne_zero_of_lt hsz) r1)
 
 theorem stringStoreLiteX_noMatch {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
     (hsz : 4 ≤ I.calldata.size) (hsize : I.calldata.size < UInt256.size)
     (hnm : ∀ i, i < 3 → (stringStoreLiteSelBytes i == I.calldata.extract 0 4) = false) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have heq0 : ∀ j, j < 3 →
-      UInt256.eq
-        (armSelNat stringStoreLiteBytecode
-          (nthArmPc stringStoreLiteBytecode stringStoreLiteFirstArmPc j))
-        (stringStoreLiteSelWord I) = ⟨0⟩ := by
-    intro j hj
-    interval_cases j
-    · have hmiss : (stringStoreLiteArmSelBytes 0 == I.calldata.extract 0 4) = false := by
-        simpa [stringStoreLiteArmSelBytes, stringStoreLiteSelBytes] using hnm 0 (by omega)
-      rw [stringStoreLiteArmEq I hsz 0 (by decide), hmiss]
-      rfl
-    · have hmiss : (stringStoreLiteArmSelBytes 1 == I.calldata.extract 0 4) = false := by
-        simpa [stringStoreLiteArmSelBytes, stringStoreLiteSelBytes] using hnm 2 (by omega)
-      rw [stringStoreLiteArmEq I hsz 1 (by decide), hmiss]
-      rfl
-    · have hmiss : (stringStoreLiteArmSelBytes 2 == I.calldata.extract 0 4) = false := by
-        simpa [stringStoreLiteArmSelBytes, stringStoreLiteSelBytes] using hnm 1 (by omega)
-      rw [stringStoreLiteArmEq I hsz 2 (by decide), hmiss]
-      rfl
-  have hprefix : solcDispatchPrefixWellFormed stringStoreLiteBytecode stringStoreLiteFirstArmPc := by
-    solc_dispatch_prefix
-  obtain ⟨_, _, h30⟩ := solcDispatchReachSelector (fork := fork)
-    (σ := σ) (A := A) (I := I)
-    (g := g) (code := stringStoreLiteBytecode) (firstPc := stringStoreLiteFirstArmPc)
-    hcode hwv hsz hsize hprefix (by jump_dest)
-  have h41 := h30.selectorArmNotTakenAuto
-    (stringStoreLiteArmsWellFormed 0 (by decide)) (heq0 0 (by decide)) (by simp)
-  have h52 := h41.selectorArmNotTakenAuto
-    (by simpa [nthArmPc] using stringStoreLiteArmsWellFormed 1 (by decide))
-    (by simpa [nthArmPc] using heq0 1 (by decide)) (by simp)
-  have h63 := h52.selectorArmNotTakenAuto
-    (by simpa [nthArmPc] using stringStoreLiteArmsWellFormed 2 (by decide))
-    (by simpa [nthArmPc] using heq0 2 (by decide)) (by simp)
-  have h63' : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨63⟩
-      [stringStoreLiteSelWord I] solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-      σ k C := by
-    exact ⟨_, _, by
-      simpa [stringStoreLiteFirstArmPc, nthArmPc, selArmNextPc, armTgtWidth,
-        selArmJumpiPc, selArmPushTgtPc, selArmEqPc, selArmPush4Pc] using! h63⟩
-  obtain ⟨_, _, h63rd⟩ := h63'
-  have h64 := h63rd.jumpdest (by decide) (by simp)
-  exact h64.revertStub (by decide) (by decide) (by decide) (by simp)
+  obtain ⟨_, _, r⟩ := stringStoreLiteX_toArms (σ := σ) (A := A) (g := g) hcode hwv hsz hsize
+  have h0 := hnm 0 (by omega)
+  have h1 := hnm 1 (by omega)
+  have h2 := hnm 2 (by omega)
+  simp only [stringStoreLiteSelBytes] at h0 h1 h2
+  have r1 := stringStoreLite_block_25_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0x4e 0xd3 0x88 0x5e ⟨1322485854⟩ (by decide), h0]; rfl) r
+  have r2 := stringStoreLite_block_41_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0xa3 0xd3 0x5f 0x36 ⟨2748538678⟩ (by decide), h2]; rfl) r1
+  have r3 := stringStoreLite_block_52_fallthrough (by rd_stack)
+    (by erw [evmSelectorDecode hsz 0xa6 0xdf 0xa2 0x62 ⟨2799673954⟩ (by decide), h1]; rfl) r2
+  exact stringStoreLite_block_63 (by rd_stack) r3
 
 theorem stringStoreLiteNonPayable {σ A I} {g : UInt256}
     (hcode : I.code = stringStoreLiteBytecode)
@@ -1661,20 +1542,10 @@ theorem stringStoreLiteX_currentLengthReachDecoder {σ A I} {g : Sat256}
       [currentLengthHeaderWord σ I, ⟨286⟩, ⟨0⟩, ⟨0⟩, ⟨123⟩,
         stringStoreLiteSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd115⟩ := hreach
-  have rd273 := evm_run rd115 with [
-    jumpdest, push2 ⟨123⟩, push2 ⟨273⟩, jump (by jump_dest)]
-  have rd277 := evm_run rd273 with [
-    jumpdest, push0, push0, dup1]
-  obtain ⟨_, _, rd278₀⟩ := rd277.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd278⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨278⟩
-        [currentLengthHeaderWord σ I, ⟨0⟩, ⟨0⟩, ⟨123⟩, stringStoreLiteSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd278₀⟩
-  exact ⟨_, _, evm_run rd278 with [
-    push2 ⟨286⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_273 (by rd_stack)
+    (stringStoreLite_block_115 (by rd_stack) r)
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_bytesLengthDecoderLongValid {σ A I} {g : Sat256}
     {header ret : UInt256} {rest : List UInt256}
@@ -1691,19 +1562,10 @@ theorem stringStoreLiteX_bytesLengthDecoderLongValid {σ A I} {g : Sat256}
       (initState σ g A I) ret
       (UInt256.div header ⟨2⟩ :: rest)
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd911 := rd903.jumpiT (by decide) hvalid (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, evm_run rd911 with [
-    jumpdest, pop, swap2, swap1, pop, raw jump (by native_decide) hret
-      (by simp only [List.length_cons]; omega)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_869_taken (by rd_stack) hflag r
+  have r2 := stringStoreLite_block_892_taken (by rd_stack) hvalid r1
+  exact ⟨_, _, stringStoreLite_block_911 (by rd_stack) hret r2⟩
 
 theorem stringStoreLiteX_bytesLengthDecoderLongValidMem {σ A I} {g : Sat256}
     {header ret : UInt256} {rest : List UInt256} {mem rdata : ByteArray} {aw : UInt256}
@@ -1719,19 +1581,10 @@ theorem stringStoreLiteX_bytesLengthDecoderLongValidMem {σ A I} {g : Sat256}
       (initState σ g A I) ret
       (UInt256.div header ⟨2⟩ :: rest)
       mem aw rdata σ k C := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd911 := rd903.jumpiT (by decide) hvalid (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, evm_run rd911 with [
-    jumpdest, pop, swap2, swap1, pop, raw jump (by native_decide) hret
-      (by simp only [List.length_cons]; omega)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_869_taken (by rd_stack) hflag r
+  have r2 := stringStoreLite_block_892_taken (by rd_stack) hvalid r1
+  exact ⟨_, _, stringStoreLite_block_911 (by rd_stack) hret r2⟩
 
 theorem stringStoreLiteX_bytesLengthDecoderShortValid {σ A I} {g : Sat256}
     {header ret : UInt256} {rest : List UInt256}
@@ -1748,20 +1601,11 @@ theorem stringStoreLiteX_bytesLengthDecoderShortValid {σ A I} {g : Sat256}
       (initState σ g A I) ret
       (UInt256.land (UInt256.div header ⟨2⟩) ⟨127⟩ :: rest)
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd911 := rd903.jumpiT (by decide) hvalid (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, evm_run rd911 with [
-    jumpdest, pop, swap2, swap1, pop, raw jump (by native_decide) hret
-      (by simp only [List.length_cons]; omega)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_886 (by rd_stack)
+    (stringStoreLite_block_869_fallthrough (by rd_stack) hflag r)
+  have r2 := stringStoreLite_block_892_taken (by rd_stack) hvalid r1
+  exact ⟨_, _, stringStoreLite_block_911 (by rd_stack) hret r2⟩
 
 theorem stringStoreLiteX_bytesLengthDecoderShortValidMem {σ A I} {g : Sat256}
     {header ret : UInt256} {rest : List UInt256} {mem rdata : ByteArray} {aw : UInt256}
@@ -1777,20 +1621,11 @@ theorem stringStoreLiteX_bytesLengthDecoderShortValidMem {σ A I} {g : Sat256}
       (initState σ g A I) ret
       (UInt256.land (UInt256.div header ⟨2⟩) ⟨127⟩ :: rest)
       mem aw rdata σ k C := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd911 := rd903.jumpiT (by decide) hvalid (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, evm_run rd911 with [
-    jumpdest, pop, swap2, swap1, pop, raw jump (by native_decide) hret
-      (by simp only [List.length_cons]; omega)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_886 (by rd_stack)
+    (stringStoreLite_block_869_fallthrough (by rd_stack) hflag r)
+  have r2 := stringStoreLite_block_892_taken (by rd_stack) hvalid r1
+  exact ⟨_, _, stringStoreLite_block_911 (by rd_stack) hret r2⟩
 
 theorem stringStoreLiteX_currentLengthDecoderLongValid {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -1833,46 +1668,21 @@ theorem stringStoreLiteX_currentLengthReturnFromDecoded {σ A I} {g : Sat256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork stringStoreLiteBytecode g (initState σ g A I) σ
       (UInt256.toByteArray len) := by
-  obtain ⟨_, _, rd286⟩ := hdecoded
-  have rd123 := evm_run rd286 with [
-    jumpdest, swap1, pop, swap1, pop, swap1, jump (by jump_dest)]
-  have rd744 := evm_run rd123 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push2 ⟨136⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763 := evm_run rd738 with [
-    jumpdest, dup3,
-    raw mstore 6 (solcReturnMem len) (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (by rw [show (((⟨128⟩ : UInt256) + ⟨0⟩).toNat) = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    pop, pop, jump (by jump_dest)]
-  have rd136 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact evm_run rd136 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      (solcReturnMem_mload64 len)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray len) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show (UInt256.sub ((⟨128⟩ : UInt256) + ⟨32⟩) ⟨128⟩).toNat = 32 from by decide,
-          solcReturnMem_read128])
-      (by evm_ov)]
+  obtain ⟨_, _, r⟩ := hdecoded
+  have r1 := stringStoreLite_block_123 (by rd_stack)
+    (stringStoreLite_block_286 (by rd_stack) (by jump_dest) r)
+  simp only [rd_block] at r1
+  rw [memLoad64_solcFreePtrMem] at r1
+  have r2 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r1
+  have r3 := stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r2
+  have r4 := stringStoreLite_block_136 (by rd_stack) r3
+  simp only [rd_block] at r4
+  rw [show len.toByteArray.write 0 solcFreePtrMem ((⟨128⟩ : UInt256) + ⟨0⟩).toNat 32
+      = solcReturnMem len from rfl, memLoad64_solcReturnMem] at r4
+  rw [← solcReturnMem_read128]
+  exact r4
 
 theorem stringStoreLiteX_currentLengthLongValid {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -1900,163 +1710,38 @@ theorem stringStoreLiteX_currentLengthShortValid {σ A I} {g : Sat256}
   exact stringStoreLiteX_currentLengthReturnFromDecoded
     (stringStoreLiteX_currentLengthDecoderShortValid hreach hflag hvalid)
 
-theorem stringStoreLiteX_currentLengthMalformedPanic {σ A I} {g : Sat256}
-    {stk : List UInt256}
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨903⟩ stk
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C)
-    (hov : stk.length + 3 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd903⟩ := hreach
-  have rd824 := evm_run rd903 with [
-    push2 ⟨910⟩, push2 ⟨824⟩, jump (by jump_dest)]
-  have rd825 := rd824.jumpdest (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd858 := rd825.pushConst solcPanicSelectorWord (width := 32)
-    (op := Operation.POp.PUSH32) (by decide) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  exact evm_run rd858 with [
-    push0,
-    raw mstore 0 solcPanic22Mem1 (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]; rfl)
-      (by decide) (by simp only [List.length_cons]; omega),
-    push1 ⟨34⟩, push1 ⟨4⟩,
-    raw mstore 0 solcPanic22Mem (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; rfl)
-      (by decide) (by simp only [List.length_cons]; omega),
-    push1 ⟨36⟩, push0,
-    raw rev 0 (by native_decide) mem_cost
-      (by simp only [List.length_cons]; omega)]
-
-theorem stringStoreLiteX_setMalformedPanic {σ A I} {g : Sat256}
-    {stk : List UInt256}
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨903⟩ stk
-      currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C)
-    (hov : stk.length + 3 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd903⟩ := hreach
-  have rd824 := evm_run rd903 with [
-    push2 ⟨910⟩, push2 ⟨824⟩, jump (by jump_dest)]
-  have rd825 := rd824.jumpdest (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd858 := rd825.pushConst solcPanicSelectorWord (width := 32)
-    (op := Operation.POp.PUSH32) (by decide) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  exact evm_run rd858 with [
-    push0,
-    raw mstore 0 setMalformedPanicMem1 (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]; rfl)
-      (by decide) (by simp only [List.length_cons]; omega),
-    push1 ⟨34⟩, push1 ⟨4⟩,
-    raw mstore 0 setMalformedPanicMem (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      (by rw [show (⟨4⟩ : UInt256).toNat = 4 from by decide]; rfl)
-      (by decide) (by simp only [List.length_cons]; omega),
-    push1 ⟨36⟩, push0,
-    raw rev 0 (by native_decide) mem_cost
-      (by simp only [List.length_cons]; omega)]
-
-theorem stringStoreLiteX_bytesLengthDecoderLongMalformed {σ A I} {g : Sat256}
+theorem stringStoreLiteX_bytesLengthDecoderLongMalformed {σ A I} {g : Sat256} {mem rdata : ByteArray} {aw : UInt256}
     {header ret : UInt256} {rest : List UInt256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
+      (header :: ret :: rest) mem aw rdata
       σ k C)
     (hflag : UInt256.land header ⟨1⟩ ≠ ⟨0⟩)
     (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
         (UInt256.lt (UInt256.div header ⟨2⟩) ⟨32⟩) = ⟨0⟩)
     (hov : rest.length + 8 ≤ 1024) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_currentLengthMalformedPanic ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_869_taken (by rd_stack) hflag r
+  have r2 := stringStoreLite_block_892_fallthrough (by rd_stack) hbad r1
+  exact stringStoreLite_block_824 (by rd_stack) (stringStoreLite_block_903 (by rd_stack) r2)
 
-theorem stringStoreLiteX_bytesLengthDecoderShortMalformed {σ A I} {g : Sat256}
+theorem stringStoreLiteX_bytesLengthDecoderShortMalformed {σ A I} {g : Sat256} {mem rdata : ByteArray} {aw : UInt256}
     {header ret : UInt256} {rest : List UInt256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
+      (header :: ret :: rest) mem aw rdata
       σ k C)
     (hflag : UInt256.land header ⟨1⟩ = ⟨0⟩)
     (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
         (UInt256.lt (UInt256.land (UInt256.div header ⟨2⟩) ⟨127⟩) ⟨32⟩) = ⟨0⟩)
     (hov : rest.length + 8 ≤ 1024) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_currentLengthMalformedPanic ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
-
-theorem stringStoreLiteX_bytesLengthDecoderLongMalformedSetMem {σ A I}
-    {g : Sat256} {header ret : UInt256} {rest : List UInt256}
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-      σ k C)
-    (hflag : UInt256.land header ⟨1⟩ ≠ ⟨0⟩)
-    (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
-        (UInt256.lt (UInt256.div header ⟨2⟩) ⟨32⟩) = ⟨0⟩)
-    (hov : rest.length + 8 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_setMalformedPanic ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
-
-theorem stringStoreLiteX_bytesLengthDecoderShortMalformedSetMem {σ A I}
-    {g : Sat256} {header ret : UInt256} {rest : List UInt256}
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-      σ k C)
-    (hflag : UInt256.land header ⟨1⟩ = ⟨0⟩)
-    (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
-        (UInt256.lt (UInt256.land (UInt256.div header ⟨2⟩) ⟨127⟩) ⟨32⟩) = ⟨0⟩)
-    (hov : rest.length + 8 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_setMalformedPanic ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_886 (by rd_stack)
+    (stringStoreLite_block_869_fallthrough (by rd_stack) hflag r)
+  have r2 := stringStoreLite_block_892_fallthrough (by rd_stack) hbad r1
+  exact stringStoreLite_block_824 (by rd_stack) (stringStoreLite_block_903 (by rd_stack) r2)
 
 theorem stringStoreLiteX_currentLengthLongMalformed {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -2066,15 +1751,8 @@ theorem stringStoreLiteX_currentLengthLongMalformed {σ A I} {g : Sat256}
     (hbad : UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
         (UInt256.lt (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨32⟩) = ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := stringStoreLiteX_currentLengthReachDecoder hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest) (by evm_ov)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad (by evm_ov)
-  exact stringStoreLiteX_currentLengthMalformedPanic ⟨_, _, rd903'⟩
+  exact stringStoreLiteX_bytesLengthDecoderLongMalformed
+    (stringStoreLiteX_currentLengthReachDecoder hreach) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem stringStoreLiteX_currentLengthShortMalformed {σ A I} {g : Sat256}
@@ -2086,16 +1764,8 @@ theorem stringStoreLiteX_currentLengthShortMalformed {σ A I} {g : Sat256}
         (UInt256.lt
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) = ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := stringStoreLiteX_currentLengthReachDecoder hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag (by evm_ov)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad (by evm_ov)
-  exact stringStoreLiteX_currentLengthMalformedPanic ⟨_, _, rd903'⟩
+  exact stringStoreLiteX_bytesLengthDecoderShortMalformed
+    (stringStoreLiteX_currentLengthReachDecoder hreach) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem stringStoreLiteX_clearCurrentReachDecoder {σ A I} {g : Sat256}
@@ -2107,21 +1777,10 @@ theorem stringStoreLiteX_clearCurrentReachDecoder {σ A I} {g : Sat256}
       [currentLengthHeaderWord σ I, ⟨307⟩, ⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩,
         stringStoreLiteSelWord I]
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd145⟩ := hreach
-  have rd293 := evm_run rd145 with [
-    jumpdest, push2 ⟨153⟩, push2 ⟨293⟩, jump (by jump_dest)]
-  have rd298 := evm_run rd293 with [
-    jumpdest, push0, push0, push0, dup1]
-  obtain ⟨_, _, rd299₀⟩ := rd298.sload (by decide) (by evm_ov)
-  obtain ⟨_, _, rd299⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨299⟩
-        [currentLengthHeaderWord σ I, ⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd299₀⟩
-  exact ⟨_, _, evm_run rd299 with [
-    push2 ⟨307⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_293 (by rd_stack)
+    (stringStoreLite_block_145 (by rd_stack) r)
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_clearCurrentLongMalformed {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -2166,12 +1825,8 @@ theorem stringStoreLiteX_setDecoderHeadShort {σ A I} {g : Sat256}
   have hslt :
       UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
     solcDecodeLenCheckShort_4_32 hsz hshort hsize
-  exact evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨666⟩, push2 ⟨540⟩,
-    jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact stringStoreLite_block_540 (by rd_stack) <| stringStoreLite_block_659 (by rd_stack) <|
+    stringStoreLite_block_645_fallthrough (by rd_stack) (by erw [hslt]; decide) hdec
 
 theorem stringStoreLiteX_setDecoderHeadHuge {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
@@ -2185,12 +1840,8 @@ theorem stringStoreLiteX_setDecoderHeadHuge {σ A I} {g : Sat256}
   have hslt :
       UInt256.slt (UInt256.sub (UInt256.ofNat I.calldata.size) ⟨4⟩) ⟨32⟩ = ⟨1⟩ :=
     solcDecodeLenCheckHuge_4_32 hbig hsize
-  exact evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiNT (by rw [hslt]; decide),
-    push2 ⟨666⟩, push2 ⟨540⟩,
-    jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact stringStoreLite_block_540 (by rd_stack) <| stringStoreLite_block_659 (by rd_stack) <|
+    stringStoreLite_block_645_fallthrough (by rd_stack) (by erw [hslt]; decide) hdec
 
 theorem stringStoreLiteX_setDecoderOffsetHuge {σ A I} {g : Sat256}
     (hcode : I.code = stringStoreLiteBytecode) (hwv : I.weiValue = ⟨0⟩)
@@ -2213,19 +1864,9 @@ theorem stringStoreLiteX_setDecoderOffsetHuge {σ A I} {g : Sat256}
           (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨0⟩).toNat 32))
           ⟨18446744073709551615⟩ = ⟨1⟩ := by
     simpa [calldataWord] using! hgt
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  exact evm_run rd681 with [
-    dup2,
-    gt, iszero, push2 ⟨696⟩,
-    jumpiNT (by rw [hgt']; decide),
-    push2 ⟨695⟩, push2 ⟨544⟩,
-    jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have r2 := stringStoreLite_block_667_fallthrough (by rd_stack) (by erw [hgt']; decide) r1
+  exact stringStoreLite_block_544 (by rd_stack) (stringStoreLite_block_688 (by rd_stack) r2)
 
 theorem stringStoreLiteX_stringDecoder560LengthShort {σ A I} {g : Sat256}
     {k C : Nat} {start ennd ret headOff : UInt256} {R : List UInt256}
@@ -2235,11 +1876,8 @@ theorem stringStoreLiteX_stringDecoder560LengthShort {σ A I} {g : Sat256}
     (hstart : UInt256.slt (start + ⟨31⟩) ennd = ⟨0⟩)
     (hov : R.length + 12 ≤ 1024) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  exact evm_run rd with [
-    jumpdest, push0, push0, dup4, push1 ⟨31⟩, dup5, add, slt, push2 ⟨581⟩,
-    jumpiNT (by exact hstart),
-    push2 ⟨580⟩, push2 ⟨548⟩, jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  exact stringStoreLite_block_548 (by rd_stack) <| stringStoreLite_block_573 (by rd_stack) <|
+    stringStoreLite_block_560_fallthrough (by rd_stack) hstart rd
 
 theorem stringStoreLiteX_stringDecoder560LengthHuge {σ A I} {g : Sat256}
     {k C : Nat} {start ennd ret headOff : UInt256} {R : List UInt256}
@@ -2252,17 +1890,9 @@ theorem stringStoreLiteX_stringDecoder560LengthHuge {σ A I} {g : Sat256}
         ⟨18446744073709551615⟩ = ⟨1⟩)
     (hov : R.length + 12 ≤ 1024) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd581 := evm_run rd with [
-    jumpdest, push0, push0, dup4, push1 ⟨31⟩, dup5, add, slt, push2 ⟨581⟩,
-    jumpiT (by rw [hstart]; decide) (by jump_dest)]
-  have rd595 := RD.pushConst (evm_run rd581 with [jumpdest, dup3, calldataload, swap1, pop])
-    ⟨18446744073709551615⟩ (width := 8) (op := .PUSH8)
-    (by decide) (by native_decide) (by evm_ov)
-  exact evm_run rd595 with [
-    dup2, gt, iszero, push2 ⟨610⟩,
-    jumpiNT (by rw [hlenMax]; decide),
-    push2 ⟨609⟩, push2 ⟨552⟩, jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  have r1 := stringStoreLite_block_560_taken (by rd_stack) (by erw [hstart]; decide) rd
+  have r2 := stringStoreLite_block_581_fallthrough (by rd_stack) (by erw [hlenMax]; decide) r1
+  exact stringStoreLite_block_552 (by rd_stack) (stringStoreLite_block_602 (by rd_stack) r2)
 
 theorem stringStoreLiteX_stringDecoder560PayloadShort {σ A I} {g : Sat256}
     {k C : Nat} {start ennd ret headOff : UInt256} {R : List UInt256}
@@ -2279,20 +1909,10 @@ theorem stringStoreLiteX_stringDecoder560PayloadShort {σ A I} {g : Sat256}
         ennd = ⟨1⟩)
     (hov : R.length + 12 ≤ 1024) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd581 := evm_run rd with [
-    jumpdest, push0, push0, dup4, push1 ⟨31⟩, dup5, add, slt, push2 ⟨581⟩,
-    jumpiT (by rw [hstart]; decide) (by jump_dest)]
-  have rd595 := RD.pushConst (evm_run rd581 with [jumpdest, dup3, calldataload, swap1, pop])
-    ⟨18446744073709551615⟩ (width := 8) (op := .PUSH8)
-    (by decide) (by native_decide) (by evm_ov)
-  exact evm_run rd595 with [
-    dup2, gt, iszero, push2 ⟨610⟩,
-    jumpiT (by rw [hlenMax]; decide) (by jump_dest),
-    jumpdest, push1 ⟨32⟩, dup4, add, swap2, pop,
-    dup4, push1 ⟨1⟩, dup3, mul, dup4, add, gt, iszero, push2 ⟨638⟩,
-    jumpiNT (by rw [hpayload]; decide),
-    push2 ⟨637⟩, push2 ⟨556⟩, jump (by jump_dest),
-    jumpdest, raw revertStub (by decide) (by decide) (by decide) (by evm_ov) ]
+  have r1 := stringStoreLite_block_560_taken (by rd_stack) (by erw [hstart]; decide) rd
+  have r2 := stringStoreLite_block_581_taken (by rd_stack) (by erw [hlenMax]; decide) r1
+  have r3 := stringStoreLite_block_610_fallthrough (by rd_stack) (by erw [hpayload]; decide) r2
+  exact stringStoreLite_block_556 (by rd_stack) (stringStoreLite_block_630 (by rd_stack) r3)
 
 theorem stringStoreLiteX_stringDecoder560Ok {σ A I} {g : Sat256}
     {k C : Nat} {start ennd ret headOff : UInt256} {R : List UInt256}
@@ -2313,22 +1933,10 @@ theorem stringStoreLiteX_stringDecoder560Ok {σ A I} {g : Sat256}
       (uInt256OfByteArray (I.calldata.readBytes start.toNat 32) ::
         (start + ⟨32⟩) :: headOff :: R)
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k' C' := by
-  have rd581 := evm_run rd with [
-    jumpdest, push0, push0, dup4, push1 ⟨31⟩, dup5, add, slt, push2 ⟨581⟩,
-    jumpiT (by rw [hstart]; decide) (by jump_dest)]
-  have rd595 := RD.pushConst (evm_run rd581 with [jumpdest, dup3, calldataload, swap1, pop])
-    ⟨18446744073709551615⟩ (width := 8) (op := .PUSH8)
-    (by decide) (by native_decide) (by evm_ov)
-  have rd638 := evm_run rd595 with [
-    dup2, gt, iszero, push2 ⟨610⟩,
-    jumpiT (by rw [hlenMax]; decide) (by jump_dest),
-    jumpdest, push1 ⟨32⟩, dup4, add, swap2, pop,
-    dup4, push1 ⟨1⟩, dup3, mul, dup4, add, gt, iszero, push2 ⟨638⟩,
-    jumpiT (by rw [hpayload]; decide) (by jump_dest)]
-  exact ⟨_, _, by
-    simpa using
-      (evm_run rd638 with [
-        jumpdest, swap3, pop, swap3, swap1, pop, jump hret])⟩
+  have r1 := stringStoreLite_block_560_taken (by rd_stack) (by erw [hstart]; decide) rd
+  have r2 := stringStoreLite_block_581_taken (by rd_stack) (by erw [hlenMax]; decide) r1
+  have r3 := stringStoreLite_block_610_taken (by rd_stack) (by erw [hpayload]; decide) r2
+  exact ⟨_, _, stringStoreLite_block_638 (by rd_stack) hret r3⟩
 
 set_option maxHeartbeats 1200000 in
 theorem stringStoreLiteX_setDecoderLengthShort {σ A I} {g : Sat256}
@@ -2348,7 +1956,7 @@ theorem stringStoreLiteX_setDecoderLengthShort {σ A I} {g : Sat256}
   have hgt :
       UInt256.gt (calldataWord I.calldata 4) ⟨18446744073709551615⟩ = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by native_decide]
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by rfl]
     exact Nat.le_of_not_gt hoffMax
   have hgt' :
       UInt256.gt
@@ -2392,18 +2000,10 @@ theorem stringStoreLiteX_setDecoderLengthShort {σ A I} {g : Sat256}
         omega
       · rw [ulit_toNat' I.calldata.size hsize]
         omega
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd696 := evm_run rd681 with [
-    dup2, gt, iszero, push2 ⟨696⟩,
-    jumpiT (by rw [hgt']; decide) (by jump_dest)]
-  have rd560 := evm_run rd696 with [
-    jumpdest, push2 ⟨708⟩, dup6, dup3, dup7, add, push2 ⟨560⟩,
-    jump (by jump_dest)]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have rd560 := stringStoreLite_block_696 (by rd_stack) <|
+    stringStoreLite_block_667_taken (by rd_stack) (by erw [hgt']; decide) r1
+  simp only [rd_block] at rd560
   exact stringStoreLiteX_stringDecoder560LengthShort rd560
     (by simpa [calldataWord] using! hstart) (by evm_ov)
 
@@ -2424,7 +2024,7 @@ theorem stringStoreLiteX_setDecoderSignedStartHigh {σ A I} {g : Sat256}
   have hgt :
       UInt256.gt (calldataWord I.calldata 4) ⟨18446744073709551615⟩ = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by native_decide]
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by rfl]
     exact Nat.le_of_not_gt hoffMax
   have hgt' :
       UInt256.gt
@@ -2435,18 +2035,10 @@ theorem stringStoreLiteX_setDecoderSignedStartHigh {σ A I} {g : Sat256}
       UInt256.slt ((((⟨4⟩ : UInt256) + calldataWord I.calldata 4) + ⟨31⟩))
           (UInt256.ofNat I.calldata.size) = ⟨0⟩ :=
     calldataStart_slt_zero_of_size_high I.calldata hoffMax hsize hsizeSign
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd696 := evm_run rd681 with [
-    dup2, gt, iszero, push2 ⟨696⟩,
-    jumpiT (by rw [hgt']; decide) (by jump_dest)]
-  have rd560 := evm_run rd696 with [
-    jumpdest, push2 ⟨708⟩, dup6, dup3, dup7, add, push2 ⟨560⟩,
-    jump (by jump_dest)]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have rd560 := stringStoreLite_block_696 (by rd_stack) <|
+    stringStoreLite_block_667_taken (by rd_stack) (by erw [hgt']; decide) r1
+  simp only [rd_block] at rd560
   exact stringStoreLiteX_stringDecoder560LengthShort rd560
     (by simpa [calldataWord] using! hstart) (by evm_ov)
 
@@ -2475,25 +2067,17 @@ theorem stringStoreLiteX_setDecoderLengthHuge {σ A I} {g : Sat256}
   have hgt :
       UInt256.gt (calldataWord I.calldata 4) ⟨18446744073709551615⟩ = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by native_decide]
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by rfl]
     exact Nat.le_of_not_gt hoffMax
   have hgt' :
       UInt256.gt
           (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨0⟩).toNat 32))
           ⟨18446744073709551615⟩ = ⟨0⟩ := by
     simpa [calldataWord] using! hgt
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd696 := evm_run rd681 with [
-    dup2, gt, iszero, push2 ⟨696⟩,
-    jumpiT (by rw [hgt']; decide) (by jump_dest)]
-  have rd560 := evm_run rd696 with [
-    jumpdest, push2 ⟨708⟩, dup6, dup3, dup7, add, push2 ⟨560⟩,
-    jump (by jump_dest)]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have rd560 := stringStoreLite_block_696 (by rd_stack) <|
+    stringStoreLite_block_667_taken (by rd_stack) (by erw [hgt']; decide) r1
+  simp only [rd_block] at rd560
   exact stringStoreLiteX_stringDecoder560LengthHuge rd560
     (by simpa [calldataWord] using! hstart)
     (by simpa [calldataWord] using! hlenMax)
@@ -2532,25 +2116,17 @@ theorem stringStoreLiteX_setDecoderPayloadShort {σ A I} {g : Sat256}
   have hgt :
       UInt256.gt (calldataWord I.calldata 4) ⟨18446744073709551615⟩ = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by native_decide]
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by rfl]
     exact Nat.le_of_not_gt hoffMax
   have hgt' :
       UInt256.gt
           (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨0⟩).toNat 32))
           ⟨18446744073709551615⟩ = ⟨0⟩ := by
     simpa [calldataWord] using! hgt
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd696 := evm_run rd681 with [
-    dup2, gt, iszero, push2 ⟨696⟩,
-    jumpiT (by rw [hgt']; decide) (by jump_dest)]
-  have rd560 := evm_run rd696 with [
-    jumpdest, push2 ⟨708⟩, dup6, dup3, dup7, add, push2 ⟨560⟩,
-    jump (by jump_dest)]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have rd560 := stringStoreLite_block_696 (by rd_stack) <|
+    stringStoreLite_block_667_taken (by rd_stack) (by erw [hgt']; decide) r1
+  simp only [rd_block] at rd560
   exact stringStoreLiteX_stringDecoder560PayloadShort rd560
     (by simpa [calldataWord] using! hstart)
     (by simpa [calldataWord] using! hlenMax)
@@ -2597,38 +2173,26 @@ theorem stringStoreLiteX_setDecoderOkCore {σ A I} {g : Sat256}
   have hgt :
       UInt256.gt (calldataWord I.calldata 4) ⟨18446744073709551615⟩ = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by native_decide]
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 by rfl]
     exact Nat.le_of_not_gt hoffMax
   have hgt' :
       UInt256.gt
           (uInt256OfByteArray (I.calldata.readBytes ((⟨4⟩ : UInt256) + ⟨0⟩).toNat 32))
           ⟨18446744073709551615⟩ = ⟨0⟩ := by
     simpa [calldataWord] using! hgt
-  have rd671 := evm_run hdec with [
-    jumpdest, push0, push0, push1 ⟨32⟩, dup4, dup6, sub, slt, iszero, push2 ⟨667⟩,
-    jumpiT (by rw [hslt]; decide) (by jump_dest),
-    jumpdest, push0, dup4, add, calldataload]
-  have rd681 := RD.pushConst rd671 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd696 := evm_run rd681 with [
-    dup2, gt, iszero, push2 ⟨696⟩,
-    jumpiT (by rw [hgt']; decide) (by jump_dest)]
-  have rd560 := evm_run rd696 with [
-    jumpdest, push2 ⟨708⟩, dup6, dup3, dup7, add, push2 ⟨560⟩,
-    jump (by jump_dest)]
+  have r1 := stringStoreLite_block_645_taken (by rd_stack) (by erw [hslt]; decide) hdec
+  have rd560 := stringStoreLite_block_696 (by rd_stack) <|
+    stringStoreLite_block_667_taken (by rd_stack) (by erw [hgt']; decide) r1
+  simp only [rd_block] at rd560
   obtain ⟨_, _, rd708⟩ := stringStoreLiteX_stringDecoder560Ok rd560
     (by simpa [calldataWord] using! hstart)
     (by simpa [calldataWord] using! hlenMax)
     (by simpa [calldataWord] using! hpayload)
     (by jump_dest)
     (by evm_ov)
-  have rd88 := evm_run rd708 with [
-    jumpdest, swap3, pop, swap3, pop, pop, swap3, pop, swap3, swap1, pop,
-    jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [calldataWord] using!
-      (evm_run rd88 with [jumpdest, push2 ⟨175⟩, jump (by jump_dest)])⟩
-
+  have r175 := stringStoreLite_block_88 (by rd_stack) <|
+    stringStoreLite_block_708 (by rd_stack) (by jump_dest) rd708
+  exact ⟨_, _, by simpa [calldataWord] using! r175⟩
 
 def setCalldataMem
     (cd : ByteArray) (len payloadStart : UInt256) : ByteArray :=
@@ -2677,73 +2241,13 @@ theorem stringStoreLiteX_setReachStorageWriteMem {σ A I} {g : Sat256}
         (setPaddedMem I.calldata len payloadStart)
         (setHelperEntryAw len)
         ByteArray.empty σ k' C' := by
-  have rd219 := evm_run rd with [
-    jumpdest, push0, push0, dup4, dup4, dup1, dup1, push1 ⟨31⟩, add,
-    push1 ⟨32⟩, dup1, swap2, div, mul, push1 ⟨32⟩, add,
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2, add, push1 ⟨64⟩,
-    raw mstore 0 (currentLengthAllocMem len) (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      (by
-        rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    dup1, swap4, swap3, swap2, swap1, dup2, dup2,
-    raw mstore 6 (currentLengthMem len) (UInt256.ofNat 5) (by native_decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, dup4, dup4, dup1, dup3, dup5]
-  let awCopy : UInt256 :=
-    UInt256.ofNat (MachineState.M (UInt256.ofNat 5).toNat 160 len.toNat)
-  have hawCopy :
-      UInt256.ofNat
-          (MachineState.M (UInt256.ofNat 5).toNat (⟨160⟩ : UInt256).toNat
-            len.toNat) =
-        awCopy := by
-    rw [show (⟨160⟩ : UInt256).toNat = 160 from by decide]
-  have rd220 := RD.calldatacopy
-    (Cₘ awCopy - Cₘ (UInt256.ofNat 5))
-    (setCalldataMem I.calldata len payloadStart)
-    awCopy
-    rd219 (by native_decide)
-    (by
-      simp [M, awCopy]
-      rw [show (((⟨32⟩ : UInt256) + ⟨128⟩).toNat) = 160 from by decide])
-    (by
-      rw [show (((⟨32⟩ : UInt256) + ⟨128⟩).toNat) = 160 from by decide]
-      rfl)
-    hawCopy
-    (by evm_ov)
-  have rd224 := evm_run rd220 with [push0, dup2, dup5, add]
-  let awPad : UInt256 :=
-    UInt256.ofNat (MachineState.M awCopy.toNat (((⟨160⟩ : UInt256) + len).toNat) 32)
-  have rd225 := RD.mstore
-    (Cₘ awPad - Cₘ awCopy)
-    (setPaddedMem I.calldata len payloadStart)
-    awPad
-    rd224 (by native_decide)
-    (by
-      change Cₘ (UInt256.ofNat (MachineState.M awCopy.toNat
-          ((⟨32⟩ : UInt256) + ⟨128⟩ + len).toNat 32)) - Cₘ awCopy =
-        Cₘ awPad - Cₘ awCopy
-      rw [show ((⟨32⟩ : UInt256) + ⟨128⟩ + len) = ((⟨160⟩ : UInt256) + len) from by
-        rw [show ((⟨32⟩ : UInt256) + ⟨128⟩) = ⟨160⟩ from by decide]])
-    (by rfl)
-    (by rfl)
-    (by evm_ov)
-  have rd1350 := evm_run rd225 with [
-    push1 ⟨31⟩, not, push1 ⟨31⟩, dup3, add, and, swap1, pop,
-    dup1, dup4, add, swap3, pop, pop, pop, pop, pop, pop, pop, swap1, pop,
-    dup1, push0, swap1, dup2, push2 ⟨261⟩, swap2, swap1, push2 ⟨1350⟩,
-    jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [setCalldataMem, setPaddedMem, setHelperEntryAw, awCopy, awPad,
-      currentLengthAllocSize, currentLengthFreePtr] using rd1350⟩
+  have r1 := stringStoreLite_block_247 (by rd_stack) (stringStoreLite_block_175 (by rd_stack) rd)
+  simp only [rd_block] at r1
+  rw [memLoad64_solcFreePtrMem] at r1
+  have haw : M (M (M (UInt256.ofNat 3) (UInt256.ofNat 64) ⟨32⟩) (UInt256.ofNat 64) ⟨32⟩)
+      ⟨128⟩ ⟨32⟩ = UInt256.ofNat 5 := by decide
+  rw [haw] at r1
+  exact ⟨_, _, r1⟩
 
 theorem setCalldataMem_read128
     (cd : ByteArray) (len payloadStart : UInt256)
@@ -2776,7 +2280,6 @@ theorem setCalldataMem_extract_payload
     (setCalldataMem cd len payloadStart).extract 160 (160 + len.toNat) =
       cd.extract payloadStart.toNat (payloadStart.toNat + len.toNat) := by
   exact solcBytesSetCalldataMem_extract_payload cd len payloadStart hlen hsrc
-
 
 theorem setPaddedMem_read128
     (cd : ByteArray) (len payloadStart : UInt256)
@@ -2811,7 +2314,6 @@ theorem setPaddedMem_size
     (hadd : (((⟨160⟩ : UInt256) + len).toNat) = 160 + len.toNat) :
     (setPaddedMem cd len payloadStart).size = 192 + len.toNat := by
   exact solcBytesSetPaddedMem_size cd len payloadStart hlen hsrc hadd
-
 
 theorem setDecodedValueBytes_eq_extract {I : ExecutionEnv} {len payloadStart : UInt256}
     (hlenAbi :
@@ -2871,7 +2373,6 @@ theorem setHelperEntryAw_mload128_of_short_nonzero {len : UInt256}
     ¬ (⟨128⟩ : UInt256) ≥ setHelperEntryAw len * ⟨32⟩ := by
   rw [setHelperEntryAw_eq_7_of_short_nonzero hnz hshort]
   decide
-
 
 theorem setHelperEntryAw_ge5_of_u64 {len : UInt256}
     (hlenMax : len.toNat ≤ ABI.solcMaxU64) :
@@ -2966,7 +2467,6 @@ theorem setHelperEntryAw_mul32_lt_of_u64 {len : UInt256}
   rw [hcopyToNat, ulit_toNat' _ hentrySize]
   exact hentryNoWrap
 
-
 theorem setHelperEntryAw_mload128_of_u64 {len : UInt256}
     (hlenMax : len.toNat ≤ ABI.solcMaxU64) :
     ¬ (⟨128⟩ : UInt256) ≥ setHelperEntryAw len * ⟨32⟩ :=
@@ -3033,7 +2533,6 @@ theorem setHelperPayloadWord_eq_decodedPayloadWord {I : ExecutionEnv}
   rw [setDecodedValueBytes_eq_extract hlenAbi hpayloadStart hoffMax]
   rw [show (calldataWord I.calldata (4 + (calldataWord I.calldata 4).toNat)).toNat =
       len.toNat by rw [hlenAbi]]
-
 
 theorem setShortPackedHeader_eq_solidityShortBytesWord {I : ExecutionEnv}
     {len payloadStart : UInt256}
@@ -3162,51 +2661,6 @@ theorem setPaddedMem_mload64_short_nonzero
         setPaddedMem_read64 cd len payloadStart hnz hsrc
           (solcBytesSetDataEnd_toNat_of_short hshort))
 
-theorem setPaddedMem_mload64_nonzero_u64
-    (cd : ByteArray) (len payloadStart : UInt256)
-    (hnz : len.toNat ≠ 0)
-    (hlenMax : len.toNat ≤ ABI.solcMaxU64)
-    (hsrc : payloadStart.toNat + len.toNat ≤ cd.size) :
-    (if (⟨64⟩ : UInt256).toNat ≥ (setPaddedMem cd len payloadStart).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((setPaddedMem cd len payloadStart).readWithPadding
-            (⟨64⟩ : UInt256).toNat 32))) = currentLengthFreePtr len := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (⟨64⟩ : UInt256))
-    (v := currentLengthFreePtr len)
-    (by
-      have hge := setPaddedMem_size_ge160 cd len payloadStart hnz hsrc
-        (solcBytesSetDataEnd_toNat_of_u64 hlenMax)
-      rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]
-      omega)
-    (by
-      simpa [show (⟨64⟩ : UInt256).toNat = 64 from by decide] using
-        setPaddedMem_read64 cd len payloadStart hnz hsrc
-          (solcBytesSetDataEnd_toNat_of_u64 hlenMax))
-
-theorem setPaddedMem_mload128_short_nonzero_payloadAw
-    (cd : ByteArray) (len payloadStart : UInt256)
-    (hnz : len.toNat ≠ 0)
-    (hshort : len.toNat < 32)
-    (hsrc : payloadStart.toNat + len.toNat ≤ cd.size) :
-    (if (⟨128⟩ : UInt256).toNat ≥ (setPaddedMem cd len payloadStart).size then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian
-          ((setPaddedMem cd len payloadStart).readWithPadding
-            (⟨128⟩ : UInt256).toNat 32))) = len := by
-  exact mloadWordValue_of_readWithPadding
-    (off := (⟨128⟩ : UInt256)) (v := len)
-    (by
-      have hge := setPaddedMem_size_ge160 cd len payloadStart hnz hsrc
-        (solcBytesSetDataEnd_toNat_of_short hshort)
-      rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]
-      omega)
-    (by
-      simpa [show (⟨128⟩ : UInt256).toNat = 128 from by decide] using
-        setPaddedMem_read128 cd len payloadStart hnz hsrc
-          (solcBytesSetDataEnd_toNat_of_short hshort))
-
 def setShortReturnMem
     (cd : ByteArray) (len payloadStart : UInt256) : ByteArray :=
   len.toByteArray.write 0 (setPaddedMem cd len payloadStart) 192 32
@@ -3286,302 +2740,26 @@ theorem stringStoreLiteX_setEmptyReachStorageWrite {σ A I} {g : Sat256}
         [⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart,
           ⟨93⟩, stringStoreLiteSelWord I]
         currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k' C' := by
-  have rd219 := evm_run rd with [
-    jumpdest, push0, push0, dup4, dup4, dup1, dup1, push1 ⟨31⟩, add,
-    push1 ⟨32⟩, dup1, swap2, div, mul, push1 ⟨32⟩, add,
-    push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2, add, push1 ⟨64⟩,
-    raw mstore 0 currentLengthZeroAllocMem (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    dup1, swap4, swap3, swap2, swap1, dup2, dup2,
-    raw mstore 6 currentLengthZeroMem (UInt256.ofNat 5) (by native_decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, dup4, dup4, dup1, dup3, dup5]
-  let awCopy : UInt256 :=
-    UInt256.ofNat (MachineState.M (UInt256.ofNat 5).toNat (⟨160⟩ : UInt256).toNat
-      (⟨0⟩ : UInt256).toNat)
-  have hawCopy :
-      UInt256.ofNat (MachineState.M (UInt256.ofNat 5).toNat (⟨160⟩ : UInt256).toNat
-        (⟨0⟩ : UInt256).toNat) = awCopy := by
-    rfl
-  have rd220 := RD.calldatacopy
-    (Cₘ awCopy - Cₘ (UInt256.ofNat 5))
-    currentLengthZeroMem
-    awCopy
-    rd219 (by native_decide)
-    (by
-      simp [M, awCopy]
-      rw [show (((⟨32⟩ : UInt256) + ⟨128⟩).toNat) =
-          (⟨160⟩ : UInt256).toNat by native_decide])
-    (by
-      simpa using!
-        byteArray_write_zero_length I.calldata currentLengthZeroMem payloadStart.toNat 160)
-    hawCopy
-    (by evm_ov)
-  have rd224 := evm_run rd220 with [push0, dup2, dup5, add]
-  let awPad : UInt256 :=
-    UInt256.ofNat (MachineState.M awCopy.toNat (⟨160⟩ : UInt256).toNat 32)
-  have rd225 := RD.mstore
-    (Cₘ awPad - Cₘ awCopy)
-    currentLengthZeroReturnMem
-    awPad
-    rd224 (by native_decide)
-    (by
-      change Cₘ (UInt256.ofNat (MachineState.M awCopy.toNat
-          ((⟨32⟩ : UInt256) + ⟨128⟩ + ⟨0⟩).toNat 32)) - Cₘ awCopy =
-        Cₘ awPad - Cₘ awCopy
-      rw [show (((⟨32⟩ : UInt256) + ⟨128⟩ + ⟨0⟩).toNat) =
-          (⟨160⟩ : UInt256).toNat by native_decide])
-    (by rfl)
-    (by
-      rw [show (((⟨32⟩ : UInt256) + ⟨128⟩ + ⟨0⟩).toNat) =
-          (⟨160⟩ : UInt256).toNat by native_decide])
-    (by evm_ov)
-  have rd1350 := evm_run rd225 with [
-    push1 ⟨31⟩, not, push1 ⟨31⟩, dup3, add, and, swap1, pop,
-    dup1, dup4, add, swap3, pop, pop, pop, pop, pop, pop, pop, swap1, pop,
-    dup1, push0, swap1, dup2, push2 ⟨261⟩, swap2, swap1, push2 ⟨1350⟩,
-    jump (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [awCopy, awPad, MachineState.M] using! rd1350⟩
+  have r1 := stringStoreLite_block_247 (by rd_stack) (stringStoreLite_block_175 (by rd_stack) rd)
+  simp only [rd_block] at r1
+  rw [memLoad64_solcFreePtrMem, show (⟨0⟩ : UInt256).toNat = 0 from rfl,
+    byteArray_write_zero_length] at r1
+  exact ⟨_, _, r1⟩
 
-theorem stringStoreLiteX_setEmptyWriteShortZero {σ A I} {g : Sat256}
-    {payloadStart : UInt256} {k C : Nat}
-    (hreach : RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨1350⟩
-      [⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart,
-        ⟨93⟩, stringStoreLiteSelWord I]
-      currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C)
-    (hheader : currentLengthHeaderWord σ I = ⟨0⟩) :
-    (I.perm = true ∧
-    ∃ k' C',
-      RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨261⟩
-        [⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k' C') ∨
-      (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload128
-      (by decide) (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [
-    jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  have hdecoded := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-      payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    (mem := currentLengthZeroReturnMem) (aw := UInt256.ofNat 6) (rdata := ByteArray.empty)
-    (by rw [hheader]; decide)
-    (by rw [hheader]; decide)
-    (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd1394₀⟩ := hdecoded
-  obtain ⟨_, _, rd1394⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1394⟩
-        [⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-          payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [hheader] using! rd1394₀⟩
-  have rd1200 := evm_run rd1394 with [
-    jumpdest, push2 ⟨1405⟩, dup3, dup3, dup6, push2 ⟨1200⟩, jump (by jump_dest)]
-  have rd1405 := evm_run rd1200 with [
-    jumpdest, push1 ⟨31⟩, dup3, gt, iszero, push2 ⟨1278⟩,
-    jumpiT (by decide) (by jump_dest),
-    jumpdest, pop, pop, pop, jump (by jump_dest)]
-  have rd1436 := evm_run rd1405 with [
-    jumpdest, push0, push1 ⟨32⟩, swap1, pop,
-    push1 ⟨31⟩, dup4, gt, push1 ⟨1⟩, dup2, eq, push2 ⟨1454⟩,
-    jumpiNT (by decide),
-    push0, dup5, iszero, push2 ⟨1436⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1323 := evm_run rd1436 with [
-    jumpdest, push2 ⟨1446⟩, dup6, dup3, push2 ⟨1323⟩, jump (by jump_dest)]
-  have rd1446 := evm_run rd1323 with [
-    jumpdest, push0, push2 ⟨1334⟩, dup4, dup4, push2 ⟨1295⟩,
-    jump (by jump_dest),
-    jumpdest, push0, push2 ⟨1310⟩, push0, not, dup5, push1 ⟨8⟩, mul,
-    push2 ⟨1283⟩, jump (by jump_dest),
-    jumpdest, push0, dup3, dup3, shr, swap1, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, not, dup1, dup4, and, swap2, pop, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, swap2, pop, dup3, push1 ⟨2⟩, mul, dup3, or, swap1, pop,
-    swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd1448pre := evm_run rd1446 with [jumpdest, dup7]
-  by_cases hperm : I.perm = true
-  swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd1448pre.sstoreStatic (by simpa using hperm) (by native_decide) (by evm_ov)⟩
-  refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd1449₀⟩ := rd1448pre.sstore hperm (by native_decide) (by evm_ov)
-  have hpacked0 :
-      ((⟨0⟩ : UInt256).land ((⟨0⟩ : UInt256).lnot.shiftLeft ((⟨8⟩ : UInt256).mul ⟨0⟩)).lnot).lor
-          ((⟨2⟩ : UInt256).mul ⟨0⟩) = ⟨0⟩ := by
-    native_decide
-  obtain ⟨_, _, rd1449⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1449⟩
-        [⟨0⟩, (⟨0⟩ : UInt256).gt ⟨31⟩, ⟨32⟩, ⟨0⟩, ⟨0⟩, ⟨0⟩,
-          ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩,
-          stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C := by
-    exact ⟨_, _, by simpa [sstoreAccountMap, initState, hpacked0] using! rd1449₀⟩
-  exact ⟨_, _, evm_run rd1449 with [
-    pop, push2 ⟨1549⟩, jump (by jump_dest),
-    jumpdest, pop, pop, pop, pop, pop, pop, jump (by jump_dest)]⟩
-
-theorem stringStoreLiteX_setEmptyWriteShortValid {σ A I} {g : Sat256}
-    {payloadStart len : UInt256} {k C : Nat}
-    (hreach : RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨1350⟩
-      [⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart,
-        ⟨93⟩, stringStoreLiteSelWord I]
-      currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C)
-    (hflag : UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩ = ⟨0⟩)
-    (hlen :
-      len = UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩)
-    (hvalid : UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
-        (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩) :
-    (I.perm = true ∧
-    ∃ k' C',
-      RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨261⟩
-        [⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k' C') ∨
-      (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload128
-      (by decide) (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  have hvalidHeader :
-      UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
-        (UInt256.lt
-          (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) ≠
-        ⟨0⟩ := by
-    simpa [← hlen] using hvalid
-  have hdecoded := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-      payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    (mem := currentLengthZeroReturnMem) (aw := UInt256.ofNat 6) (rdata := ByteArray.empty)
-    hflag
-    hvalidHeader
-    (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd1394₀⟩ := hdecoded
-  obtain ⟨_, _, rd1394⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1394⟩
-        [len, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-          payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd1394₀⟩
-  have hvalid0 : UInt256.sub ⟨0⟩ (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩ := by
-    simpa [hflag] using hvalid
-  have hlt32 : len.toNat < 32 := solidityShortBytesValid_lt32 hvalid0
-  have hnotGt31 : UInt256.lt ⟨31⟩ len = ⟨0⟩ :=
-    u256_gt31_eq_zero_of_lt32 hlt32
-  have rd1200 := evm_run rd1394 with [
-    jumpdest, push2 ⟨1405⟩, dup3, dup3, dup6, push2 ⟨1200⟩, jump (by jump_dest)]
-  have rd1405 := evm_run rd1200 with [
-    jumpdest, push1 ⟨31⟩, dup3, gt, iszero, push2 ⟨1278⟩,
-    jumpiT
-      (by
-        rw [show UInt256.gt len ⟨31⟩ = UInt256.lt ⟨31⟩ len from rfl, hnotGt31]
-        decide)
-      (by jump_dest),
-    jumpdest, pop, pop, pop, jump (by jump_dest)]
-  have rd1436 := evm_run rd1405 with [
-    jumpdest, push0, push1 ⟨32⟩, swap1, pop,
-    push1 ⟨31⟩, dup4, gt, push1 ⟨1⟩, dup2, eq, push2 ⟨1454⟩,
-    jumpiNT (by decide),
-    push0, dup5, iszero, push2 ⟨1436⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1323 := evm_run rd1436 with [
-    jumpdest, push2 ⟨1446⟩, dup6, dup3, push2 ⟨1323⟩, jump (by jump_dest)]
-  have rd1446 := evm_run rd1323 with [
-    jumpdest, push0, push2 ⟨1334⟩, dup4, dup4, push2 ⟨1295⟩,
-    jump (by jump_dest),
-    jumpdest, push0, push2 ⟨1310⟩, push0, not, dup5, push1 ⟨8⟩, mul,
-    push2 ⟨1283⟩, jump (by jump_dest),
-    jumpdest, push0, dup3, dup3, shr, swap1, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, not, dup1, dup4, and, swap2, pop, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, swap2, pop, dup3, push1 ⟨2⟩, mul, dup3, or, swap1, pop,
-    swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd1448pre := evm_run rd1446 with [jumpdest, dup7]
-  by_cases hperm : I.perm = true
-  swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd1448pre.sstoreStatic (by simpa using hperm) (by native_decide) (by evm_ov)⟩
-  refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd1449₀⟩ := rd1448pre.sstore hperm (by native_decide) (by evm_ov)
-  have hpacked0 :
-      ((⟨0⟩ : UInt256).land ((⟨0⟩ : UInt256).lnot.shiftRight ((⟨8⟩ : UInt256).mul ⟨0⟩)).lnot).lor
-          ((⟨2⟩ : UInt256).mul ⟨0⟩) = ⟨0⟩ := by
-    native_decide
-  obtain ⟨_, _, rd1449⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1449⟩
-        [⟨0⟩, UInt256.gt ⟨0⟩ ⟨31⟩, ⟨32⟩, len, ⟨0⟩, ⟨0⟩,
-          ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩,
-          stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C := by
-    exact ⟨_, _, by simpa [sstoreAccountMap, initState, hpacked0] using! rd1449₀⟩
-  exact ⟨_, _, evm_run rd1449 with [
-    pop, push2 ⟨1549⟩, jump (by jump_dest),
-    jumpdest, pop, pop, pop, pop, pop, pop, jump (by jump_dest)]⟩
+/-- Static mode at pc 1446 (`JUMPDEST; DUP7; SSTORE`, the short-string header store): the
+    `SSTORE` halts. -/
+theorem stringStoreLiteX_static1446 {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ}
+    {x0 x1 x2 x3 x4 x5 x6 : UInt256} {R : List UInt256}
+    (h : RD fork stringStoreLiteBytecode ee g s0 (UInt256.ofNat 1446)
+      (x0 :: x1 :: x2 :: x3 :: x4 :: x5 :: x6 :: R) mem aw rdata σ k C)
+    (hpf : ee.perm = false) (hov : R.length + 8 ≤ 1024) :
+    RDstatic fork stringStoreLiteBytecode g s0 := by
+  have d0 := Examples.StringStoreLite.Bytecode.decodes_code (t := 1446) rfl
+  have r1 := h.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.dup7 d1.head (by evm_ov)
+  exact RD.sstoreStatic r2 hpf (d1.next 1 rfl).head (by evm_ov)
 
 theorem stringStoreLiteX_setWriteShortPackedFrom1436 {σinit A I}
     {g : Sat256} {τ : AccountMap} {payloadStart len oldLen payloadWord aw : UInt256}
@@ -3600,31 +2778,18 @@ theorem stringStoreLiteX_setWriteShortPackedFrom1436 {σinit A I}
         (sstoreAccountMap I.codeOwner τ ⟨0⟩
           (setShortPackedHeader payloadWord len)) k' C') ∨
       (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σinit g A I)) := by
-  have rd1323 := evm_run hreach with [
-    jumpdest, push2 ⟨1446⟩, dup6, dup3, push2 ⟨1323⟩, jump (by jump_dest)]
-  have rd1446 := evm_run rd1323 with [
-    jumpdest, push0, push2 ⟨1334⟩, dup4, dup4, push2 ⟨1295⟩,
-    jump (by jump_dest),
-    jumpdest, push0, push2 ⟨1310⟩, push0, not, dup5, push1 ⟨8⟩, mul,
-    push2 ⟨1283⟩, jump (by jump_dest),
-    jumpdest, push0, dup3, dup3, shr, swap1, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, not, dup1, dup4, and, swap2, pop, pop, swap3, swap2, pop, pop,
-    jump (by jump_dest),
-    jumpdest, swap2, pop, dup3, push1 ⟨2⟩, mul, dup3, or, swap1, pop,
-    swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd1448pre := evm_run rd1446 with [jumpdest, dup7]
+  have r1 := stringStoreLite_block_1283 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1295 (by rd_stack) <| stringStoreLite_block_1323 (by rd_stack) <|
+    stringStoreLite_block_1436 (by rd_stack) hreach
+  have r2 := stringStoreLite_block_1334 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1310 (by rd_stack) (by jump_dest) r1
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd1448pre.sstoreStatic (by simpa using hperm) (by native_decide) (by evm_ov)⟩
+  · have hpf : I.perm = false := by simpa using hperm
+    exact Or.inr ⟨hpf, stringStoreLiteX_static1446 r2 hpf (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd1449₀⟩ := rd1448pre.sstore hperm (by native_decide) (by evm_ov)
-  exact ⟨_, _, by
-    simpa only [sstoreAccountMap, initState, setShortPackedHeader] using!
-      (evm_run rd1449₀ with [
-        pop, push2 ⟨1549⟩, jump (by jump_dest),
-        jumpdest, pop, pop, pop, pop, pop, pop, jump (by jump_dest)])⟩
+  obtain ⟨_, _, r3⟩ := stringStoreLite_block_1446 (by rd_stack) hperm r2
+  exact ⟨_, _, stringStoreLite_block_1549 (by rd_stack) (by jump_dest) r3⟩
 
 theorem stringStoreLiteX_setWriteShortPayloadLoadedFrom1405 {σinit A I}
     {g : Sat256} {τ : AccountMap} {payloadStart len oldLen : UInt256} {k C : Nat}
@@ -3644,37 +2809,15 @@ theorem stringStoreLiteX_setWriteShortPayloadLoadedFrom1405 {σinit A I}
           payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
         (setPaddedMem I.calldata len payloadStart) (setHelperPayloadAw len)
         ByteArray.empty τ k' C' := by
-  have hnotGt31 : UInt256.lt ⟨31⟩ len = ⟨0⟩ :=
-    u256_gt31_eq_zero_of_lt32 hshort
+  have hnotGt31 : UInt256.gt len ⟨31⟩ = ⟨0⟩ := u256_gt31_eq_zero_of_lt32 hshort
   have hnonzero : len ≠ ⟨0⟩ := by
     intro hzero
     exact hnz (by rw [hzero]; rfl)
-  have hlenNotZero : UInt256.isZero len = ⟨0⟩ :=
-    isZero_eq_zero_of_ne hnonzero
-  have rd1430 := evm_run hreach with [
-    jumpdest, push0, push1 ⟨32⟩, swap1, pop,
-    push1 ⟨31⟩, dup4, gt, push1 ⟨1⟩, dup2, eq, push2 ⟨1454⟩,
-    jumpiNT
-      (by
-        rw [show UInt256.gt len ⟨31⟩ = UInt256.lt ⟨31⟩ len from rfl, hnotGt31]
-        decide),
-    push0, dup5, iszero, push2 ⟨1436⟩,
-    jumpiNT
-      (by
-        rw [hlenNotZero]),
-    dup3, dup8, add]
-  have haddrWord : ((⟨128⟩ : UInt256) + ⟨32⟩) = ⟨160⟩ := by native_decide
-  have haddr : (((⟨128⟩ : UInt256) + ⟨32⟩).toNat) = 160 := by native_decide
-  have rd1434 := RD.mload
-    (Cₘ (setHelperPayloadAw len) - Cₘ (setHelperEntryAw len))
-    (setHelperPayloadWord I.calldata len payloadStart)
-    (setHelperPayloadAw len)
-    rd1430 (by native_decide)
-    (by simp [M, setHelperPayloadAw, haddr, show (⟨32⟩ : UInt256).toNat = 32 from by decide])
-    (by simp only [setHelperPayloadWord, haddrWord])
-    (by simp [setHelperPayloadAw, haddr])
-    (by evm_ov)
-  exact ⟨_, _, by simpa only using! evm_run rd1434 with [swap1, pop]⟩
+  have r1 := stringStoreLite_block_1405_fallthrough (by rd_stack)
+    (by erw [hnotGt31]; decide) hreach
+  have r2 := stringStoreLite_block_1430 (by rd_stack) <|
+    stringStoreLite_block_1423_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hnonzero) r1
+  exact ⟨_, _, r2⟩
 
 theorem stringStoreLiteX_setWriteShortNonemptyFrom1405 {σinit A I}
     {g : Sat256} {τ : AccountMap} {payloadStart len oldLen : UInt256} {k C : Nat}
@@ -3729,85 +2872,117 @@ theorem stringStoreLiteX_setWriteShortNonemptyValid {σ A I} {g : Sat256}
         (sstoreAccountMap I.codeOwner σ ⟨0⟩
           (setShortPackedHeader (setHelperPayloadWord I.calldata len payloadStart) len)) k' C') ∨
       (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 len (setHelperEntryAw len) (by native_decide)
-      (by
-        simp [M, setHelperEntryAw_eq_7_of_short_nonzero hnz hshort]
-        decide)
-      (setPaddedMem_mload128_short_nonzero I.calldata len payloadStart hnz hshort hsrc)
-      (by rw [setHelperEntryAw_eq_7_of_short_nonzero hnz hshort]; decide) (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT
-      (by
-        have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
-          apply ugt_zero
-          rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
-          norm_num [ABI.solcMaxU64]
-          omega
-        rw [hgtMax]
-        decide)
-      (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, len, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        (setPaddedMem I.calldata len payloadStart) (setHelperEntryAw len)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  have hm : memLoad ⟨128⟩ (setPaddedMem I.calldata len payloadStart) = len :=
+    setPaddedMem_mload128_short_nonzero I.calldata len payloadStart hnz hshort hsrc
+  have haw : M (setHelperEntryAw len) ⟨128⟩ ⟨32⟩ = setHelperEntryAw len := by
+    rw [setHelperEntryAw_eq_7_of_short_nonzero hnz hshort]; decide
+  rw [hm, haw] at r1
+  have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
+    apply ugt_zero
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
+    norm_num [ABI.solcMaxU64]
+    omega
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by erw [hgtMax]; decide) r1
   have hvalidHeader :
       UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
         (UInt256.lt
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) ≠
         ⟨0⟩ := by
     simpa [← holdLen] using hvalid
-  have hdecoded := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
+  obtain ⟨_, _, r3⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem
+    (hreach := ⟨_, _, r2⟩)
     (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
     (rest := [len, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩,
       len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    (mem := setPaddedMem I.calldata len payloadStart) (aw := setHelperEntryAw len)
-    (rdata := ByteArray.empty)
-    hflag
-    hvalidHeader
-    (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd1394₀⟩ := hdecoded
-  obtain ⟨_, _, rd1394⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1394⟩
-        [oldLen, len, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩,
-          len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        (setPaddedMem I.calldata len payloadStart) (setHelperEntryAw len)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [← holdLen] using rd1394₀⟩
+    hflag hvalidHeader (by jump_dest) (by simp only [List.length_cons, List.length_nil]; omega)
+  rw [← holdLen] at r3
   have hvalid0 : UInt256.sub ⟨0⟩ (UInt256.lt oldLen ⟨32⟩) ≠ ⟨0⟩ := by
     simpa [hflag] using hvalid
-  have holdLt32 : oldLen.toNat < 32 := solidityShortBytesValid_lt32 hvalid0
-  have holdNotGt31 : UInt256.lt ⟨31⟩ oldLen = ⟨0⟩ :=
-    u256_gt31_eq_zero_of_lt32 holdLt32
-  have rd1200 := evm_run rd1394 with [
-    jumpdest, push2 ⟨1405⟩, dup3, dup3, dup6, push2 ⟨1200⟩, jump (by jump_dest)]
-  have rd1405 := evm_run rd1200 with [
-    jumpdest, push1 ⟨31⟩, dup3, gt, iszero, push2 ⟨1278⟩,
-    jumpiT
-      (by
-        rw [show UInt256.gt oldLen ⟨31⟩ = UInt256.lt ⟨31⟩ oldLen from rfl,
-          holdNotGt31]
-        decide)
-      (by jump_dest),
-    jumpdest, pop, pop, pop, jump (by jump_dest)]
-  exact stringStoreLiteX_setWriteShortNonemptyFrom1405 (σinit := σ) (τ := σ)
-    hnz hshort rd1405
+  have holdNotGt31 : UInt256.gt oldLen ⟨31⟩ = ⟨0⟩ :=
+    u256_gt31_eq_zero_of_lt32 (solidityShortBytesValid_lt32 hvalid0)
+  have r4 := stringStoreLite_block_1278 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1200_taken (by rd_stack) (by erw [holdNotGt31]; decide) <|
+    stringStoreLite_block_1394 (by rd_stack) r3
+  exact stringStoreLiteX_setWriteShortNonemptyFrom1405 (σinit := σ) (τ := σ) hnz hshort r4
+
+theorem stringStoreLiteX_setEmptyWriteShortValid {σ A I} {g : Sat256}
+    {payloadStart len : UInt256} {k C : Nat}
+    (hreach : RD fork stringStoreLiteBytecode I g
+      (initState σ g A I) ⟨1350⟩
+      [⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart,
+        ⟨93⟩, stringStoreLiteSelWord I]
+      currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C)
+    (hflag : UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩ = ⟨0⟩)
+    (hlen :
+      len = UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩)
+    (hvalid : UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
+        (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩) :
+    (I.perm = true ∧
+    ∃ k' C',
+      RD fork stringStoreLiteBytecode I g
+        (initState σ g A I) ⟨261⟩
+        [⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
+        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
+        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k' C') ∨
+      (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  have hm : memLoad ⟨128⟩ currentLengthZeroReturnMem = ⟨0⟩ := currentLengthZeroReturnMem_mload128
+  have haw : M (UInt256.ofNat 6) ⟨128⟩ ⟨32⟩ = UInt256.ofNat 6 := by decide
+  rw [hm, haw] at r1
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by decide) r1
+  have hvalidHeader :
+      UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
+        (UInt256.lt
+          (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) ≠
+        ⟨0⟩ := by
+    simpa [← hlen] using hvalid
+  obtain ⟨_, _, r3⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem
+    (hreach := ⟨_, _, r2⟩)
+    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
+    (rest := [⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
+      payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
+    hflag hvalidHeader (by jump_dest) (by simp only [List.length_cons, List.length_nil]; omega)
+  rw [← hlen] at r3
+  have hvalid0 : UInt256.sub ⟨0⟩ (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩ := by
+    simpa [hflag] using hvalid
+  have hnotGt31 : UInt256.gt len ⟨31⟩ = ⟨0⟩ :=
+    u256_gt31_eq_zero_of_lt32 (solidityShortBytesValid_lt32 hvalid0)
+  have r4 := stringStoreLite_block_1278 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1200_taken (by rd_stack) (by erw [hnotGt31]; decide) <|
+    stringStoreLite_block_1394 (by rd_stack) r3
+  have r5 := stringStoreLite_block_1423_taken (by rd_stack) (by decide) <|
+    stringStoreLite_block_1405_fallthrough (by rd_stack) (by decide) r4
+  rcases stringStoreLiteX_setWriteShortPackedFrom1436 (payloadWord := ⟨0⟩) (len := ⟨0⟩) r5 with
+    ⟨hp, k', C', r⟩ | h
+  · rw [show setShortPackedHeader ⟨0⟩ ⟨0⟩ = ⟨0⟩ by decide] at r
+    exact Or.inl ⟨hp, k', C', r⟩
+  · exact Or.inr h
+
+theorem stringStoreLiteX_setEmptyWriteShortZero {σ A I} {g : Sat256}
+    {payloadStart : UInt256} {k C : Nat}
+    (hreach : RD fork stringStoreLiteBytecode I g
+      (initState σ g A I) ⟨1350⟩
+      [⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart,
+        ⟨93⟩, stringStoreLiteSelWord I]
+      currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C)
+    (hheader : currentLengthHeaderWord σ I = ⟨0⟩) :
+    (I.perm = true ∧
+    ∃ k' C',
+      RD fork stringStoreLiteBytecode I g
+        (initState σ g A I) ⟨261⟩
+        [⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
+        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty
+        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k' C') ∨
+      (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
+  exact stringStoreLiteX_setEmptyWriteShortValid (len := ⟨0⟩) hreach
+    (by rw [hheader]; decide) (by rw [hheader]; decide) (by rw [hheader]; decide)
 
 theorem stringStoreLiteX_setEmptyWriteLongMalformed {σ A I} {g : Sat256}
     {payloadStart : UInt256} {k C : Nat}
@@ -3820,35 +2995,15 @@ theorem stringStoreLiteX_setEmptyWriteLongMalformed {σ A I} {g : Sat256}
     (hbad : UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
         (UInt256.lt (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨32⟩) = ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload128
-      (by decide) (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  exact stringStoreLiteX_bytesLengthDecoderLongMalformedSetMem
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-      payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    hflag hbad
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ currentLengthZeroReturnMem = ⟨0⟩ from
+    currentLengthZeroReturnMem_mload128] at r1
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by decide) r1
+  exact stringStoreLiteX_bytesLengthDecoderLongMalformed ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem stringStoreLiteX_setEmptyWriteShortMalformed {σ A I} {g : Sat256}
@@ -3864,145 +3019,16 @@ theorem stringStoreLiteX_setEmptyWriteShortMalformed {σ A I} {g : Sat256}
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) =
         ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload128
-      (by decide) (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT (by decide) (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  exact stringStoreLiteX_bytesLengthDecoderShortMalformedSetMem
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-      payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    hflag hbad
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ currentLengthZeroReturnMem = ⟨0⟩ from
+    currentLengthZeroReturnMem_mload128] at r1
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by decide) r1
+  exact stringStoreLiteX_bytesLengthDecoderShortMalformed ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
-
-theorem stringStoreLiteX_setShortNonemptyMalformedPanic {σ A I}
-    {g : Sat256} {payloadStart len : UInt256} {stk : List UInt256}
-    (_hnz : len.toNat ≠ 0)
-    (hlenMax : len.toNat ≤ ABI.solcMaxU64)
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨903⟩ stk
-      (setPaddedMem I.calldata len payloadStart) (setHelperEntryAw len) ByteArray.empty
-      σ k C)
-    (hov : stk.length + 3 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd903⟩ := hreach
-  have hawGe : 5 ≤ (setHelperEntryAw len).toNat :=
-    setHelperEntryAw_ge5_of_u64 (len := len) hlenMax
-  have rd824 := evm_run rd903 with [
-    push2 ⟨910⟩, push2 ⟨824⟩, jump (by jump_dest)]
-  have rd825 := rd824.jumpdest (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd858 := rd825.pushConst solcPanicSelectorWord (width := 32)
-    (op := Operation.POp.PUSH32) (by decide) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  exact evm_run rd858 with [
-    push0,
-    raw mstore 0 (setMalformedPanicMem1Of (setPaddedMem I.calldata len payloadStart))
-      (setHelperEntryAw len) (by native_decide)
-      (by
-        change Cₘ (UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 0 32)) -
-            Cₘ (setHelperEntryAw len) = 0
-        rw [activeWordsMstore0_eq_self (aw := setHelperEntryAw len) (by omega)]
-        simp)
-      (by rfl)
-      (activeWordsMstore0_eq_self (aw := setHelperEntryAw len) (by omega))
-      (by simp only [List.length_cons]; omega),
-    push1 ⟨34⟩, push1 ⟨4⟩,
-    raw mstore 0 (setMalformedPanicMemOf (setPaddedMem I.calldata len payloadStart))
-      (setHelperEntryAw len) (by native_decide)
-      (by
-        change Cₘ (UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 4 32)) -
-            Cₘ (setHelperEntryAw len) = 0
-        rw [activeWordsMstore4_eq_self (aw := setHelperEntryAw len) (by omega)]
-        simp)
-      (by rfl)
-      (activeWordsMstore4_eq_self (aw := setHelperEntryAw len) (by omega))
-      (by simp only [List.length_cons]; omega),
-    push1 ⟨36⟩, push0,
-    raw rev 0 (by native_decide)
-      (by
-        change Cₘ (UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 0 36)) -
-            Cₘ (setHelperEntryAw len) = 0
-        rw [activeWordsRevert0_36_eq_self (aw := setHelperEntryAw len) (by omega)]
-        simp)
-      (by simp only [List.length_cons]; omega)]
-
-theorem stringStoreLiteX_bytesLengthDecoderLongMalformedShortNonemptySetMem
-    {σ A I} {g : Sat256}
-    {payloadStart len header ret : UInt256} {rest : List UInt256}
-    (hnz : len.toNat ≠ 0)
-    (hlenMax : len.toNat ≤ ABI.solcMaxU64)
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) (setPaddedMem I.calldata len payloadStart)
-      (setHelperEntryAw len) ByteArray.empty σ k C)
-    (hflag : UInt256.land header ⟨1⟩ ≠ ⟨0⟩)
-    (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
-        (UInt256.lt (UInt256.div header ⟨2⟩) ⟨32⟩) = ⟨0⟩)
-    (hov : rest.length + 8 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd892 := rd882.jumpiT (by decide) hflag (by jump_dest)
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd892 with [
-    jumpdest, push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_setShortNonemptyMalformedPanic
-    (payloadStart := payloadStart) (len := len) hnz hlenMax ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
-
-theorem stringStoreLiteX_bytesLengthDecoderShortMalformedShortNonemptySetMem
-    {σ A I} {g : Sat256}
-    {payloadStart len header ret : UInt256} {rest : List UInt256}
-    (hnz : len.toNat ≠ 0)
-    (hlenMax : len.toNat ≤ ABI.solcMaxU64)
-    (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨869⟩
-      (header :: ret :: rest) (setPaddedMem I.calldata len payloadStart)
-      (setHelperEntryAw len) ByteArray.empty σ k C)
-    (hflag : UInt256.land header ⟨1⟩ = ⟨0⟩)
-    (hbad : UInt256.sub (UInt256.land header ⟨1⟩)
-        (UInt256.lt (UInt256.land (UInt256.div header ⟨2⟩) ⟨127⟩) ⟨32⟩) = ⟨0⟩)
-    (hov : rest.length + 8 ≤ 1024) :
-    RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd869⟩ := hreach
-  have rd882 := evm_run rd869 with [
-    jumpdest, push0, push1 ⟨2⟩, dup3, div, swap1, pop,
-    push1 ⟨1⟩, dup3, and, dup1, push2 ⟨892⟩]
-  have rd886 := rd882.jumpiNT (by decide) hflag
-    (by simp only [List.length_cons]; omega)
-  have rd903 := evm_run rd886 with [
-    push1 ⟨127⟩, dup3, and, swap2, pop, jumpdest,
-    push1 ⟨32⟩, dup3, lt, dup2, sub, push2 ⟨911⟩]
-  have rd903' := rd903.jumpiNT (by decide) hbad
-    (by simp only [List.length_cons]; omega)
-  exact stringStoreLiteX_setShortNonemptyMalformedPanic
-    (payloadStart := payloadStart) (len := len) hnz hlenMax ⟨_, _, rd903'⟩
-    (by simp only [List.length_cons]; omega)
 
 theorem stringStoreLiteX_setShortNonemptyWriteLongMalformed
     {σ A I} {g : Sat256}
@@ -4020,57 +3046,19 @@ theorem stringStoreLiteX_setShortNonemptyWriteLongMalformed
     (hbad : UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
         (UInt256.lt (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨32⟩) = ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 len (setHelperEntryAw len) (by native_decide)
-      (by
-        change Cₘ (UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 128 32)) -
-          Cₘ (setHelperEntryAw len) = 0
-        have hM : UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 128 32) =
-            setHelperEntryAw len := by
-          simpa only [show (⟨128⟩ : UInt256).toNat = 128 from by decide] using
-            activeWordsMload128_eq_self
-              (aw := setHelperEntryAw len) (setHelperEntryAw_ge5_of_u64 (len := len) hlenMax)
-        rw [hM]
-        exact Nat.sub_self _)
-      (setPaddedMem_mload128_nonzero_u64 I.calldata len payloadStart hnz hlenMax hsrc)
-      (by
-        exact activeWordsMload128_eq_self
-          (aw := setHelperEntryAw len) (setHelperEntryAw_ge5_of_u64 (len := len) hlenMax))
-      (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT
-      (by
-        have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
-          apply ugt_zero
-          rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
-          exact hlenMax
-        rw [hgtMax]
-        decide)
-      (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, len, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        (setPaddedMem I.calldata len payloadStart) (setHelperEntryAw len)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  exact stringStoreLiteX_bytesLengthDecoderLongMalformedShortNonemptySetMem
-    (payloadStart := payloadStart) (len := len)
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [len, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩,
-      len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    hnz hlenMax hflag hbad
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ (setPaddedMem I.calldata len payloadStart) = len from
+    setPaddedMem_mload128_nonzero_u64 I.calldata len payloadStart hnz hlenMax hsrc] at r1
+  have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
+    apply ugt_zero
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
+    exact hlenMax
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by erw [hgtMax]; decide) r1
+  exact stringStoreLiteX_bytesLengthDecoderLongMalformed ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem stringStoreLiteX_setShortNonemptyWriteShortMalformed
@@ -4091,57 +3079,19 @@ theorem stringStoreLiteX_setShortNonemptyWriteShortMalformed
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) =
         ⟨0⟩) :
     RDrev fork stringStoreLiteBytecode g (initState σ g A I) := by
-  have rd769 := evm_run hreach with [
-    jumpdest, push2 ⟨1359⟩, dup3, push2 ⟨769⟩, jump (by jump_dest)]
-  have rd1359 := evm_run rd769 with [
-    jumpdest, push0, dup2,
-    raw mload 0 len (setHelperEntryAw len) (by native_decide)
-      (by
-        change Cₘ (UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 128 32)) -
-          Cₘ (setHelperEntryAw len) = 0
-        have hM : UInt256.ofNat (MachineState.M (setHelperEntryAw len).toNat 128 32) =
-            setHelperEntryAw len := by
-          simpa only [show (⟨128⟩ : UInt256).toNat = 128 from by decide] using
-            activeWordsMload128_eq_self
-              (aw := setHelperEntryAw len) (setHelperEntryAw_ge5_of_u64 (len := len) hlenMax)
-        rw [hM]
-        exact Nat.sub_self _)
-      (setPaddedMem_mload128_nonzero_u64 I.calldata len payloadStart hnz hlenMax hsrc)
-      (by
-        exact activeWordsMload128_eq_self
-          (aw := setHelperEntryAw len) (setHelperEntryAw_ge5_of_u64 (len := len) hlenMax))
-      (by evm_ov),
-    swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd1384 := evm_run rd1359 with [jumpdest]
-  have rd1369 := RD.pushConst rd1384 ⟨18446744073709551615⟩
-    (width := 8) (op := .PUSH8) (by decide) (by native_decide) (by evm_ov)
-  have rd1384' := evm_run rd1369 with [
-    dup2, gt, iszero, push2 ⟨1384⟩, jumpiT
-      (by
-        have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
-          apply ugt_zero
-          rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
-          exact hlenMax
-        rw [hgtMax]
-        decide)
-      (by jump_dest)]
-  have rd1389 := evm_run rd1384' with [jumpdest, push2 ⟨1394⟩, dup3]
-  obtain ⟨_, _, rd1390₀⟩ := rd1389.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd1390⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨1390⟩
-        [currentLengthHeaderWord σ I, ⟨1394⟩, len, ⟨0⟩, ⟨128⟩, ⟨261⟩,
-          ⟨0⟩, ⟨128⟩, ⟨0⟩, len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I]
-        (setPaddedMem I.calldata len payloadStart) (setHelperEntryAw len)
-        ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd1390₀⟩
-  exact stringStoreLiteX_bytesLengthDecoderShortMalformedShortNonemptySetMem
-    (payloadStart := payloadStart) (len := len)
-    (hreach := ⟨_, _, evm_run rd1390 with [push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨1394⟩)
-    (rest := [len, ⟨0⟩, ⟨128⟩, ⟨261⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩,
-      len, payloadStart, ⟨93⟩, stringStoreLiteSelWord I])
-    hnz hlenMax hflag hbad
+  have r1 := stringStoreLite_block_769 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_1350 (by rd_stack) hreach
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ (setPaddedMem I.calldata len payloadStart) = len from
+    setPaddedMem_mload128_nonzero_u64 I.calldata len payloadStart hnz hlenMax hsrc] at r1
+  have hgtMax : UInt256.gt len ⟨18446744073709551615⟩ = ⟨0⟩ := by
+    apply ugt_zero
+    rw [show (⟨18446744073709551615⟩ : UInt256).toNat = ABI.solcMaxU64 from rfl]
+    exact hlenMax
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_1384 (by rd_stack) <|
+    stringStoreLite_block_1359_taken (by rd_stack) (by erw [hgtMax]; decide) r1
+  exact stringStoreLiteX_bytesLengthDecoderShortMalformed ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hbad
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 theorem stringStoreLiteX_setEmptyReturnFromWrite {σ A I}
@@ -4152,53 +3102,26 @@ theorem stringStoreLiteX_setEmptyReturnFromWrite {σ A I}
       currentLengthZeroReturnMem (UInt256.ofNat 6) ByteArray.empty σ' k C) :
     RDret fork stringStoreLiteBytecode g (initState σ g A I) σ'
       (UInt256.toByteArray ⟨0⟩) := by
-  obtain ⟨_, _, rd261⟩ := hreach
-  have rd93 := evm_run rd261 with [
-    jumpdest, pop, dup1,
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload128
-      (by decide) (by evm_ov),
-    swap2, pop, pop, swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd744 := evm_run rd93 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨160⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload64
-      (by decide) (by evm_ov),
-    push2 ⟨106⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763 := evm_run rd738 with [
-    jumpdest, dup3,
-    raw mstore 0 setEmptyReturnMem (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (by
-        rw [show (((⟨160⟩ : UInt256) + ⟨0⟩).toNat) = 160 from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    pop, pop, jump (by jump_dest)]
-  have rd106 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact evm_run rd106 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨160⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      setEmptyReturnMem_mload64
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray ⟨0⟩) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨160⟩ : UInt256).toNat = 160 from by decide,
-          show (UInt256.sub ((⟨160⟩ : UInt256) + ⟨32⟩) ⟨160⟩).toNat = 32 from by decide,
-          setEmptyReturnMem_read160])
-      (by evm_ov)]
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_261 (by rd_stack) (by jump_dest) r
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ currentLengthZeroReturnMem = ⟨0⟩ from
+    currentLengthZeroReturnMem_mload128] at r1
+  have r2 := stringStoreLite_block_93 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad (UInt256.ofNat 64) currentLengthZeroReturnMem = ⟨160⟩ from
+    currentLengthZeroReturnMem_mload64] at r2
+  have r3 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r2
+  have r4 := stringStoreLite_block_106 (by rd_stack) <|
+    stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r3
+  simp only [rd_block] at r4
+  rw [show (⟨0⟩ : UInt256).toByteArray.write 0 currentLengthZeroReturnMem
+      ((⟨160⟩ : UInt256) + ⟨0⟩).toNat 32 = setEmptyReturnMem from rfl,
+    show memLoad (UInt256.ofNat 64) setEmptyReturnMem = ⟨160⟩ from setEmptyReturnMem_mload64] at r4
+  rw [← setEmptyReturnMem_read160]
+  exact r4
 
 theorem stringStoreLiteX_setShortNonemptyReturnFromWrite {σ A I}
     {g : Sat256} {len payloadStart : UInt256} {σ' : AccountMap}
@@ -4212,27 +3135,7 @@ theorem stringStoreLiteX_setShortNonemptyReturnFromWrite {σ A I}
       ByteArray.empty σ' k C) :
     RDret fork stringStoreLiteBytecode g (initState σ g A I) σ'
       (UInt256.toByteArray len) := by
-  obtain ⟨_, _, rd261⟩ := hreach
-  have haw : setHelperPayloadAw len = ⟨7⟩ :=
-    setHelperPayloadAw_eq_7_of_short_nonzero hnz hshort
-  have rd93 := evm_run rd261 with [
-    jumpdest, pop, dup1,
-    raw mload 0 len (setHelperPayloadAw len) (by native_decide)
-      (by
-        simp [M, haw]
-        decide)
-      (setPaddedMem_mload128_short_nonzero_payloadAw I.calldata len payloadStart hnz hshort hsrc)
-      (by rw [haw]; decide) (by evm_ov),
-    swap2, pop, pop, swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd744 := evm_run rd93 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 (currentLengthFreePtr len) (setHelperPayloadAw len) (by decide)
-      (by
-        simp [M, haw]
-        decide)
-      (setPaddedMem_mload64_short_nonzero I.calldata len payloadStart hnz hshort hsrc)
-      (by rw [haw]; decide) (by evm_ov),
-    push2 ⟨106⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
+  obtain ⟨_, _, r⟩ := hreach
   have hfree : currentLengthFreePtr len = ⟨192⟩ :=
     currentLengthFreePtr_eq_192_of_short_nonzero
       (by
@@ -4241,39 +3144,28 @@ theorem stringStoreLiteX_setShortNonemptyReturnFromWrite {σ A I}
         rw [hzero]
         decide)
       hshort
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763 := evm_run rd738 with [
-    jumpdest, dup3,
-    raw mstore 0 (setShortReturnMem I.calldata len payloadStart)
-      (UInt256.ofNat 7) (by decide)
-      (by simp [M, haw, hfree]; decide)
-      (by rw [hfree, show (((⟨192⟩ : UInt256) + ⟨0⟩).toNat) = 192 from by decide]; rfl)
-      (by rw [haw, hfree]; decide) (by evm_ov),
-    pop, pop, jump (by jump_dest)]
-  have rd106 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact evm_run rd106 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 (currentLengthFreePtr len) (UInt256.ofNat 7) (by decide)
-      (by
-        simp [M, hfree]
-        decide)
-      (setShortReturnMem_mload64 I.calldata len payloadStart hnz hshort hsrc)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray len) (by decide)
-      (by simp [M, hfree]; decide)
-      (by
-        rw [hfree, show (⟨192⟩ : UInt256).toNat = 192 from by decide,
-          show (UInt256.sub ((⟨192⟩ : UInt256) + ⟨32⟩) ⟨192⟩).toNat = 32 from by decide,
-          setShortReturnMem_read192 I.calldata len payloadStart hnz hshort hsrc])
-      (by evm_ov)]
+  have r1 := stringStoreLite_block_261 (by rd_stack) (by jump_dest) r
+  simp only [rd_block] at r1
+  rw [show memLoad ⟨128⟩ (setPaddedMem I.calldata len payloadStart) = len from
+    setPaddedMem_mload128_short_nonzero I.calldata len payloadStart hnz hshort hsrc] at r1
+  have r2 := stringStoreLite_block_93 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show memLoad (UInt256.ofNat 64) (setPaddedMem I.calldata len payloadStart) =
+      currentLengthFreePtr len from
+    setPaddedMem_mload64_short_nonzero I.calldata len payloadStart hnz hshort hsrc, hfree] at r2
+  have r3 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r2
+  have r4 := stringStoreLite_block_106 (by rd_stack) <|
+    stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r3
+  simp only [rd_block] at r4
+  rw [show len.toByteArray.write 0 (setPaddedMem I.calldata len payloadStart)
+      ((⟨192⟩ : UInt256) + ⟨0⟩).toNat 32 = setShortReturnMem I.calldata len payloadStart from rfl,
+    show memLoad (UInt256.ofNat 64) (setShortReturnMem I.calldata len payloadStart) =
+      currentLengthFreePtr len from
+    setShortReturnMem_mload64 I.calldata len payloadStart hnz hshort hsrc, hfree] at r4
+  rw [← setShortReturnMem_read192 I.calldata len payloadStart hnz hshort hsrc]
+  exact r4
 
 set_option maxHeartbeats 1200000 in
 theorem stringStoreLiteX_setShortEmptyValid {σ A I} {g : Sat256}
@@ -4329,6 +3221,23 @@ theorem stringStoreLiteX_setShortEmptyValid {σ A I} {g : Sat256}
   exact permSplit_bind (stringStoreLiteX_setEmptyWriteShortZero rd1350 hheader)
     fun _ h => stringStoreLiteX_setEmptyReturnFromWrite h
 
+/-- Static mode at pc 465 (`JUMPDEST; PUSH0; DUP3; SSTORE`, the header clear of `delete current`):
+    the `SSTORE` halts. -/
+theorem stringStoreLiteX_static465 {ee : ExecutionEnv} {g : Sat256} {s0 : State}
+    {mem : ByteArray} {aw : UInt256} {rdata : ByteArray} {σ : AccountMap} {k C : ℕ}
+    {x0 x1 : UInt256} {R : List UInt256}
+    (h : RD fork stringStoreLiteBytecode ee g s0 (UInt256.ofNat 465) (x0 :: x1 :: R)
+      mem aw rdata σ k C)
+    (hpf : ee.perm = false) (hov : R.length + 4 ≤ 1024) :
+    RDstatic fork stringStoreLiteBytecode g s0 := by
+  have d0 := Examples.StringStoreLite.Bytecode.decodes_code (t := 465) rfl
+  have r1 := h.jumpdest d0.head (by evm_ov)
+  have d1 := d0.next 1 rfl
+  have r2 := r1.push0 d1.head (by evm_ov)
+  have d2 := d1.next 1 rfl
+  have r3 := r2.dup3 d2.head (by evm_ov)
+  exact RD.sstoreStatic r3 hpf (d2.next 1 rfl).head (by evm_ov)
+
 theorem stringStoreLiteX_clearCurrentZeroReachCopyDecoder {σ A I}
     {g : Sat256}
     (hdecoded : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -4340,36 +3249,11 @@ theorem stringStoreLiteX_clearCurrentZeroReachCopyDecoder {σ A I}
       [currentLengthHeaderWord σ I, ⟨351⟩, ⟨0⟩, ⟨160⟩, ⟨0⟩, ⟨0⟩,
         ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
       currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd307⟩ := hdecoded
-  have rd330 := evm_run rd307 with [
-    jumpdest, dup1, push1 ⟨31⟩, add, push1 ⟨32⟩, dup1, swap2, div, mul,
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2, add, push1 ⟨64⟩,
-    raw mstore 0 currentLengthZeroAllocMem (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have rd340 := evm_run rd330 with [
-    dup1, swap3, swap2, swap1, dup2, dup2,
-    raw mstore 6 currentLengthZeroMem (UInt256.ofNat 5) (by native_decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, dup3]
-  have rd343 := evm_run rd340 with [dup1]
-  obtain ⟨_, _, rd343₀⟩ := rd343.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd343'⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨343⟩
-      [currentLengthHeaderWord σ I, ⟨0⟩, ⟨160⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩,
-        ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd343₀⟩
-  exact ⟨_, _, evm_run rd343' with [
-    push2 ⟨351⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := hdecoded
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_307 (by rd_stack) r
+  simp only [rd_block] at r1
+  rw [memLoad64_solcFreePtrMem] at r1
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_clearCurrentZeroReachDelete {σ A I}
     {g : Sat256}
@@ -4387,30 +3271,15 @@ theorem stringStoreLiteX_clearCurrentZeroReachDelete {σ A I}
       (initState σ g A I) ⟨453⟩
       [⟨0⟩, ⟨0⟩, ⟨449⟩, ⟨128⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
       currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-  have hdecoded := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (mem := currentLengthZeroMem) (aw := UInt256.ofNat 5) (rdata := ByteArray.empty)
+  obtain ⟨_, _, r1⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem
     hreach hflag hvalid (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd351₀⟩ := hdecoded
-  obtain ⟨_, _, rd351⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨351⟩
-        [⟨0⟩, ⟨0⟩, ⟨160⟩, ⟨0⟩, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-          ⟨153⟩, stringStoreLiteSelWord I]
-        currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [hzero] using rd351₀⟩
-  have rd357 := evm_run rd351 with [jumpdest, dup1, iszero, push2 ⟨426⟩]
-  have rd426 := rd357.jumpiT (by decide) (by decide) (by jump_dest) (by evm_ov)
-  have rd435 := evm_run rd426 with [
-    jumpdest, pop, pop, pop, pop, pop, swap1, pop, dup1]
-  have rd436 := evm_run rd435 with [
-    raw mload 0 ⟨0⟩ (UInt256.ofNat 5) (by native_decide)
-      mem_cost
-      currentLengthZeroMem_mload128
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, evm_run rd436 with [
-    swap2, pop, push0, push0, push2 ⟨449⟩, swap2, swap1, push2 ⟨453⟩,
-    jump (by jump_dest)]⟩
+  rw [hzero] at r1
+  have r2 := stringStoreLite_block_426 (by rd_stack) <|
+    stringStoreLite_block_351_taken (by rd_stack) (by decide) r1
+  simp only [rd_block] at r2
+  rw [show memLoad ⟨128⟩ currentLengthZeroMem = ⟨0⟩ from currentLengthZeroMem_mload128] at r2
+  exact ⟨_, _, r2⟩
 
 theorem stringStoreLiteX_clearCurrentDeleteShortZero {σ A I}
     {g : Sat256}
@@ -4430,57 +3299,22 @@ theorem stringStoreLiteX_clearCurrentDeleteShortZero {σ A I}
       currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C) ∨
       (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd453⟩ := hreach
-  have rd457pre := evm_run rd453 with [jumpdest, pop, dup1]
-  obtain ⟨_, _, rd457₀⟩ := rd457pre.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd457⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨457⟩
-        [currentLengthHeaderWord σ I, ⟨0⟩, ⟨449⟩, ⟨128⟩, ⟨0⟩, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd457₀⟩
-  have hdecode := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd457 with [
-      push2 ⟨465⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨465⟩)
-    (rest := [⟨0⟩, ⟨449⟩, ⟨128⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I])
-    (mem := currentLengthZeroMem) (aw := UInt256.ofNat 5) (rdata := ByteArray.empty)
-    hflag
-    hvalid
-    (by jump_dest)
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_453 (by rd_stack) r
+  obtain ⟨_, _, r2⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem ⟨_, _, r1⟩
+    (header := currentLengthHeaderWord σ I) hflag hvalid (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd465₀⟩ := hdecode
-  obtain ⟨_, _, rd465⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨465⟩
-        [⟨0⟩, ⟨0⟩, ⟨449⟩, ⟨128⟩, ⟨0⟩, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [hzero] using rd465₀⟩
-  have rd468pre := evm_run rd465 with [jumpdest, push0, dup3]
+  rw [hzero] at r2
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd468pre.sstoreStatic (by simpa using hperm) (by native_decide)
-        (by simp only [List.length_cons, List.length_nil]; omega)⟩
+  · have hpf : I.perm = false := by simpa using hperm
+    exact Or.inr ⟨hpf, stringStoreLiteX_static465 r2 hpf (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd469₀⟩ := rd468pre.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd469⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨469⟩
-        [⟨0⟩, ⟨0⟩, ⟨449⟩, ⟨128⟩, ⟨0⟩, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C := by
-    exact ⟨_, _, by simpa [initState] using! rd469₀⟩
-  have rd476 := evm_run rd469 with [dup1, push1 ⟨31⟩, lt, push2 ⟨483⟩]
-  have rd477 := rd476.jumpiNT (by native_decide) (by decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd509 := evm_run rd477 with [pop, pop, push2 ⟨509⟩, jump (by jump_dest)]
-  have rd449 := evm_run rd509 with [jumpdest, jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd449 with [jumpdest, pop, swap1, jump (by jump_dest)]⟩
+  obtain ⟨_, _, r3⟩ := stringStoreLite_block_465_fallthrough (by rd_stack) hperm (by decide) r2
+  have r4 := stringStoreLite_block_449 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_509 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_477 (by rd_stack) r3
+  exact ⟨_, _, r4⟩
 
 theorem stringStoreLiteX_clearCurrentZeroReturnFromWrapper {σ A I}
     {g : Sat256}
@@ -4491,44 +3325,23 @@ theorem stringStoreLiteX_clearCurrentZeroReturnFromWrapper {σ A I}
       currentLengthZeroMem (UInt256.ofNat 5) ByteArray.empty σ' k C) :
     RDret fork stringStoreLiteBytecode g (initState σ g A I) σ'
       (UInt256.toByteArray ⟨0⟩) := by
-  obtain ⟨_, _, rd153⟩ := hreach
-  have rd744 := evm_run rd153 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨160⟩ (UInt256.ofNat 5) (by decide)
-      mem_cost
-      currentLengthZeroMem_mload64
-      (by decide) (by evm_ov),
-    push2 ⟨166⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763 := evm_run rd738 with [
-    jumpdest, dup3,
-    raw mstore 3 currentLengthZeroReturnMem (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (by rw [show (((⟨160⟩ : UInt256) + ⟨0⟩).toNat) = 160 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    pop, pop, jump (by jump_dest)]
-  have rd166 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact evm_run rd166 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨160⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      currentLengthZeroReturnMem_mload64
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray ⟨0⟩) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨160⟩ : UInt256).toNat = 160 from by decide,
-          show (UInt256.sub ((⟨160⟩ : UInt256) + ⟨32⟩) ⟨160⟩).toNat = 32 from by decide,
-          currentLengthZeroReturnMem_read160])
-      (by evm_ov)]
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_153 (by rd_stack) r
+  simp only [rd_block] at r1
+  rw [show memLoad (UInt256.ofNat 64) currentLengthZeroMem = ⟨160⟩ from
+    currentLengthZeroMem_mload64] at r1
+  have r2 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r1
+  have r3 := stringStoreLite_block_166 (by rd_stack) <|
+    stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r2
+  simp only [rd_block] at r3
+  rw [show (⟨0⟩ : UInt256).toByteArray.write 0 currentLengthZeroMem
+      ((⟨160⟩ : UInt256) + ⟨0⟩).toNat 32 = currentLengthZeroReturnMem from rfl,
+    show memLoad (UInt256.ofNat 64) currentLengthZeroReturnMem = ⟨160⟩ from
+      currentLengthZeroReturnMem_mload64] at r3
+  rw [← currentLengthZeroReturnMem_read160]
+  exact r3
 
 theorem stringStoreLiteX_clearCurrentShortZeroValid {σ A I} {g : Sat256}
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
@@ -4587,108 +3400,33 @@ theorem stringStoreLiteX_clearCurrentShortReachDelete {σ A I}
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) ≠
           ⟨0⟩ := by
     simpa [← hlen] using hvalid
-  have hdecoded₀ := stringStoreLiteX_bytesLengthDecoderShortValid
+  obtain ⟨_, _, r1⟩ := stringStoreLiteX_bytesLengthDecoderShortValid
     (hreach := stringStoreLiteX_clearCurrentReachDecoder hreach)
     (header := currentLengthHeaderWord σ I) (ret := ⟨307⟩)
     (rest := [⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I])
     hflag hvalidHeader (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd307₀⟩ := hdecoded₀
-  obtain ⟨_, _, rd307⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨307⟩
-        [len, ⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd307₀⟩
-  have rd330 := evm_run rd307 with [
-    jumpdest, dup1, push1 ⟨31⟩, add, push1 ⟨32⟩, dup1, swap2, div, mul,
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2, add, push1 ⟨64⟩,
-    raw mstore 0 (currentLengthAllocMem len) (UInt256.ofNat 3)
-      (by native_decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have rd340 := evm_run rd330 with [
-    dup1, swap3, swap2, swap1, dup2, dup2,
-    raw mstore 6 (currentLengthMem len) (UInt256.ofNat 5)
-      (by native_decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, dup3]
-  have rd343 := evm_run rd340 with [dup1]
-  obtain ⟨_, _, rd343₀⟩ := rd343.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd343'⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨343⟩
-      [currentLengthHeaderWord σ I, ⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩,
-        ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      (currentLengthMem len) (UInt256.ofNat 5) ByteArray.empty
-      σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd343₀⟩
-  have hdecode := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd343' with [
-      push2 ⟨351⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨351⟩)
-    (rest := [⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩,
-      stringStoreLiteSelWord I])
-    (mem := currentLengthMem len) (aw := UInt256.ofNat 5)
-    (rdata := ByteArray.empty)
-    hflag hvalidHeader (by jump_dest)
+  rw [← hlen] at r1
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_307 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [memLoad64_solcFreePtrMem] at r2
+  obtain ⟨_, _, r3⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hvalidHeader (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd351₀⟩ := hdecode
-  obtain ⟨_, _, rd351⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨351⟩
-        [len, ⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        (currentLengthMem len) (UInt256.ofNat 5) ByteArray.empty
-        σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd351₀⟩
+  rw [← hlen] at r3
   have hvalid0 : UInt256.sub ⟨0⟩ (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩ := by
     simpa [hflag] using hvalid
   have hlt32 : len.toNat < 32 := solidityShortBytesValid_lt32 hvalid0
-  have hnotZero : UInt256.isZero len = ⟨0⟩ := isZero_eq_zero_of_ne hnonzero
-  have hnotGt31 : UInt256.lt ⟨31⟩ len = ⟨0⟩ :=
-    u256_gt31_eq_zero_of_lt32 hlt32
-  have rd357 := evm_run rd351 with [jumpdest, dup1, iszero, push2 ⟨426⟩]
-  have rd358 := rd357.jumpiNT (by decide) hnotZero (by evm_ov)
-  have rd385 := evm_run rd358 with [dup1, push1 ⟨31⟩, lt, push2 ⟨385⟩]
-  have rd366 := rd385.jumpiNT (by native_decide) hnotGt31 (by evm_ov)
-  have rd371pre := evm_run rd366 with [push2 ⟨256⟩, dup1, dup4]
-  obtain ⟨_, _, rd372₀⟩ := rd371pre.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd372⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨372⟩
-      [currentLengthHeaderWord σ I, ⟨256⟩, ⟨256⟩, len, ⟨0⟩, ⟨160⟩, len,
-        ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      (currentLengthMem len) (UInt256.ofNat 5) ByteArray.empty
-      σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd372₀⟩
-  have rd376 := evm_run rd372 with [
-    div, mul, dup4,
-    raw mstore 3 (currentLengthPayloadMem len (currentLengthHeaderWord σ I))
-      (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      (by rw [show (⟨160⟩ : UInt256).toNat = 160 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have hfree : currentLengthFreePtr len = ⟨192⟩ :=
-    currentLengthFreePtr_eq_192_of_short_nonzero hnonzero hlt32
-  have rd426 := evm_run rd376 with [
-    swap2, push1 ⟨32⟩, add, swap2, push2 ⟨426⟩, jump (by jump_dest),
-    jumpdest, pop, pop, pop, pop, pop, swap1, pop, dup1,
-    raw mload 0 len (UInt256.ofNat 6) (by native_decide)
-      mem_cost
-      (currentLengthPayloadMem_mload128 len (currentLengthHeaderWord σ I))
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, by
-    simpa [hfree] using
-      (evm_run rd426 with [
-        swap2, pop, push0, push0, push2 ⟨449⟩, swap2, swap1, push2 ⟨453⟩,
-        jump (by jump_dest)])⟩
+  have hnotGt31 : UInt256.lt ⟨31⟩ len = ⟨0⟩ := u256_gt31_eq_zero_of_lt32 hlt32
+  obtain ⟨_, _, r4⟩ := stringStoreLite_block_366 (by rd_stack) <|
+    stringStoreLite_block_358_fallthrough (by rd_stack) hnotGt31 <|
+    stringStoreLite_block_351_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hnonzero) r3
+  have r5 := stringStoreLite_block_426
+    (mem := currentLengthPayloadMem len (currentLengthHeaderWord σ I)) (by rd_stack) r4
+  simp only [rd_block] at r5
+  rw [show memLoad ⟨128⟩ (currentLengthPayloadMem len (currentLengthHeaderWord σ I)) = len from
+    currentLengthPayloadMem_mload128 len (currentLengthHeaderWord σ I)] at r5
+  exact ⟨_, _, r5⟩
 
 theorem stringStoreLiteX_clearCurrentDeleteShortValid {σ A I}
     {g : Sat256} {len : UInt256} {mem rdata : ByteArray} {aw : UInt256}
@@ -4708,65 +3446,32 @@ theorem stringStoreLiteX_clearCurrentDeleteShortValid {σ A I}
       mem aw rdata
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C) ∨
       (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd453⟩ := hreach
-  have rd457pre := evm_run rd453 with [jumpdest, pop, dup1]
-  obtain ⟨_, _, rd457₀⟩ := rd457pre.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd457⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨457⟩
-        [currentLengthHeaderWord σ I, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        mem aw rdata σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd457₀⟩
+  obtain ⟨_, _, r⟩ := hreach
   have hvalidHeader :
       UInt256.sub (UInt256.land (currentLengthHeaderWord σ I) ⟨1⟩)
         (UInt256.lt
           (UInt256.land (UInt256.div (currentLengthHeaderWord σ I) ⟨2⟩) ⟨127⟩) ⟨32⟩) ≠
           ⟨0⟩ := by
     simpa [← hlen] using hvalid
-  have hdecode := stringStoreLiteX_bytesLengthDecoderShortValidMem
-    (hreach := ⟨_, _, evm_run rd457 with [
-      push2 ⟨465⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨465⟩)
-    (rest := [⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I])
-    (mem := mem) (aw := aw) (rdata := rdata)
-    hflag hvalidHeader
-    (by jump_dest)
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_453 (by rd_stack) r
+  obtain ⟨_, _, r2⟩ := stringStoreLiteX_bytesLengthDecoderShortValidMem ⟨_, _, r1⟩
+    (header := currentLengthHeaderWord σ I) hflag hvalidHeader (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd465₀⟩ := hdecode
-  obtain ⟨_, _, rd465⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨465⟩
-        [len, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
-        mem aw rdata σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd465₀⟩
-  have rd468pre := evm_run rd465 with [jumpdest, push0, dup3]
+  rw [← hlen] at r2
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd468pre.sstoreStatic (by simpa using hperm) (by native_decide)
-        (by simp only [List.length_cons, List.length_nil]; omega)⟩
+  · have hpf : I.perm = false := by simpa using hperm
+    exact Or.inr ⟨hpf, stringStoreLiteX_static465 r2 hpf (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd469₀⟩ := rd468pre.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd469⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨469⟩
-        [len, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
-        mem aw rdata
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C := by
-    exact ⟨_, _, by simpa [initState] using! rd469₀⟩
   have hvalid0 : UInt256.sub ⟨0⟩ (UInt256.lt len ⟨32⟩) ≠ ⟨0⟩ := by
     simpa [hflag] using hvalid
-  have hlt32 : len.toNat < 32 := solidityShortBytesValid_lt32 hvalid0
   have hnotGt31 : UInt256.lt ⟨31⟩ len = ⟨0⟩ :=
-    u256_gt31_eq_zero_of_lt32 hlt32
-  have rd476 := evm_run rd469 with [dup1, push1 ⟨31⟩, lt, push2 ⟨483⟩]
-  have rd477 := rd476.jumpiNT (by native_decide) hnotGt31
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd509 := evm_run rd477 with [pop, pop, push2 ⟨509⟩, jump (by jump_dest)]
-  have rd449 := evm_run rd509 with [jumpdest, jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd449 with [jumpdest, pop, swap1, jump (by jump_dest)]⟩
+    u256_gt31_eq_zero_of_lt32 (solidityShortBytesValid_lt32 hvalid0)
+  obtain ⟨_, _, r3⟩ := stringStoreLite_block_465_fallthrough (by rd_stack) hperm hnotGt31 r2
+  have r4 := stringStoreLite_block_449 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_509 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_477 (by rd_stack) r3
+  exact ⟨_, _, r4⟩
 
 theorem stringStoreLiteX_clearCurrentShortReturnFromWrapper {σ A I}
     {g : Sat256} {len : UInt256}
@@ -4779,46 +3484,25 @@ theorem stringStoreLiteX_clearCurrentShortReturnFromWrapper {σ A I}
     RDret fork stringStoreLiteBytecode g (initState σ g A I)
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩)
       (UInt256.toByteArray len) := by
-  obtain ⟨_, _, rd153⟩ := hreach
-  have rd744 := evm_run rd153 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost
-      (currentLengthPayloadMem_mload64 len (currentLengthHeaderWord σ I) ⟨192⟩ hfree)
-      (by decide) (by evm_ov),
-    push2 ⟨166⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763 := evm_run rd738 with [
-    jumpdest, dup3,
-    raw mstore 3 (currentLengthPayloadReturnMem len (currentLengthHeaderWord σ I))
-      (UInt256.ofNat 7) (by decide)
-      mem_cost
-      (by rw [show (((⟨192⟩ : UInt256) + ⟨0⟩).toNat) = 192 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    pop, pop, jump (by jump_dest)]
-  have rd166 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  exact evm_run rd166 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 7) (by decide)
-      mem_cost
-      (currentLengthPayloadReturnMem_mload64 len (currentLengthHeaderWord σ I)
-        ⟨192⟩ hfree)
-      (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1,
-    raw ret 0 (UInt256.toByteArray len) (by decide)
-      mem_cost
-      (by
-        rw [show (⟨192⟩ : UInt256).toNat = 192 from by decide,
-          show (UInt256.sub ((⟨192⟩ : UInt256) + ⟨32⟩) ⟨192⟩).toNat = 32 from by decide,
-          currentLengthPayloadReturnMem_read192])
-      (by evm_ov)]
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_153 (by rd_stack) r
+  simp only [rd_block] at r1
+  rw [show memLoad (UInt256.ofNat 64) (currentLengthPayloadMem len (currentLengthHeaderWord σ I))
+      = ⟨192⟩ from currentLengthPayloadMem_mload64 len _ ⟨192⟩ hfree] at r1
+  have r2 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r1
+  have r3 := stringStoreLite_block_166 (by rd_stack) <|
+    stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r2
+  simp only [rd_block] at r3
+  rw [show len.toByteArray.write 0 (currentLengthPayloadMem len (currentLengthHeaderWord σ I))
+      ((⟨192⟩ : UInt256) + ⟨0⟩).toNat 32
+      = currentLengthPayloadReturnMem len (currentLengthHeaderWord σ I) from rfl,
+    show memLoad (UInt256.ofNat 64)
+      (currentLengthPayloadReturnMem len (currentLengthHeaderWord σ I)) = ⟨192⟩ from
+      currentLengthPayloadReturnMem_mload64 len _ ⟨192⟩ hfree] at r3
+  rw [← currentLengthPayloadReturnMem_read192 len (currentLengthHeaderWord σ I)]
+  exact r3
 
 theorem stringStoreLiteX_clearCurrentShortValid {σ A I}
     {g : Sat256} {len : UInt256}
@@ -4846,7 +3530,6 @@ theorem stringStoreLiteX_clearCurrentShortValid {σ A I}
   exact permSplit_bind (stringStoreLiteX_clearCurrentDeleteShortValid
     (g := g) hdelStart hflag hlen hvalid)
     fun _ hdel => stringStoreLiteX_clearCurrentShortReturnFromWrapper hdel hfree
-
 
 def clearCurrentBaseMem : ByteArray :=
   (⟨0⟩ : UInt256).toByteArray.write 0 solcFreePtrMem 0 32
@@ -4882,7 +3565,6 @@ theorem storageLocStore_currentPackedByte_absent_same
   simp [uint8Loc, storageLocWriteWord, valueToWord]
   exact storageStore_absent evm evm.executionEnv.codeOwner hmissing _ _
 
-
 theorem clearCurrentBaseMemFrom_read0 (mem : ByteArray) :
     (clearCurrentBaseMemFrom mem).readWithPadding 0 32 = UInt256.toByteArray ⟨0⟩ := by
   exact wordAt0Mem_read0 ⟨0⟩ mem
@@ -4892,7 +3574,6 @@ theorem clearCurrentBaseMemFrom_keccak (mem : ByteArray) :
       (fromByteArrayBigEndian (KEC ((clearCurrentBaseMemFrom mem).readWithPadding 0 32))) =
         clearCurrentBaseWord := by
   rw [clearCurrentBaseWord, clearCurrentBaseMemFrom_read0, clearCurrentBaseMem_read0]
-
 
 theorem stringStoreLiteX_clearDataWordsLoopDone {σinit A I} {g : Sat256}
     {τ : AccountMap} {idx count base ret : UInt256} {rest : List UInt256}
@@ -4905,46 +3586,9 @@ theorem stringStoreLiteX_clearDataWordsLoopDone {σinit A I} {g : Sat256}
     (hov : rest.length + 6 ≤ 1024) :
     ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σinit g A I) ret rest mem aw rdata τ k C := by
-  obtain ⟨_, _, rd511⟩ := hreach
-  have hcond : UInt256.isZero (UInt256.gt count idx) ≠ ⟨0⟩ := by
-    rw [hdone]
-    decide
-  have hovStack : (idx :: count :: base :: ret :: rest).length ≤ 1024 := by
-    simp only [List.length_cons]
-    omega
-  have hlenBase : (base :: ret :: rest).length = rest.length + 2 := by
-    simp only [List.length_cons]
-  have hlenRet : (ret :: rest).length = rest.length + 1 := by
-    simp only [List.length_cons]
-  have hlenCount : (count :: base :: ret :: rest).length = rest.length + 3 := by
-    simp only [List.length_cons]
-  have hlenIdx : (idx :: count :: base :: ret :: rest).length = rest.length + 4 := by
-    simp only [List.length_cons]
-  have hlenCond :
-      (UInt256.isZero (UInt256.gt count idx) :: idx :: count :: base :: ret :: rest).length =
-        rest.length + 5 := by
-    simp only [List.length_cons]
-  have rd513 := rd511.jumpdest (by native_decide) hovStack
-  have rd514 := rd513.dup1 (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd515 := rd514.dup3 (by native_decide)
-    (by rw [hlenBase]; omega)
-  have rd516 := rd515.gt (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd517 := rd516.iszero (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd520 := rd517.push2 ⟨535⟩ (by native_decide)
-    (by rw [hlenCond]; omega)
-  have rd535 := rd520.jumpiT (by native_decide) hcond (by jump_dest)
-    (by rw [hlenIdx]; omega)
-  have rd536 := rd535.jumpdest (by native_decide) hovStack
-  have rd537 := rd536.pop (by native_decide)
-    (by rw [hlenCount]; omega)
-  have rd538 := rd537.pop (by native_decide)
-    (by rw [hlenBase]; omega)
-  have rd539 := rd538.pop (by native_decide)
-    (by rw [hlenRet]; omega)
-  exact ⟨_, _, rd539.jump (by native_decide) hret (by omega)⟩
+  obtain ⟨_, _, r⟩ := hreach
+  exact ⟨_, _, stringStoreLite_block_535 (by rd_stack) hret <|
+    stringStoreLite_block_513_taken (by rd_stack) (by rw [hdone]; decide) r⟩
 
 theorem stringStoreLiteX_clearDataWordsLoopStep {σinit A I} {g : Sat256}
     {τ : AccountMap} {idx count base ret : UInt256} {rest : List UInt256}
@@ -4959,53 +3603,10 @@ theorem stringStoreLiteX_clearDataWordsLoopStep {σinit A I} {g : Sat256}
       (initState σinit g A I) ⟨513⟩
       (((⟨1⟩ : UInt256) + idx) :: count :: base :: ret :: rest) mem aw rdata
       (sstoreAccountMap I.codeOwner τ (idx + base) ⟨0⟩) k C := by
-  obtain ⟨_, _, rd511⟩ := hreach
-  have hovStack : (idx :: count :: base :: ret :: rest).length ≤ 1024 := by
-    simp only [List.length_cons]
-    omega
-  have hlenBase : (base :: ret :: rest).length = rest.length + 2 := by
-    simp only [List.length_cons]
-  have hlenRet : (ret :: rest).length = rest.length + 1 := by
-    simp only [List.length_cons]
-  have hlenIdx : (idx :: count :: base :: ret :: rest).length = rest.length + 4 := by
-    simp only [List.length_cons]
-  have hlenCond :
-      (UInt256.isZero (UInt256.gt count idx) :: idx :: count :: base :: ret :: rest).length =
-        rest.length + 5 := by
-    simp only [List.length_cons]
-  have rd513 := rd511.jumpdest (by native_decide) hovStack
-  have rd514 := rd513.dup1 (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd515 := rd514.dup3 (by native_decide)
-    (by rw [hlenBase]; omega)
-  have rd516 := rd515.gt (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd517 := rd516.iszero (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd520 := rd517.push2 ⟨535⟩ (by native_decide)
-    (by rw [hlenCond]; omega)
-  have rd522 := rd520.jumpiNT (by native_decide) hcontinue
-    (by rw [hlenIdx]; omega)
-  have rd523 := rd522.dup3 (by native_decide)
-    (by rw [hlenRet]; omega)
-  have rd524 := rd523.dup2 (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd525 := rd524.add (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd526 := rd525.push0 (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd527 := rd526.swap1 (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  obtain ⟨_, _, rd528⟩ := rd527.sstore hperm (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd530 := rd528.push1 ⟨1⟩ (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd531 := rd530.add (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd534 := rd531.push2 ⟨513⟩ (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, rd534.jump (by native_decide) (by jump_dest)
-    (by simp only [List.length_cons]; omega)⟩
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_522 (by rd_stack) hperm <|
+    stringStoreLite_block_513_fallthrough (by rd_stack) hcontinue r
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_clearDataWordsLoopGenerated {σinit A I} {g : Sat256}
     {τ : AccountMap} {idx count base ret : UInt256} {rest : List UInt256}
@@ -5077,70 +3678,24 @@ theorem stringStoreLiteX_clearCurrentDeleteLongValidToLoop {σ A I}
       (clearCurrentBaseMemFrom mem) (clearCurrentHashAw aw) rdata
       (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C) ∨
       (I.perm = false ∧ RDstatic fork stringStoreLiteBytecode g (initState σ g A I)) := by
-  obtain ⟨_, _, rd453⟩ := hreach
-  have rd457pre := evm_run rd453 with [jumpdest, pop, dup1]
-  obtain ⟨_, _, rd457₀⟩ := rd457pre.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd457⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨457⟩
-        [currentLengthHeaderWord σ I, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩,
-          stringStoreLiteSelWord I]
-        mem aw rdata σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd457₀⟩
-  have hdecode := stringStoreLiteX_bytesLengthDecoderLongValidMem
-    (hreach := ⟨_, _, evm_run rd457 with [
-      push2 ⟨465⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨465⟩)
-    (rest := [⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I])
-    (mem := mem) (aw := aw) (rdata := rdata)
-    hflag hvalid
-    (by jump_dest)
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_453 (by rd_stack) r
+  obtain ⟨_, _, r2⟩ := stringStoreLiteX_bytesLengthDecoderLongValidMem ⟨_, _, r1⟩
+    (header := currentLengthHeaderWord σ I) hflag hvalid (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd465₀⟩ := hdecode
-  obtain ⟨_, _, rd465⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨465⟩
-        [len, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
-        mem aw rdata σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd465₀⟩
-  have rd468pre := evm_run rd465 with [jumpdest, push0, dup3]
+  rw [← hlen] at r2
   by_cases hperm : I.perm = true
   swap
-  · exact Or.inr ⟨by simpa using hperm,
-      rd468pre.sstoreStatic (by simpa using hperm) (by native_decide)
-        (by simp only [List.length_cons, List.length_nil]; omega)⟩
+  · have hpf : I.perm = false := by simpa using hperm
+    exact Or.inr ⟨hpf, stringStoreLiteX_static465 r2 hpf (by rd_stack)⟩
   refine Or.inl ⟨hperm, ?_⟩
-  obtain ⟨_, _, rd469₀⟩ := rd468pre.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd469⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨469⟩
-        [len, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
-        mem aw rdata
-        (sstoreAccountMap I.codeOwner σ ⟨0⟩ ⟨0⟩) k C := by
-    exact ⟨_, _, by simpa [initState] using! rd469₀⟩
-  have rd476 := evm_run rd469 with [dup1, push1 ⟨31⟩, lt, push2 ⟨483⟩]
-  have rd483 := rd476.jumpiT (by native_decide) hgt31 (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd493 := evm_run rd483 with [
-    jumpdest, push1 ⟨31⟩, add, push1 ⟨32⟩, swap1, div, swap1, push0,
-    raw mstore (Cₘ (clearCurrentBaseAw aw) - Cₘ aw)
-      (clearCurrentBaseMemFrom mem) (clearCurrentBaseAw aw) (by native_decide)
-      (by simp only [M, show (⟨0⟩ : UInt256).toNat = 0 from rfl,
-        show (⟨32⟩ : UInt256).toNat = 32 from by decide,
-        clearCurrentBaseAw])
-      (by rfl) (by rfl) (by evm_ov),
-    push1 ⟨32⟩, push0]
-  have rd498 := evm_run rd493 with [
-    raw keccak256 (Cₘ (clearCurrentHashAw aw) - Cₘ (clearCurrentBaseAw aw))
-      clearCurrentBaseWord (clearCurrentHashAw aw) (by native_decide)
-      (by
-        simp [M,
-          clearCurrentHashAw, clearCurrentBaseAw])
-      (clearCurrentBaseMemFrom_keccak mem) (by rfl) (by evm_ov)]
-  exact ⟨_, _, evm_run rd498 with [
-    swap1, push2 ⟨508⟩, swap2, swap1, push2 ⟨511⟩, jump (by jump_dest),
-    jumpdest, push0]⟩
+  obtain ⟨_, _, r3⟩ := stringStoreLite_block_465_taken (by rd_stack) hperm hgt31 r2
+  have r4 := stringStoreLite_block_511 (by rd_stack) <| stringStoreLite_block_483 (by rd_stack) r3
+  simp only [rd_block] at r4
+  rw [show keccakWord ⟨0⟩ (UInt256.ofNat 32)
+      ((⟨0⟩ : UInt256).toByteArray.write 0 mem (⟨0⟩ : UInt256).toNat 32) = clearCurrentBaseWord
+      from clearCurrentBaseMemFrom_keccak mem] at r4
+  exact ⟨_, _, r4⟩
 
 theorem stringStoreLiteX_clearCurrentLoopReturnToWrapper {σinit A I}
     {g : Sat256} {τ : AccountMap} {mem rdata : ByteArray} {aw len : UInt256}
@@ -5151,9 +3706,9 @@ theorem stringStoreLiteX_clearCurrentLoopReturnToWrapper {σinit A I}
     ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σinit g A I) ⟨153⟩
       [len, stringStoreLiteSelWord I] mem aw rdata τ k C := by
-  obtain ⟨_, _, rd508⟩ := hreach
-  have rd449 := evm_run rd508 with [jumpdest, jumpdest, jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd449 with [jumpdest, pop, swap1, jump (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  exact ⟨_, _, stringStoreLite_block_449 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_509 (by rd_stack) (by jump_dest) <| stringStoreLite_block_508 (by rd_stack) r⟩
 
 theorem stringStoreLiteX_clearCurrentDeleteLongValidWithLoopSchedule
     {σ A I} {g : Sat256}

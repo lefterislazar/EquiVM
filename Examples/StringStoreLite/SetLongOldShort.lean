@@ -234,7 +234,7 @@ theorem stringStoreLiteX_setLongValueShortValidPresentResidual
           have hbase0 : clearCurrentBaseWord + UInt256.ofNat 0 = clearCurrentBaseWord := by
             simpa using! uint256_add_zero_right clearCurrentBaseWord
           have hstride : UInt256.ofNat 32 = (⟨32⟩ : UInt256) := by
-            native_decide
+            rfl
           rw [hsteleMap]
           simpa [hdataFuelEq, hbase0, hstride] using
             congrArg (fun accounts => sstoreAccountMap I.codeOwner accounts ⟨0⟩ header)
@@ -351,7 +351,7 @@ theorem stringStoreLiteX_setLongValueShortValidPresentResidual
           have hbase0 : clearCurrentBaseWord + UInt256.ofNat 0 = clearCurrentBaseWord := by
             simpa using! uint256_add_zero_right clearCurrentBaseWord
           have hstride : UInt256.ofNat 32 = (⟨32⟩ : UInt256) := by
-            native_decide
+            rfl
           rw [hsteleMap]
           simpa [hdataFuelEq, hbase0, hstride] using
             congrArg (fun accounts => sstoreAccountMap I.codeOwner accounts ⟨0⟩ header)

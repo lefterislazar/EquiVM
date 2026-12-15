@@ -4,7 +4,7 @@ import Ethereum.Semantics
 import Reasoning.Initcode
 import Examples.StringStoreLite.Bytecode
 
-/-! The hand-assembled initcode and its facts. -/
+/-! The hand-assembled initcode. -/
 
 open Stele Ethereum Ethereum.EVM
 
@@ -19,31 +19,3 @@ def stringStoreLiteInitcodePrefix : ByteArray :=
 /-- Creation bytecode for `StringStoreLite`, without constructor ABI arguments. -/
 def stringStoreLiteInitcode : ByteArray :=
   stringStoreLiteInitcodePrefix ++ stringStoreLiteBytecode
-
-theorem stringStoreLiteDecode0 :
-    decode stringStoreLiteInitcode ⟨0⟩ = some (.Push .PUSH2, some (⟨1611⟩, 2)) := by
-  native_decide
-
-theorem stringStoreLiteDecode3 :
-    decode stringStoreLiteInitcode ⟨3⟩ = some (.DUP1, .none) := by
-  native_decide
-
-theorem stringStoreLiteDecode4 :
-    decode stringStoreLiteInitcode ⟨4⟩ = some (.Push .PUSH1, some (⟨10⟩, 1)) := by
-  native_decide
-
-theorem stringStoreLiteDecode6 :
-    decode stringStoreLiteInitcode ⟨6⟩ = some (.PUSH0, .none) := by
-  native_decide
-
-theorem stringStoreLiteDecode7 :
-    decode stringStoreLiteInitcode ⟨7⟩ = some (.CODECOPY, .none) := by
-  native_decide
-
-theorem stringStoreLiteDecode8 :
-    decode stringStoreLiteInitcode ⟨8⟩ = some (.PUSH0, .none) := by
-  native_decide
-
-theorem stringStoreLiteDecode9 :
-    decode stringStoreLiteInitcode ⟨9⟩ = some (.RETURN, .none) := by
-  native_decide

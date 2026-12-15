@@ -12,6 +12,7 @@ remaining storage-copy loop does not force that module to re-elaborate.
 -/
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
+open stringStoreLiteBlocks
 
 set_option maxRecDepth 2000000
 
@@ -249,10 +250,10 @@ theorem currentLengthCopyMem_size_at_end {mem : ByteArray} {ptr word : UInt256}
     (currentLengthCopyMem mem ptr word).size = mem.size + 32 := by
   have hgap : ptr.toNat - mem.size = 0 := by rw [hptr]; omega
   rw [currentLengthCopyMem,
-    toByteArray_write_eq word mem ptr.toNat (by rw [hptr]) (by rw [hgap]; native_decide),
+    toByteArray_write_eq word mem ptr.toNat (by rw [hptr]) (by rw [hgap]; exact USize.size_pos),
     hgap]
   rw [ByteArray.size_append, ByteArray.size_append,
-    zeroes_zero (n := 0) (by native_decide), ByteArray.size_empty,
+    zeroes_zero (n := 0) rfl, ByteArray.size_empty,
     toByteArray_size]
 
 theorem currentLengthCopyMem_size_ge_mem {mem : ByteArray} {ptr word : UInt256}
@@ -1899,29 +1900,16 @@ theorem stringStoreLiteX_clearCurrentLongReachCopyLoop {σ A I} {g : Sat256}
       [⟨160⟩, bytesLikeDataBase ⟨0⟩, (⟨160⟩ : UInt256) + len, len, ⟨0⟩,
         ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
       (currentLengthLongScratchMem len) (UInt256.ofNat 5) ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd351⟩ := hreach
-  have rd357 := evm_run rd351 with [jumpdest, dup1, iszero, push2 ⟨426⟩]
-  have rd358 := rd357.jumpiNT (by decide) (isZero_eq_zero_of_ne hnonzero) (by evm_ov)
-  have rd365 := evm_run rd358 with [dup1, push1 ⟨31⟩, lt, push2 ⟨385⟩]
-  have rd385 := rd365.jumpiT (by decide) hgt31 (by jump_dest) (by evm_ov)
-  have rd395 := evm_run rd385 with [
-    jumpdest, dup3, add, swap2, swap1, push0,
-    raw mstore 0 (currentLengthLongScratchMem len) (UInt256.ofNat 5) (by native_decide)
-      mem_cost
-      (by rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, push0]
-  have rd396 := rd395.keccak256 0 (bytesLikeDataBase ⟨0⟩) (UInt256.ofNat 5)
-    (by native_decide)
-    (by
-      simp only [M,
-        show (⟨0⟩ : UInt256).toNat = 0 from rfl,
-        show (⟨32⟩ : UInt256).toNat = 32 from by decide]
-      native_decide)
-    (currentLengthLongScratchMem_keccak0 len)
-    (by decide)
-    (by evm_ov)
-  exact ⟨_, _, evm_run rd396 with [swap1]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_385 (by rd_stack) <|
+    stringStoreLite_block_358_taken (by rd_stack) hgt31 <|
+    stringStoreLite_block_351_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hnonzero) r
+  simp only [rd_block] at r1
+  rw [show keccakWord ⟨0⟩ (UInt256.ofNat 32)
+      ((⟨0⟩ : UInt256).toByteArray.write 0 (currentLengthMem len) (⟨0⟩ : UInt256).toNat 32) =
+      bytesLikeDataBase ⟨0⟩ from currentLengthLongScratchMem_keccak0 len,
+    show M (M (UInt256.ofNat 5) ⟨0⟩ ⟨32⟩) ⟨0⟩ (UInt256.ofNat 32) = UInt256.ofNat 5 by decide] at r1
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_clearCurrentLongFinalCopyToDelete {σ A I}
     {g : Sat256} {ptr slot endp len aw awStore awLoad : UInt256} {m memout : ByteArray}
@@ -1934,9 +1922,9 @@ theorem stringStoreLiteX_clearCurrentLongFinalCopyToDelete {σ A I}
     (hdone : UInt256.gt endp ((⟨32⟩ : UInt256) + ptr) = ⟨0⟩)
     (hmemout :
       (currentLengthStorageWord σ I slot).toByteArray.write 0 m ptr.toNat 32 = memout)
-    (hmstoreCost : Cₘ (M aw ptr ⟨32⟩) - Cₘ aw = mstoreCost)
+    (_hmstoreCost : Cₘ (M aw ptr ⟨32⟩) - Cₘ aw = mstoreCost)
     (hawStore : UInt256.ofNat (MachineState.M aw.toNat ptr.toNat 32) = awStore)
-    (hmloadCost : Cₘ (M awStore ⟨128⟩ ⟨32⟩) - Cₘ awStore = mloadCost)
+    (_hmloadCost : Cₘ (M awStore ⟨128⟩ ⟨32⟩) - Cₘ awStore = mloadCost)
     (hloadVal : (if (⟨128⟩ : UInt256).toNat ≥ memout.size then ⟨0⟩
       else UInt256.ofNat
         (fromByteArrayBigEndian (memout.readWithPadding (⟨128⟩ : UInt256).toNat 32))) = len)
@@ -1946,29 +1934,15 @@ theorem stringStoreLiteX_clearCurrentLongFinalCopyToDelete {σ A I}
       (initState σ g A I) ⟨453⟩
       [⟨0⟩, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
       memout awLoad ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd397⟩ := hreach
-  have rd399 := evm_run rd397 with [jumpdest, dup2]
-  obtain ⟨_, _, rd400₀⟩ := rd399.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd400⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨400⟩
-      [currentLengthStorageWord σ I slot, ptr, slot, endp, len, ⟨0⟩, ⟨128⟩,
-        ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      m aw ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthStorageWord, initState] using! rd400₀⟩
-  have rd401 := evm_run rd400 with [dup2]
-  have rd402 := rd401.mstore mstoreCost memout awStore
-    (by native_decide) hmstoreCost hmemout hawStore (by evm_ov)
-  have rd416 := evm_run rd402 with [
-    swap1, push1 ⟨1⟩, add, swap1, push1 ⟨32⟩, add, dup1, dup4, gt, push2 ⟨397⟩]
-  have rd417 := rd416.jumpiNT (by decide) hdone (by evm_ov)
-  have rd435 := evm_run rd417 with [
-    dup3, swap1, sub, push1 ⟨31⟩, and, dup3, add, swap2,
-    jumpdest, pop, pop, pop, pop, pop, swap1, pop, dup1]
-  have rd436 := rd435.mload mloadCost len awLoad
-    (by native_decide) hmloadCost hloadVal hawLoad (by evm_ov)
-  exact ⟨_, _, evm_run rd436 with [
-    swap2, pop, push0, push0, push2 ⟨449⟩, swap2, swap1, push2 ⟨453⟩,
-    jump (by jump_dest)]⟩
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_397_fallthrough (by rd_stack) hdone r
+  have r2 := stringStoreLite_block_426 (by rd_stack) <| stringStoreLite_block_417 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [show (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256) (fun ac => ac.storage.getD slot ⟨0⟩)).toByteArray.write 0 m ptr.toNat 32 = memout from hmemout,
+    show M aw ptr ⟨32⟩ = awStore from hawStore,
+    show memLoad ⟨128⟩ memout = len from hloadVal,
+    show M awStore ⟨128⟩ ⟨32⟩ = awLoad from hawLoad] at r2
+  exact ⟨_, _, r2⟩
 
 theorem stringStoreLiteX_clearCurrentLongCopyContinue {σ A I}
     {g : Sat256} {ptr slot endp len aw awStore : UInt256} {m memout : ByteArray}
@@ -1981,29 +1955,19 @@ theorem stringStoreLiteX_clearCurrentLongCopyContinue {σ A I}
     (hcontinue : UInt256.gt endp ((⟨32⟩ : UInt256) + ptr) ≠ ⟨0⟩)
     (hmemout :
       (currentLengthStorageWord σ I slot).toByteArray.write 0 m ptr.toNat 32 = memout)
-    (hmstoreCost : Cₘ (M aw ptr ⟨32⟩) - Cₘ aw = mstoreCost)
+    (_hmstoreCost : Cₘ (M aw ptr ⟨32⟩) - Cₘ aw = mstoreCost)
     (hawStore : UInt256.ofNat (MachineState.M aw.toNat ptr.toNat 32) = awStore) :
     ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σ g A I) ⟨397⟩
       [(⟨32⟩ : UInt256) + ptr, (⟨1⟩ : UInt256) + slot, endp, len, ⟨0⟩,
         ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
       memout awStore ByteArray.empty σ k C := by
-  obtain ⟨_, _, rd397⟩ := hreach
-  have rd399 := evm_run rd397 with [jumpdest, dup2]
-  obtain ⟨_, _, rd400₀⟩ := rd399.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd400⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨400⟩
-      [currentLengthStorageWord σ I slot, ptr, slot, endp, len, ⟨0⟩, ⟨128⟩,
-        ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      m aw ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [currentLengthStorageWord, initState] using! rd400₀⟩
-  have rd401 := evm_run rd400 with [dup2]
-  have rd402 := rd401.mstore mstoreCost memout awStore
-    (by native_decide) hmstoreCost hmemout hawStore (by evm_ov)
-  have rd416 := evm_run rd402 with [
-    swap1, push1 ⟨1⟩, add, swap1, push1 ⟨32⟩, add, dup1, dup4, gt, push2 ⟨397⟩]
-  have rd397' := rd416.jumpiT (by decide) hcontinue (by jump_dest) (by evm_ov)
-  exact ⟨_, _, rd397'⟩
+  obtain ⟨_, _, r⟩ := hreach
+  obtain ⟨_, _, r1⟩ := stringStoreLite_block_397_taken (by rd_stack) hcontinue r
+  simp only [rd_block] at r1
+  rw [show (σ.get? I.codeOwner |>.option (⟨0⟩ : UInt256) (fun ac => ac.storage.getD slot ⟨0⟩)).toByteArray.write 0 m ptr.toNat 32 = memout from hmemout,
+    show M aw ptr ⟨32⟩ = awStore from hawStore] at r1
+  exact ⟨_, _, r1⟩
 
 theorem stringStoreLiteX_clearCurrentLongCopyLoopSchedule {σ A I}
     {g : Sat256} {endp len : UInt256} (fuel : Nat) (st : Nat → CurrentLengthLoopState)
@@ -2079,71 +2043,22 @@ theorem stringStoreLiteX_clearCurrentLongReachDeleteWithSchedule
       (initState σ g A I) ⟨453⟩
       [⟨0⟩, ⟨0⟩, ⟨449⟩, ⟨128⟩, len, ⟨153⟩, stringStoreLiteSelWord I]
       hfinal.memout hfinal.awLoad ByteArray.empty σ k C := by
-  have hdecoded₀ := stringStoreLiteX_bytesLengthDecoderLongValid
+  obtain ⟨_, _, r1⟩ := stringStoreLiteX_bytesLengthDecoderLongValid
     (hreach := stringStoreLiteX_clearCurrentReachDecoder hreach)
     (header := currentLengthHeaderWord σ I) (ret := ⟨307⟩)
     (rest := [⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I])
-    hflag hvalid
-    (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd307₀⟩ := hdecoded₀
-  obtain ⟨_, _, rd307⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨307⟩
-        [len, ⟨0⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-        solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd307₀⟩
-  have rd330 := evm_run rd307 with [
-    jumpdest, dup1, push1 ⟨31⟩, add, push1 ⟨32⟩, dup1, swap2, div, mul,
-    push1 ⟨32⟩, add, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    swap1, dup2, add, push1 ⟨64⟩,
-    raw mstore 0 (currentLengthAllocMem len) (UInt256.ofNat 3)
-      (by native_decide)
-      mem_cost
-      (by rw [show (⟨64⟩ : UInt256).toNat = 64 from by decide]; rfl)
-      (by decide) (by evm_ov)]
-  have rd340 := evm_run rd330 with [
-    dup1, swap3, swap2, swap1, dup2, dup2,
-    raw mstore 6 (currentLengthMem len) (UInt256.ofNat 5)
-      (by native_decide)
-      mem_cost
-      (by rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide]; rfl)
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, dup3]
-  have rd343 := evm_run rd340 with [dup1]
-  obtain ⟨_, _, rd343₀⟩ := rd343.sload (by native_decide) (by evm_ov)
-  obtain ⟨_, _, rd343'⟩ : ∃ k C, RD fork stringStoreLiteBytecode I g
-      (initState σ g A I) ⟨343⟩
-      [currentLengthHeaderWord σ I, ⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩,
-        ⟨0⟩, ⟨153⟩, stringStoreLiteSelWord I]
-      (currentLengthMem len) (UInt256.ofNat 5) ByteArray.empty
-      σ k C := by
-    exact ⟨_, _, by simpa [currentLengthHeaderWord, initState] using! rd343₀⟩
-  have hdecodedCopy := stringStoreLiteX_bytesLengthDecoderLongValidMem
-    (hreach := ⟨_, _, evm_run rd343' with [
-      push2 ⟨351⟩, swap1, push2 ⟨869⟩, jump (by jump_dest)]⟩)
-    (header := currentLengthHeaderWord σ I) (ret := ⟨351⟩)
-    (rest := [⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩, ⟨153⟩,
-      stringStoreLiteSelWord I])
-    (mem := currentLengthMem len) (aw := UInt256.ofNat 5)
-    (rdata := ByteArray.empty)
     hflag hvalid (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd351₀⟩ := hdecodedCopy
-  obtain ⟨_, _, rd351⟩ :
-      ∃ k C, RD fork stringStoreLiteBytecode I g
-        (initState σ g A I) ⟨351⟩
-        [len, ⟨0⟩, ⟨160⟩, len, ⟨0⟩, ⟨128⟩, ⟨0⟩, ⟨0⟩,
-          ⟨153⟩, stringStoreLiteSelWord I]
-        (currentLengthMem len) (UInt256.ofNat 5) ByteArray.empty
-        σ k C := by
-    exact ⟨_, _, by simpa [← hlen] using rd351₀⟩
+  rw [← hlen] at r1
+  obtain ⟨_, _, r2⟩ := stringStoreLite_block_307 (by rd_stack) r1
+  simp only [rd_block] at r2
+  rw [memLoad64_solcFreePtrMem] at r2
+  obtain ⟨_, _, r3⟩ := stringStoreLiteX_bytesLengthDecoderLongValidMem ⟨_, _, r2⟩
+    (header := currentLengthHeaderWord σ I) hflag hvalid (by jump_dest)
+    (by simp only [List.length_cons, List.length_nil]; omega)
+  rw [← hlen] at r3
   have hloop := stringStoreLiteX_clearCurrentLongReachCopyLoop
-    (g := g) ⟨_, _, rd351⟩ hnonzero hgt31
+    (g := g) (A := A) (σ := σ) (I := I) (len := len) ⟨_, _, r3⟩ hnonzero hgt31
   exact stringStoreLiteX_clearCurrentLongCopyLoopSchedule
     (σ := σ) (A := A) (I := I)
     (g := g) (endp := (⟨160⟩ : UInt256) + len) (len := len) fuel st
@@ -2264,56 +2179,44 @@ theorem stringStoreLiteX_clearCurrentReturnFromWrapperGeneric
     (hreach : ∃ k C, RD fork stringStoreLiteBytecode I g
       (initState σinit g A I) ⟨153⟩
       [len, stringStoreLiteSelWord I] mem aw rdata τ k C)
-    (hmloadCost : Cₘ (M aw ⟨64⟩ ⟨32⟩) - Cₘ aw = mloadCost)
+    (_hmloadCost : Cₘ (M aw ⟨64⟩ ⟨32⟩) - Cₘ aw = mloadCost)
     (hfreePtr : (if (⟨64⟩ : UInt256).toNat ≥ mem.size then ⟨0⟩
       else UInt256.ofNat
         (fromByteArrayBigEndian (mem.readWithPadding (⟨64⟩ : UInt256).toNat 32))) = freePtr)
-    (hawLoad : UInt256.ofNat (MachineState.M aw.toNat (⟨64⟩ : UInt256).toNat 32) =
+    (_hawLoad : UInt256.ofNat (MachineState.M aw.toNat (⟨64⟩ : UInt256).toNat 32) =
       awLoad)
     (hmemret : len.toByteArray.write 0 mem (freePtr + ⟨0⟩).toNat 32 = memret)
-    (hmstoreCost : Cₘ (M awLoad (freePtr + ⟨0⟩) ⟨32⟩) - Cₘ awLoad = mstoreCost)
-    (hawStore : UInt256.ofNat (MachineState.M awLoad.toNat (freePtr + ⟨0⟩).toNat 32) =
+    (_hmstoreCost : Cₘ (M awLoad (freePtr + ⟨0⟩) ⟨32⟩) - Cₘ awLoad = mstoreCost)
+    (_hawStore : UInt256.ofNat (MachineState.M awLoad.toNat (freePtr + ⟨0⟩).toNat 32) =
       awStore)
-    (hfinalMloadCost : Cₘ (M awStore ⟨64⟩ ⟨32⟩) - Cₘ awStore = finalMloadCost)
+    (_hfinalMloadCost : Cₘ (M awStore ⟨64⟩ ⟨32⟩) - Cₘ awStore = finalMloadCost)
     (hfinalFreePtr : (if (⟨64⟩ : UInt256).toNat ≥ memret.size then ⟨0⟩
       else UInt256.ofNat
         (fromByteArrayBigEndian (memret.readWithPadding (⟨64⟩ : UInt256).toNat 32))) =
         freePtr)
-    (hawFinal :
+    (_hawFinal :
       UInt256.ofNat (MachineState.M awStore.toNat (⟨64⟩ : UInt256).toNat 32) =
         awFinal)
     (hretBytes :
       memret.readWithPadding freePtr.toNat
         (UInt256.sub (freePtr + ⟨32⟩) freePtr).toNat = UInt256.toByteArray len)
-    (hretCost : Cₘ (M awFinal freePtr (UInt256.sub (freePtr + ⟨32⟩) freePtr)) -
+    (_hretCost : Cₘ (M awFinal freePtr (UInt256.sub (freePtr + ⟨32⟩) freePtr)) -
       Cₘ awFinal = retCost) :
     RDret fork stringStoreLiteBytecode g (initState σinit g A I) τ
       (UInt256.toByteArray len) := by
-  obtain ⟨_, _, rd153⟩ := hreach
-  have rd155 := evm_run rd153 with [jumpdest, push1 ⟨64⟩]
-  have rd156 := rd155.mload mloadCost freePtr awLoad
-    (by native_decide) hmloadCost hfreePtr hawLoad (by simp)
-  have rd744 := evm_run rd156 with [
-    push2 ⟨166⟩, swap2, swap1, push2 ⟨744⟩, jump (by jump_dest)]
-  have rd729 := evm_run rd744 with [
-    jumpdest, push0, push1 ⟨32⟩, dup3, add, swap1, pop, push2 ⟨763⟩,
-    push0, dup4, add, dup5, push2 ⟨729⟩, jump (by jump_dest)]
-  have rd720 := evm_run rd729 with [
-    jumpdest, push2 ⟨738⟩, dup2, push2 ⟨720⟩, jump (by jump_dest)]
-  have rd738 := evm_run rd720 with [
-    jumpdest, push0, dup2, swap1, pop, swap2, swap1, pop, jump (by jump_dest)]
-  have rd763₀ := evm_run rd738 with [jumpdest, dup3]
-  have rd764 := rd763₀.mstore mstoreCost memret awStore
-    (by native_decide) hmstoreCost hmemret hawStore (by simp)
-  have rd763 := evm_run rd764 with [pop, pop, jump (by jump_dest)]
-  have rd166 := evm_run rd763 with [
-    jumpdest, swap3, swap2, pop, pop, jump (by jump_dest)]
-  have rd168 := evm_run rd166 with [jumpdest, push1 ⟨64⟩]
-  have rd169 := rd168.mload finalMloadCost freePtr awFinal
-    (by native_decide) hfinalMloadCost hfinalFreePtr hawFinal (by simp)
-  have rd172 := evm_run rd169 with [dup1, swap2, sub, swap1]
-  exact rd172.ret retCost (UInt256.toByteArray len)
-    (by native_decide) hretCost hretBytes (by evm_ov)
+  obtain ⟨_, _, r⟩ := hreach
+  have r1 := stringStoreLite_block_153 (by rd_stack) r
+  simp only [rd_block] at r1
+  rw [show memLoad (UInt256.ofNat 64) mem = freePtr from hfreePtr] at r1
+  have r2 := stringStoreLite_block_720 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_729 (by rd_stack) <| stringStoreLite_block_744 (by rd_stack) r1
+  have r3 := stringStoreLite_block_166 (by rd_stack) <|
+    stringStoreLite_block_763 (by rd_stack) (by jump_dest) <|
+    stringStoreLite_block_738 (by rd_stack) (by jump_dest) r2
+  simp only [rd_block] at r3
+  rw [hmemret, show memLoad (UInt256.ofNat 64) memret = freePtr from hfinalFreePtr] at r3
+  rw [← hretBytes]
+  exact r3
 
 
 theorem clearCurrentBaseAw_eq_self_of_ge1 {aw : UInt256} (hge : 1 ≤ aw.toNat) :

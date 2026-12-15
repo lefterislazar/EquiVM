@@ -441,7 +441,7 @@ theorem stringStoreLiteSetNewLongRuntime
                 State.lookupAccount, Option.option, hacc]
             have hheaderZero : currentLengthHeaderWord σ I = ⟨0⟩ := by
               exact hload.symm.trans hloadZero
-            exact False.elim (hflag (by rw [hheaderZero]; native_decide))
+            exact False.elim (hflag (by rw [hheaderZero]; decide))
       obtain ⟨accStele0, haccStele0⟩ := haccStele0
       let evmStele1 : EVM.State :=
         Stele.EVM.storageStore
