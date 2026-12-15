@@ -61,12 +61,13 @@ jobs:
       - name: Test the block generator
         run: python3 -m unittest scripts/test_generate_rd_blocks.py
 
-      # End to end: generate the runtime block summaries of two examples (into their directories,
-      # untracked) and compile them against the current Reasoning library. UniswapV2Pair is a large
-      # runtime without immutables; TinyImmutable covers the immutable-layout path. 
-      - name: Generate and build example blocks
+      # End to end: the examples' generated block summaries are checked in; regenerate those of two
+      # examples and require the output to be unchanged. UniswapV2Pair is a large runtime without
+      # immutables; TinyImmutable covers the immutable-layout path. The examples themselves were
+      # built above.
+      - name: Regenerate example blocks
         run: |
-          for c in UniswapV2Pair TinyImmutable; do
-            python3 scripts/scaffold.py blocks --dir Examples/$c --namespace $c --no-creation
-          done
-          lake build $(ls Examples/{UniswapV2Pair,TinyImmutable}/RuntimeBlocks_*.lean | sed 's#/#.#g; s#\.lean$##')
+          python3 scripts/scaffold.py blocks --dir Examples/UniswapV2Pair --namespace UniswapV2Pair --no-creation --force
+          python3 scripts/scaffold.py blocks --dir Examples/TinyImmutable --contract TinyImmutable \
+            --namespace TinyImmutable --no-creation --shard-size 40 --force
+          git diff --exit-code -- Examples/UniswapV2Pair Examples/TinyImmutable
