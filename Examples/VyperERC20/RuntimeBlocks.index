@@ -1,0 +1,120 @@
+vyperERC20_block_0	RuntimeBlocks_001.lean:14-63	0 1 2 4 5 7 9 10 11 13 14 17 18 20 21 22 23
+vyperERC20_block_0_packed	RuntimeBlocks_001.lean:14-72	0 1 2 4 5 7 9 10 11 13 14 17 18 20 21 22 23
+vyperERC20_block_24_taken	RuntimeBlocks_001.lean:74-93	24 25 30 31 32 35
+vyperERC20_block_24_taken_packed	RuntimeBlocks_001.lean:74-102	24 25 30 31 32 35
+vyperERC20_block_24_fallthrough	RuntimeBlocks_001.lean:104-123	24 25 30 31 32 35
+vyperERC20_block_24_fallthrough_packed	RuntimeBlocks_001.lean:104-132	24 25 30 31 32 35
+vyperERC20_block_36_taken	RuntimeBlocks_001.lean:134-155	36 38 39 40 41 42 45
+vyperERC20_block_36_taken_packed	RuntimeBlocks_001.lean:134-164	36 38 39 40 41 42 45
+vyperERC20_block_36_fallthrough	RuntimeBlocks_001.lean:166-187	36 38 39 40 41 42 45
+vyperERC20_block_36_fallthrough_packed	RuntimeBlocks_001.lean:166-196	36 38 39 40 41 42 45
+vyperERC20_block_46_taken	RuntimeBlocks_001.lean:198-223	46 48 49 50 52 53 56
+vyperERC20_block_46_taken_packed	RuntimeBlocks_001.lean:198-232	46 48 49 50 52 53 56
+vyperERC20_block_46_fallthrough	RuntimeBlocks_001.lean:234-259	46 48 49 50 52 53 56
+vyperERC20_block_46_fallthrough_packed	RuntimeBlocks_001.lean:234-268	46 48 49 50 52 53 56
+vyperERC20_block_57_taken	RuntimeBlocks_001.lean:270-319	57 59 60 62 63 64 65 67 68 69 70 72 73 74 75 76 79
+vyperERC20_block_57_taken_packed	RuntimeBlocks_001.lean:270-329	57 59 60 62 63 64 65 67 68 69 70 72 73 74 75 76 79
+vyperERC20_block_57_fallthrough	RuntimeBlocks_001.lean:331-380	57 59 60 62 63 64 65 67 68 69 70 72 73 74 75 76 79
+vyperERC20_block_57_fallthrough_packed	RuntimeBlocks_001.lean:331-390	57 59 60 62 63 64 65 67 68 69 70 72 73 74 75 76 79
+vyperERC20_block_80_taken	RuntimeBlocks_001.lean:392-449	80 81 82 84 85 86 87 89 90 91 92 93 95 96 97 98 99 100 101 102 105
+vyperERC20_block_80_taken_packed	RuntimeBlocks_001.lean:392-459	80 81 82 84 85 86 87 89 90 91 92 93 95 96 97 98 99 100 101 102 105
+vyperERC20_block_80_fallthrough	RuntimeBlocks_001.lean:461-518	80 81 82 84 85 86 87 89 90 91 92 93 95 96 97 98 99 100 101 102 105
+vyperERC20_block_80_fallthrough_packed	RuntimeBlocks_001.lean:461-528	80 81 82 84 85 86 87 89 90 91 92 93 95 96 97 98 99 100 101 102 105
+vyperERC20_block_106_taken	RuntimeBlocks_001.lean:530-604	106 107 108 109 110 111 112 113 114 116 117 119 120 121 122 124 125 126 127 128 130 131 132 133 134 135 136 137 140
+vyperERC20_block_106_taken_packed	RuntimeBlocks_001.lean:530-615	106 107 108 109 110 111 112 113 114 116 117 119 120 121 122 124 125 126 127 128 130 131 132 133 134 135 136 137 140
+vyperERC20_block_106_fallthrough	RuntimeBlocks_001.lean:617-691	106 107 108 109 110 111 112 113 114 116 117 119 120 121 122 124 125 126 127 128 130 131 132 133 134 135 136 137 140
+vyperERC20_block_106_fallthrough_packed	RuntimeBlocks_001.lean:617-702	106 107 108 109 110 111 112 113 114 116 117 119 120 121 122 124 125 126 127 128 130 131 132 133 134 135 136 137 140
+vyperERC20_block_141	RuntimeBlocks_001.lean:704-758	141 142 143 144 145 146 147 148 150 151 152 185 187 188 190 191 193 195 196 198 200 201 203 205
+vyperERC20_block_206_taken	RuntimeBlocks_001.lean:760-779	206 207 212 213 214 217
+vyperERC20_block_206_taken_packed	RuntimeBlocks_001.lean:760-788	206 207 212 213 214 217
+vyperERC20_block_206_fallthrough	RuntimeBlocks_001.lean:790-809	206 207 212 213 214 217
+vyperERC20_block_206_fallthrough_packed	RuntimeBlocks_001.lean:790-818	206 207 212 213 214 217
+vyperERC20_block_218_taken	RuntimeBlocks_001.lean:820-841	218 220 221 222 223 224 227
+vyperERC20_block_218_taken_packed	RuntimeBlocks_001.lean:820-850	218 220 221 222 223 224 227
+vyperERC20_block_218_fallthrough	RuntimeBlocks_001.lean:852-873	218 220 221 222 223 224 227
+vyperERC20_block_218_fallthrough_packed	RuntimeBlocks_001.lean:852-882	218 220 221 222 223 224 227
+vyperERC20_block_228_taken	RuntimeBlocks_001.lean:884-909	228 230 231 232 234 235 238
+vyperERC20_block_228_taken_packed	RuntimeBlocks_001.lean:884-918	228 230 231 232 234 235 238
+vyperERC20_block_228_fallthrough	RuntimeBlocks_001.lean:920-945	228 230 231 232 234 235 238
+vyperERC20_block_228_fallthrough_packed	RuntimeBlocks_001.lean:920-954	228 230 231 232 234 235 238
+vyperERC20_block_239	RuntimeBlocks_002.lean:14-106	239 241 242 244 245 247 248 250 251 252 253 255 256 257 258 260 261 263 264 265 266 268 269 270 271 272 273 275 276 277 310 312 313 315 316 318 320 321 323 325 326 328 330
+vyperERC20_block_331_taken	RuntimeBlocks_002.lean:108-127	331 332 337 338 339 342
+vyperERC20_block_331_taken_packed	RuntimeBlocks_002.lean:108-136	331 332 337 338 339 342
+vyperERC20_block_331_fallthrough	RuntimeBlocks_002.lean:138-157	331 332 337 338 339 342
+vyperERC20_block_331_fallthrough_packed	RuntimeBlocks_002.lean:138-166	331 332 337 338 339 342
+vyperERC20_block_343_taken	RuntimeBlocks_002.lean:168-189	343 345 346 347 348 349 352
+vyperERC20_block_343_taken_packed	RuntimeBlocks_002.lean:168-198	343 345 346 347 348 349 352
+vyperERC20_block_343_fallthrough	RuntimeBlocks_002.lean:200-221	343 345 346 347 348 349 352
+vyperERC20_block_343_fallthrough_packed	RuntimeBlocks_002.lean:200-230	343 345 346 347 348 349 352
+vyperERC20_block_353_taken	RuntimeBlocks_002.lean:232-257	353 355 356 357 359 360 363
+vyperERC20_block_353_taken_packed	RuntimeBlocks_002.lean:232-266	353 355 356 357 359 360 363
+vyperERC20_block_353_fallthrough	RuntimeBlocks_002.lean:268-293	353 355 356 357 359 360 363
+vyperERC20_block_353_fallthrough_packed	RuntimeBlocks_002.lean:268-302	353 355 356 357 359 360 363
+vyperERC20_block_364_taken	RuntimeBlocks_002.lean:304-337	364 366 367 369 370 371 373 374 377
+vyperERC20_block_364_taken_packed	RuntimeBlocks_002.lean:304-346	364 366 367 369 370 371 373 374 377
+vyperERC20_block_364_fallthrough	RuntimeBlocks_002.lean:348-381	364 366 367 369 370 371 373 374 377
+vyperERC20_block_364_fallthrough_packed	RuntimeBlocks_002.lean:348-390	364 366 367 369 370 371 373 374 377
+vyperERC20_block_378_taken	RuntimeBlocks_002.lean:392-473	378 380 381 383 385 386 388 389 390 391 393 394 395 396 397 399 400 401 402 404 405 406 407 408 409 411 412 414 415 417 418 419 422
+vyperERC20_block_378_taken_packed	RuntimeBlocks_002.lean:392-483	378 380 381 383 385 386 388 389 390 391 393 394 395 396 397 399 400 401 402 404 405 406 407 408 409 411 412 414 415 417 418 419 422
+vyperERC20_block_378_fallthrough	RuntimeBlocks_002.lean:485-566	378 380 381 383 385 386 388 389 390 391 393 394 395 396 397 399 400 401 402 404 405 406 407 408 409 411 412 414 415 417 418 419 422
+vyperERC20_block_378_fallthrough_packed	RuntimeBlocks_002.lean:485-576	378 380 381 383 385 386 388 389 390 391 393 394 395 396 397 399 400 401 402 404 405 406 407 408 409 411 412 414 415 417 418 419 422
+vyperERC20_block_423_taken	RuntimeBlocks_002.lean:578-621	423 425 426 427 429 430 432 433 434 435 437 438 439 440 441 444
+vyperERC20_block_423_taken_packed	RuntimeBlocks_002.lean:578-631	423 425 426 427 429 430 432 433 434 435 437 438 439 440 441 444
+vyperERC20_block_423_fallthrough	RuntimeBlocks_002.lean:633-676	423 425 426 427 429 430 432 433 434 435 437 438 439 440 441 444
+vyperERC20_block_423_fallthrough_packed	RuntimeBlocks_002.lean:633-686	423 425 426 427 429 430 432 433 434 435 437 438 439 440 441 444
+vyperERC20_block_445_taken	RuntimeBlocks_002.lean:688-723	445 447 448 450 451 452 453 454 455 456 457 460
+vyperERC20_block_445_taken_packed	RuntimeBlocks_002.lean:688-732	445 447 448 450 451 452 453 454 455 456 457 460
+vyperERC20_block_445_fallthrough	RuntimeBlocks_002.lean:734-769	445 447 448 450 451 452 453 454 455 456 457 460
+vyperERC20_block_445_fallthrough_packed	RuntimeBlocks_002.lean:734-778	445 447 448 450 451 452 453 454 455 456 457 460
+vyperERC20_block_461_taken	RuntimeBlocks_002.lean:780-892	461 462 463 464 465 467 469 470 472 473 474 475 477 478 479 480 481 483 484 485 486 488 489 490 491 492 493 494 496 497 499 500 501 502 504 505 506 507 508 510 511 512 513 514 515 516 517 520
+vyperERC20_block_461_taken_packed	RuntimeBlocks_002.lean:780-903	461 462 463 464 465 467 469 470 472 473 474 475 477 478 479 480 481 483 484 485 486 488 489 490 491 492 493 494 496 497 499 500 501 502 504 505 506 507 508 510 511 512 513 514 515 516 517 520
+vyperERC20_block_461_fallthrough	RuntimeBlocks_002.lean:905-1017	461 462 463 464 465 467 469 470 472 473 474 475 477 478 479 480 481 483 484 485 486 488 489 490 491 492 493 494 496 497 499 500 501 502 504 505 506 507 508 510 511 512 513 514 515 516 517 520
+vyperERC20_block_461_fallthrough_packed	RuntimeBlocks_002.lean:905-1028	461 462 463 464 465 467 469 470 472 473 474 475 477 478 479 480 481 483 484 485 486 488 489 490 491 492 493 494 496 497 499 500 501 502 504 505 506 507 508 510 511 512 513 514 515 516 517 520
+vyperERC20_block_521_taken	RuntimeBlocks_002.lean:1030-1104	521 522 523 524 525 526 527 528 529 531 532 534 535 536 537 539 540 541 542 543 545 546 547 548 549 550 551 552 555
+vyperERC20_block_521_taken_packed	RuntimeBlocks_002.lean:1030-1115	521 522 523 524 525 526 527 528 529 531 532 534 535 536 537 539 540 541 542 543 545 546 547 548 549 550 551 552 555
+vyperERC20_block_521_fallthrough	RuntimeBlocks_002.lean:1117-1191	521 522 523 524 525 526 527 528 529 531 532 534 535 536 537 539 540 541 542 543 545 546 547 548 549 550 551 552 555
+vyperERC20_block_521_fallthrough_packed	RuntimeBlocks_002.lean:1117-1202	521 522 523 524 525 526 527 528 529 531 532 534 535 536 537 539 540 541 542 543 545 546 547 548 549 550 551 552 555
+vyperERC20_block_556	RuntimeBlocks_002.lean:1204-1260	556 557 558 559 560 561 562 563 565 566 568 569 602 604 605 607 608 610 612 613 615 617 618 620 622
+vyperERC20_block_623_taken	RuntimeBlocks_003.lean:14-33	623 624 629 630 631 634
+vyperERC20_block_623_taken_packed	RuntimeBlocks_003.lean:14-42	623 624 629 630 631 634
+vyperERC20_block_623_fallthrough	RuntimeBlocks_003.lean:44-63	623 624 629 630 631 634
+vyperERC20_block_623_fallthrough_packed	RuntimeBlocks_003.lean:44-72	623 624 629 630 631 634
+vyperERC20_block_635_taken	RuntimeBlocks_003.lean:74-95	635 637 638 639 640 641 644
+vyperERC20_block_635_taken_packed	RuntimeBlocks_003.lean:74-104	635 637 638 639 640 641 644
+vyperERC20_block_635_fallthrough	RuntimeBlocks_003.lean:106-127	635 637 638 639 640 641 644
+vyperERC20_block_635_fallthrough_packed	RuntimeBlocks_003.lean:106-136	635 637 638 639 640 641 644
+vyperERC20_block_645_taken	RuntimeBlocks_003.lean:138-163	645 647 648 649 651 652 655
+vyperERC20_block_645_taken_packed	RuntimeBlocks_003.lean:138-172	645 647 648 649 651 652 655
+vyperERC20_block_645_fallthrough	RuntimeBlocks_003.lean:174-199	645 647 648 649 651 652 655
+vyperERC20_block_645_fallthrough_packed	RuntimeBlocks_003.lean:174-208	645 647 648 649 651 652 655
+vyperERC20_block_656	RuntimeBlocks_003.lean:210-251	656 658 659 660 662 663 665 666 667 668 670 671 672 673 675 676 678 680
+vyperERC20_block_681_taken	RuntimeBlocks_003.lean:253-272	681 682 687 688 689 692
+vyperERC20_block_681_taken_packed	RuntimeBlocks_003.lean:253-281	681 682 687 688 689 692
+vyperERC20_block_681_fallthrough	RuntimeBlocks_003.lean:283-302	681 682 687 688 689 692
+vyperERC20_block_681_fallthrough_packed	RuntimeBlocks_003.lean:283-311	681 682 687 688 689 692
+vyperERC20_block_693_taken	RuntimeBlocks_003.lean:313-334	693 695 696 697 698 699 702
+vyperERC20_block_693_taken_packed	RuntimeBlocks_003.lean:313-343	693 695 696 697 698 699 702
+vyperERC20_block_693_fallthrough	RuntimeBlocks_003.lean:345-366	693 695 696 697 698 699 702
+vyperERC20_block_693_fallthrough_packed	RuntimeBlocks_003.lean:345-375	693 695 696 697 698 699 702
+vyperERC20_block_703_taken	RuntimeBlocks_003.lean:377-402	703 705 706 707 709 710 713
+vyperERC20_block_703_taken_packed	RuntimeBlocks_003.lean:377-411	703 705 706 707 709 710 713
+vyperERC20_block_703_fallthrough	RuntimeBlocks_003.lean:413-438	703 705 706 707 709 710 713
+vyperERC20_block_703_fallthrough_packed	RuntimeBlocks_003.lean:413-447	703 705 706 707 709 710 713
+vyperERC20_block_714_taken	RuntimeBlocks_003.lean:449-482	714 716 717 719 720 721 723 724 727
+vyperERC20_block_714_taken_packed	RuntimeBlocks_003.lean:449-491	714 716 717 719 720 721 723 724 727
+vyperERC20_block_714_fallthrough	RuntimeBlocks_003.lean:493-526	714 716 717 719 720 721 723 724 727
+vyperERC20_block_714_fallthrough_packed	RuntimeBlocks_003.lean:493-535	714 716 717 719 720 721 723 724 727
+vyperERC20_block_728	RuntimeBlocks_003.lean:537-602	728 730 731 733 735 736 738 739 740 741 743 744 745 746 748 749 751 752 753 754 756 757 758 759 760 761 763 764 766 768
+vyperERC20_block_769_taken	RuntimeBlocks_003.lean:604-623	769 770 775 776 777 780
+vyperERC20_block_769_taken_packed	RuntimeBlocks_003.lean:604-632	769 770 775 776 777 780
+vyperERC20_block_769_fallthrough	RuntimeBlocks_003.lean:634-653	769 770 775 776 777 780
+vyperERC20_block_769_fallthrough_packed	RuntimeBlocks_003.lean:634-662	769 770 775 776 777 780
+vyperERC20_block_781_taken	RuntimeBlocks_003.lean:664-677	781 782 785
+vyperERC20_block_781_taken_packed	RuntimeBlocks_003.lean:664-686	781 782 785
+vyperERC20_block_781_fallthrough	RuntimeBlocks_003.lean:688-701	781 782 785
+vyperERC20_block_781_fallthrough_packed	RuntimeBlocks_003.lean:688-710	781 782 785
+vyperERC20_block_786	RuntimeBlocks_004.lean:14-33	786 788 789 791 792 794 796
+vyperERC20_block_797	RuntimeBlocks_004.lean:35-48	797 798 799 800
+vyperERC20_block_801	RuntimeBlocks_004.lean:50-63	801 802 803 804
+vyperERC20_block_805	RuntimeBlocks_004.lean:65-77	805
+vyperERC20_block_805_packed	RuntimeBlocks_004.lean:65-85	805

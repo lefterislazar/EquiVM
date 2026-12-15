@@ -1,0 +1,6 @@
+vyperERC20Creation_block_0_taken	CreationBlocks_001.lean:17-30	0 1 4
+vyperERC20Creation_block_0_taken_packed	CreationBlocks_001.lean:17-39	0 1 4
+vyperERC20Creation_block_0_fallthrough	CreationBlocks_001.lean:41-54	0 1 4
+vyperERC20Creation_block_0_fallthrough_packed	CreationBlocks_001.lean:41-63	0 1 4
+vyperERC20Creation_block_5	CreationBlocks_001.lean:65-153	5 7 10 11 12 13 14 15 16 18 19 20 21 23 24 25 26 28 31 32 33 34 35 37 38 39 40 73 75 78 80 81 83 85 86 89 92 95 96 99 102
+vyperERC20Creation_block_103	CreationBlocks_001.lean:155-168	103 104 105 106

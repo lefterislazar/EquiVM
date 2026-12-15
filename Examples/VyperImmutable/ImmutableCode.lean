@@ -379,6 +379,8 @@ theorem returnedRuntime_eq_deployed (imms : Stele.Store) (returned : ByteArray)
     immutableLayout immutableBytecode returned imms (by decide)
     (immutableWordsBridge imms v0 v1 v2 b0 b1 b2 hget0 henc0 hget1 henc1 hget2 henc2 hsize0 hsize1 hsize2) hreturned
 
+theorem immutableBytecode_size : immutableBytecode.size = 143 := by decide +kernel
+
 /-- A full RETURN read of that buffer yields the patched runtime. -/
 theorem returnedRuntime_read_eq_deployed (imms : Stele.Store) (returned : ByteArray)
     (v0 v1 v2 : Stele.Value) (b0 b1 b2 : ByteArray)
@@ -397,6 +399,7 @@ theorem returnedRuntime_read_eq_deployed (imms : Stele.Store) (returned : ByteAr
       deployedRuntime imms := by
   exact Reasoning.VyperImmutables.Layout.returned_read_eq_deployed
     immutableLayout immutableBytecode returned imms (by decide)
-    (immutableWordsBridge imms v0 v1 v2 b0 b1 b2 hget0 henc0 hget1 henc1 hget2 henc2 hsize0 hsize1 hsize2) hreturned (by native_decide) (by native_decide)
+    (immutableWordsBridge imms v0 v1 v2 b0 b1 b2 hget0 henc0 hget1 henc1 hget2 henc2 hsize0 hsize1 hsize2) hreturned
+    (by rw [immutableBytecode_size]; decide) (by rw [immutableBytecode_size]; decide)
 
 end Examples.VyperImmutable

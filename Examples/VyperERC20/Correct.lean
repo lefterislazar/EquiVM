@@ -8,6 +8,7 @@ import Examples.VyperERC20.Allowance
 import Examples.VyperERC20.Approve
 import Examples.VyperERC20.Transfer
 import Examples.VyperERC20.TransferFromRuntime
+import Examples.VyperERC20.CreationBlocks_001
 import Stele.Refine
 import Reasoning.ABI
 import Reasoning.Dispatch
@@ -29,8 +30,8 @@ This file wires the Vyper-compiled ERC20 artifact into the same equivalence stat
 Solidity ERC20 example.  The source-level behavior and ABI are the existing ERC20 Stele contract;
 the storage layout and bytecode are Vyper-specific.
 
-The constructor/initcode trace is proven below.  Runtime dispatch and function-body equivalence is
-still the remaining Vyper bytecode proof obligation.
+The bytecode side chains the generated block summaries: `CreationBlocks_001` for the
+constructor, `RuntimeBlocks_*` for the dispatcher and the function arms (one file per function).
 -/
 
 open Stele
@@ -342,84 +343,34 @@ theorem erc20SteleCtorExecSuccess
 
 /-! ## Constructor bytecode side -/
 
-theorem vyperERC20CtorPrefix_size : vyperERC20CtorPrefix.size = 107 := by
-  native_decide
+theorem vyperERC20CreationBytecode_size : vyperERC20CreationBytecode.size = 107 := rfl
 
-theorem vyperERC20Bytecode_size : vyperERC20Bytecode.size = 819 := by
-  native_decide
+theorem vyperERC20Bytecode_size : vyperERC20Bytecode.size = 819 := rfl
 
 theorem vyperERC20Initcode_size : vyperERC20Initcode.size = 926 := by
-  rw [vyperERC20Initcode, ByteArray.size_append, vyperERC20CtorPrefix_size,
+  rw [vyperERC20Initcode, ByteArray.size_append, vyperERC20CreationBytecode_size,
     vyperERC20Bytecode_size]
 
 theorem vyperERC20Initcode_runtime_window :
     vyperERC20Initcode.extract 107 (107 + 819) = vyperERC20Bytecode := by
   unfold vyperERC20Initcode
-  exact extract_append_right' vyperERC20CtorPrefix vyperERC20Bytecode 107 (107 + 819)
-    vyperERC20CtorPrefix_size.symm
-    (by rw [vyperERC20CtorPrefix_size, vyperERC20Bytecode_size])
+  exact extract_append_right' vyperERC20CreationBytecode vyperERC20Bytecode 107 (107 + 819)
+    vyperERC20CreationBytecode_size.symm
+    (by rw [vyperERC20CreationBytecode_size, vyperERC20Bytecode_size])
 
 def erc20CtorCode (initialSupply : UInt256) : ByteArray :=
   vyperERC20Initcode ++ (EVM.Word.toBytesBE initialSupply).toByteArray
 
-theorem vyperERC20Initcode_decode_append (tail : ByteArray) (pc : UInt256)
-    (hwin : pc.toNat + 33 ≤ 926) :
-    decode (vyperERC20Initcode ++ tail) pc = decode vyperERC20Initcode pc :=
-  Reasoning.Theory.decode_append_left_window vyperERC20Initcode tail pc
-    (by rw [vyperERC20Initcode_size]; exact hwin) (by rw [vyperERC20Initcode_size]; norm_num)
+/-- The constructor code as the generated creation summaries see it. -/
+theorem erc20CtorCode_eq (initialSupply : UInt256) :
+    erc20CtorCode initialSupply = vyperERC20CreationBytecode ++
+      (vyperERC20Bytecode ++ (EVM.Word.toBytesBE initialSupply).toByteArray) :=
+  ByteArray.append_assoc
 
-macro "vyper_erc20_ctor_decode" : tactic =>
-  `(tactic|
-    (first
-      | rw [vyperERC20Initcode_decode_append _ _ (by decide)]
-      | (unfold erc20CtorCode; rw [vyperERC20Initcode_decode_append _ _ (by decide)]);
-     native_decide))
-
-macro "vyper_erc20_ctor_jd" : tactic =>
-  `(tactic|
-    (first
-      | (apply Reasoning.Theory.D_J_contains_append_left; unfold vyperERC20Initcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)
-      | (unfold erc20CtorCode; apply Reasoning.Theory.D_J_contains_append_left; unfold vyperERC20Initcode; apply Reasoning.Theory.D_J_contains_append_left; decide +kernel)))
-
-open Lean in
-macro "vyper_erc20_ctor_run " base:term " with " "[" steps:evmStep,* "]" : term => do
-  let mut acc := base
-  for s in steps.getElems do
-    match s with
-    | `(evmStep| raw $op:ident $args*) =>
-        acc ← `($(acc).$op $args*)
-    | `(evmStep| $op:ident $args*) =>
-        match op.getId with
-        | `jump    => acc ← `($(acc).jump (by vyper_erc20_ctor_decode) $(args[0]!) (by evm_ov))
-        | `jumpiT  => acc ← `($(acc).jumpiT (by vyper_erc20_ctor_decode) $(args[0]!) $(args[1]!)
-                            (by evm_ov))
-        | `jumpiNT => acc ← `($(acc).jumpiNT (by vyper_erc20_ctor_decode) $(args[0]!) (by evm_ov))
-        | _        => acc ← `($(acc).$op $args* (by vyper_erc20_ctor_decode) (by evm_ov))
-    | _ => Macro.throwUnsupported
-  return acc
-
-def erc20CtorArgMem (initialSupply : UInt256) : ByteArray :=
-  (erc20CtorCode initialSupply).write 926 ByteArray.empty 0 32
-
-def erc20CtorOwnerMem (caller : AccountAddress) (initialSupply : UInt256) :
-    ByteArray :=
-  wordAt32Mem (UInt256.ofNat caller.val) (erc20CtorArgMem initialSupply)
-
-def erc20CtorHashMem (caller : AccountAddress) (initialSupply : UInt256) :
-    ByteArray :=
-  wordAt0Mem ⟨0⟩ (erc20CtorOwnerMem caller initialSupply)
-
-def erc20CtorArgAgainMem (caller : AccountAddress) (initialSupply : UInt256) :
-    ByteArray :=
-  (erc20CtorCode initialSupply).write 926 (erc20CtorHashMem caller initialSupply) 0 32
-
-def erc20CtorLogMem (caller : AccountAddress) (initialSupply : UInt256) :
-    ByteArray :=
-  (erc20CtorCode initialSupply).write 926 (erc20CtorArgAgainMem caller initialSupply) 64 32
-
-def erc20CtorReturnMem (caller : AccountAddress) (initialSupply : UInt256) :
-    ByteArray :=
-  (erc20CtorCode initialSupply).write 107 (erc20CtorLogMem caller initialSupply) 0 819
+theorem erc20CtorCode_size (initialSupply : UInt256) :
+    (erc20CtorCode initialSupply).size = 958 := by
+  rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
+    word_toBytesBE_toByteArray_size]
 
 theorem erc20CtorArg_extract (initialSupply : UInt256) :
     (erc20CtorCode initialSupply).extract 926 (926 + 32) =
@@ -430,161 +381,31 @@ theorem erc20CtorArg_extract (initialSupply : UInt256) :
     vyperERC20Initcode_size.symm
     (by rw [vyperERC20Initcode_size, word_toBytesBE_toByteArray_size])
 
-theorem erc20CtorArgMem_read0 (initialSupply : UInt256) :
-    (erc20CtorArgMem initialSupply).readWithPadding 0 32 =
-      UInt256.toByteArray initialSupply := by
-  unfold erc20CtorArgMem
-  rw [write0_read_back_from_gen (erc20CtorCode initialSupply) ByteArray.empty 926 32
-    (by decide)
-    (by rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
-      word_toBytesBE_toByteArray_size])
-    (by decide)]
-  rw [erc20CtorArg_extract, word_toBytesBE_toByteArray_eq_toByteArray]
+/-- `codecopy(0, 926, 32)` of the constructor argument, then `mload(0)`. -/
+theorem erc20CtorArg_memLoad (initialSupply : UInt256) (M : ByteArray) :
+    memLoad (⟨0⟩ : UInt256) ((vyperERC20CreationBytecode ++
+      (vyperERC20Bytecode ++ (EVM.Word.toBytesBE initialSupply).toByteArray)).write
+        (UInt256.ofNat 926).toNat M (⟨0⟩ : UInt256).toNat (UInt256.ofNat 32).toNat) =
+      initialSupply := by
+  rw [← erc20CtorCode_eq, ulit_toNat' 926 (by decide), ulit_toNat' 32 (by decide)]
+  have hsrc : 926 + 32 ≤ (erc20CtorCode initialSupply).size := by rw [erc20CtorCode_size]
+  have hread := write0_read_back_from_gen (erc20CtorCode initialSupply) M 926 32 (by decide)
+    hsrc (by decide)
+  rw [erc20CtorArg_extract, word_toBytesBE_toByteArray_eq_toByteArray] at hread
+  have hsz := write0_size_ge_32 (erc20CtorCode initialSupply) M 926 hsrc
+  rw [show (⟨0⟩ : UInt256).toNat = 0 from rfl]
+  exact mloadWordValue_of_readWithPadding (off := ⟨0⟩) (show 0 < _ by omega) hread
 
-theorem erc20CtorArgMem_size (initialSupply : UInt256) :
-    (erc20CtorArgMem initialSupply).size = 32 := by
-  unfold erc20CtorArgMem
-  simpa using write_end_size_from (erc20CtorCode initialSupply) ByteArray.empty 926 32
-    (by decide)
-    (by rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
-      word_toBytesBE_toByteArray_size])
-
-theorem erc20CtorArgMem_mload0 (initialSupply : UInt256) :
-    (if (⟨0⟩ : UInt256).toNat ≥ (erc20CtorArgMem initialSupply).size then ⟨0⟩
-      else UInt256.ofNat (fromByteArrayBigEndian
-        ((erc20CtorArgMem initialSupply).readWithPadding 0 32)))
-      = initialSupply := by
-  exact mloadWordValue_of_readWithPadding
-    (mem := erc20CtorArgMem initialSupply) (off := ⟨0⟩)
-    (v := initialSupply)
-    (by rw [erc20CtorArgMem_size]; decide)
-    (erc20CtorArgMem_read0 initialSupply)
-
-theorem erc20CtorOwnerMem_size (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorOwnerMem caller initialSupply).size = 64 := by
-  unfold erc20CtorOwnerMem wordAt32Mem
-  have h := write_end_size_from (UInt256.toByteArray (UInt256.ofNat caller.val))
-    (erc20CtorArgMem initialSupply) 0 32 (by decide)
-    (by rw [toByteArray_size])
-  simpa [erc20CtorArgMem_size initialSupply] using h
-
-theorem erc20CtorOwnerMem_read32 (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorOwnerMem caller initialSupply).readWithPadding 32 32 =
-      UInt256.toByteArray (UInt256.ofNat caller.val) := by
-  unfold erc20CtorOwnerMem wordAt32Mem
-  rw [write32_read_back _ _ _ (by rw [toByteArray_size])
-    (by rw [erc20CtorArgMem_size initialSupply])]
-  rw [show (UInt256.toByteArray (UInt256.ofNat caller.val)).extract 0 32 =
-      UInt256.toByteArray (UInt256.ofNat caller.val) from by
-    rw [show 32 = (UInt256.toByteArray (UInt256.ofNat caller.val)).size by rw [toByteArray_size]]
-    exact byteArray_extract_self _]
-
-theorem erc20CtorHashMem_size (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorHashMem caller initialSupply).size = 64 := by
-  unfold erc20CtorHashMem wordAt0Mem
-  rw [write32_eq _ _ _ (by rw [toByteArray_size])
-    (by rw [erc20CtorOwnerMem_size caller initialSupply]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    erc20CtorOwnerMem_size caller initialSupply, toByteArray_size]
-  omega
-
-theorem erc20CtorHashMem_read0 (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorHashMem caller initialSupply).readWithPadding 0 32 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) := by
-  unfold erc20CtorHashMem
-  exact wordAt0Mem_read0 ⟨0⟩ (erc20CtorOwnerMem caller initialSupply)
-
-theorem erc20CtorHashMem_read32 (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorHashMem caller initialSupply).readWithPadding 32 32 =
-      UInt256.toByteArray (UInt256.ofNat caller.val) := by
-  unfold erc20CtorHashMem wordAt0Mem
-  rw [write32_read_above _ _ 0 32 (by rw [toByteArray_size])
-    (by rw [erc20CtorOwnerMem_size caller initialSupply]; omega)
-    (by omega)
-    (by rw [erc20CtorOwnerMem_size caller initialSupply])]
-  exact erc20CtorOwnerMem_read32 caller initialSupply
-
-set_option maxHeartbeats 800000 in
-theorem erc20CtorHashMem_read0_64 (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorHashMem caller initialSupply).readWithPadding 0 64 =
-      UInt256.toByteArray (⟨0⟩ : UInt256) ++
-        UInt256.toByteArray (UInt256.ofNat caller.val) := by
-  rw [readWithPadding_eq_extract' _ 0 64 (by norm_num) (by norm_num)
-      (by rw [erc20CtorHashMem_size caller initialSupply])]
-  have hleft :
-      (erc20CtorHashMem caller initialSupply).extract 0 32 =
-        UInt256.toByteArray (⟨0⟩ : UInt256) := by
-    rw [← readWithPadding_eq_extract _ 0
-        (by rw [erc20CtorHashMem_size caller initialSupply]; omega),
-      erc20CtorHashMem_read0 caller initialSupply]
-  have hright :
-      (erc20CtorHashMem caller initialSupply).extract 32 64 =
-        UInt256.toByteArray (UInt256.ofNat caller.val) := by
-    rw [← readWithPadding_eq_extract _ 32
-        (by rw [erc20CtorHashMem_size caller initialSupply]),
-      erc20CtorHashMem_read32 caller initialSupply]
-  rw [show (erc20CtorHashMem caller initialSupply).extract 0 64 =
-      (erc20CtorHashMem caller initialSupply).extract 0 32 ++
-        (erc20CtorHashMem caller initialSupply).extract 32 64 by
-      rw [ByteArray.extract_append_extract]
-      norm_num]
-  rw [hleft, hright]
-
-theorem erc20CtorKeccakSlot (caller : AccountAddress) (initialSupply : UInt256) :
-    UInt256.ofNat (fromByteArrayBigEndian
-        (KEC ((erc20CtorHashMem caller initialSupply).readWithPadding 0 64)))
-      = erc20BalanceOfSlot (.address caller) := by
-  unfold erc20BalanceOfSlot vyperMappingSlot
-  rw [erc20CtorHashMem_read0_64 caller initialSupply, keyValueToWord_address caller]
-  exact keccakSlot_eq _
-
-theorem erc20CtorArgAgainMem_read0 (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorArgAgainMem caller initialSupply).readWithPadding 0 32 =
-      UInt256.toByteArray initialSupply := by
-  unfold erc20CtorArgAgainMem
-  rw [write0_read_back_from_gen (erc20CtorCode initialSupply)
-    (erc20CtorHashMem caller initialSupply) 926 32
-    (by decide)
-    (by rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
-      word_toBytesBE_toByteArray_size])
-    (by decide)]
-  rw [erc20CtorArg_extract, word_toBytesBE_toByteArray_eq_toByteArray]
-
-theorem erc20CtorArgAgainMem_size (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorArgAgainMem caller initialSupply).size = 64 := by
-  unfold erc20CtorArgAgainMem
-  rw [write_eq_gen_from _ _ 926 0 32
-    (by decide)
-    (by rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
-      word_toBytesBE_toByteArray_size])
-    (by rw [erc20CtorHashMem_size caller initialSupply]; omega),
-    ByteArray.size_append, ByteArray.size_append, ByteArray.size_extract,
-    ByteArray.size_extract, ByteArray.size_extract,
-    erc20CtorHashMem_size caller initialSupply, erc20CtorCode, ByteArray.size_append,
-    vyperERC20Initcode_size, word_toBytesBE_toByteArray_size]
-  omega
-
-theorem erc20CtorArgAgainMem_mload0 (caller : AccountAddress) (initialSupply : UInt256) :
-    (if (⟨0⟩ : UInt256).toNat ≥ (erc20CtorArgAgainMem caller initialSupply).size then ⟨0⟩
-      else UInt256.ofNat (fromByteArrayBigEndian
-        ((erc20CtorArgAgainMem caller initialSupply).readWithPadding 0 32)))
-      = initialSupply := by
-  apply mloadWordValue_of_readWithPadding
-    (mem := erc20CtorArgAgainMem caller initialSupply) (off := ⟨0⟩)
-    (v := initialSupply)
-  · rw [erc20CtorArgAgainMem_size]; decide
-  · exact erc20CtorArgAgainMem_read0 caller initialSupply
-
-theorem erc20CtorReturnMem_read (caller : AccountAddress) (initialSupply : UInt256) :
-    (erc20CtorReturnMem caller initialSupply).readWithPadding 0 819 = vyperERC20Bytecode := by
-  unfold erc20CtorReturnMem
-  rw [write0_read_back_from_gen (erc20CtorCode initialSupply)
-    (erc20CtorLogMem caller initialSupply) 107 819
-    (by decide)
-    (by rw [erc20CtorCode, ByteArray.size_append, vyperERC20Initcode_size,
-      word_toBytesBE_toByteArray_size]; omega)
-    (by decide)]
+/-- `codecopy(0, 107, 819)` of the runtime, then `return(0, 819)`. -/
+theorem erc20CtorReturn_read (initialSupply : UInt256) (M : ByteArray) :
+    ((vyperERC20CreationBytecode ++
+      (vyperERC20Bytecode ++ (EVM.Word.toBytesBE initialSupply).toByteArray)).write
+        (UInt256.ofNat 107).toNat M (UInt256.ofNat 0).toNat (UInt256.ofNat 819).toNat).readWithPadding
+      (UInt256.ofNat 0).toNat (UInt256.ofNat 819).toNat = vyperERC20Bytecode := by
+  rw [← erc20CtorCode_eq, ulit_toNat' 107 (by decide), ulit_toNat' 0 (by decide),
+    ulit_toNat' 819 (by decide)]
+  rw [write0_read_back_from_gen (erc20CtorCode initialSupply) M 107 819 (by decide)
+    (by rw [erc20CtorCode_size]; omega) (by decide)]
   have hleft :
       (erc20CtorCode initialSupply).extract 107 (107 + 819) =
         vyperERC20Initcode.extract 107 (107 + 819) := by
@@ -594,9 +415,7 @@ theorem erc20CtorReturnMem_read (caller : AccountAddress) (initialSupply : UInt2
     simpa [erc20CtorCode] using h
   rw [hleft, vyperERC20Initcode_runtime_window]
 
-def transferTransferTopic : UInt256 :=
-  ⟨0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef⟩
-
+open vyperERC20CreationBlocks in
 theorem erc20InitcodeNonpayableRevert
     {σ : AccountMap}
     {A : Substate}
@@ -607,18 +426,18 @@ theorem erc20InitcodeNonpayableRevert
     (hwv : I.weiValue ≠ ⟨0⟩) :
     RDrev fork (vyperERC20Initcode ++ tail) g
       (initState σ g A I) := by
+  have hc : vyperERC20Initcode ++ tail =
+      vyperERC20CreationBytecode ++ (vyperERC20Bytecode ++ tail) := ByteArray.append_assoc
+  rw [hc] at hcode ⊢
   have rd0 :
-      RD fork (vyperERC20Initcode ++ tail) I g
+      RD fork (vyperERC20CreationBytecode ++ (vyperERC20Bytecode ++ tail)) I g
         (initState σ g A I) ⟨0⟩ []
         ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
     RD.initState hcode
-  have rd103 := vyper_erc20_ctor_run rd0 with [
-    callvalue, push2 ⟨103⟩,
-    jumpiT hwv (by vyper_erc20_ctor_jd),
-    jumpdest, push0, dup1]
-  exact rd103.rev 0 (by vyper_erc20_ctor_decode)
-    (by simp [M, MachineState.M, u256_ofNat_toNat]) (by simp)
+  exact vyperERC20Creation_block_103 (by decide)
+    (vyperERC20Creation_block_0_taken (by decide) hwv rd0)
 
+open vyperERC20CreationBlocks in
 theorem erc20InitcodeSuccess
     {σ : AccountMap}
     {A : Substate}
@@ -634,93 +453,19 @@ theorem erc20InitcodeSuccess
           (sstoreAccountMap I.codeOwner σ (erc20BalanceOfSlot (.address I.source)) initialSupply)
           ⟨2⟩ initialSupply)
       vyperERC20Bytecode := by
+  rw [erc20CtorCode_eq] at hcode ⊢
   have rd0 :
-      RD fork (erc20CtorCode initialSupply) I g
+      RD fork (vyperERC20CreationBytecode ++
+          (vyperERC20Bytecode ++ (EVM.Word.toBytesBE initialSupply).toByteArray)) I g
         (initState σ g A I) ⟨0⟩ []
         ByteArray.empty (UInt256.ofNat 0) ByteArray.empty σ 0 0 :=
     RD.initState hcode
-  have rdBeforeBalanceStore := vyper_erc20_ctor_run rd0 with [
-    callvalue, push2 ⟨103⟩,
-    jumpiNT (by simp [hwv]),
-    push1 ⟨32⟩, push2 ⟨926⟩, push0,
-    raw codecopy 3 (erc20CtorArgMem initialSupply) (UInt256.ofNat 1)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 initialSupply (UInt256.ofNat 1)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      (erc20CtorArgMem_mload0 initialSupply)
-      (by decide) (by evm_ov),
-    push0, caller, push1 ⟨32⟩,
-    raw mstore 3 (erc20CtorOwnerMem I.source initialSupply) (UInt256.ofNat 2)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mstore 0 (erc20CtorHashMem I.source initialSupply) (UInt256.ofNat 2)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push1 ⟨64⟩, push0,
-    raw keccak256 0 (erc20BalanceOfSlot (.address I.source)) (UInt256.ofNat 2)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      (erc20CtorKeccakSlot I.source initialSupply)
-      (by decide) (by evm_ov)]
-  obtain ⟨k', C', rdAfterBalanceStore⟩ :=
-    rdBeforeBalanceStore.sstore hperm (by vyper_erc20_ctor_decode) (by evm_ov)
-  have rdBeforeTotalSupplyStore := vyper_erc20_ctor_run rdAfterBalanceStore with [
-    push1 ⟨32⟩, push2 ⟨926⟩, push0,
-    raw codecopy 0 (erc20CtorArgAgainMem I.source initialSupply) (UInt256.ofNat 2)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push0,
-    raw mload 0 initialSupply (UInt256.ofNat 2)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      (erc20CtorArgAgainMem_mload0 I.source initialSupply)
-      (by decide) (by evm_ov),
-    push1 ⟨2⟩]
-  obtain ⟨k'', C'', rdAfterTotalSupplyStore⟩ :=
-    rdBeforeTotalSupplyStore.sstore hperm (by vyper_erc20_ctor_decode) (by evm_ov)
-  have rdBeforeTopic := vyper_erc20_ctor_run rdAfterTotalSupplyStore with [
-    caller, push0]
-  have rdAfterTopic := rdBeforeTopic.pushConst transferTransferTopic
-    (width := 32) (op := .PUSH32)
-    (by decide) (by vyper_erc20_ctor_decode) (by evm_ov)
-  have rdBeforeReturn := vyper_erc20_ctor_run rdAfterTopic with [
-    push1 ⟨32⟩, push2 ⟨926⟩, push1 ⟨64⟩,
-    raw codecopy 3 (erc20CtorLogMem I.source initialSupply) (UInt256.ofNat 3)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push1 ⟨32⟩, push1 ⟨64⟩,
-    raw log3 0 (UInt256.ofNat 3)
-      (by vyper_erc20_ctor_decode)
-      hperm
-      mem_cost
-      (by decide)
-      (by evm_ov),
-    push2 ⟨819⟩, push2 ⟨107⟩, push2 ⟨0⟩,
-    raw codecopy 70 (erc20CtorReturnMem I.source initialSupply) (UInt256.ofNat 26)
-      (by vyper_erc20_ctor_decode)
-      mem_cost
-      rfl
-      (by decide) (by evm_ov),
-    push2 ⟨819⟩, push2 ⟨0⟩]
-  exact rdBeforeReturn.ret 0 vyperERC20Bytecode
-    (by vyper_erc20_ctor_decode)
-    mem_cost
-    (erc20CtorReturnMem_read I.source initialSupply)
-    (by evm_ov)
+  have hO := addrWord_canonical I.source
+  have r1 := vyperERC20Creation_block_0_fallthrough (by decide) hwv rd0
+  have r2 := vyperERC20Creation_block_5 (by decide) hperm r1
+  simp only [erc20CtorArg_memLoad, erc20CtorReturn_read] at r2
+  rw [keccakS _ _ _ hO, ofNat_addrWord] at r2
+  exact r2
 
 def erc20SelBytes : ℕ → ByteArray
   | 0 => ⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩
@@ -730,16 +475,9 @@ def erc20SelBytes : ℕ → ByteArray
   | 4 => ⟨#[0xa9, 0x05, 0x9c, 0xbb]⟩
   | _ => ⟨#[0xdd, 0x62, 0xed, 0x3e]⟩
 
+/-- Memory after the dispatcher's lookup of bucket 4, which holds no selector. -/
 def selectorMissDispatchMem : ByteArray :=
-  vyperERC20Bytecode.write 813 ByteArray.empty 30 2
-
-theorem selectorMissDispatchMem_mload0 :
-    (if (⟨0⟩ : UInt256).toNat ≥ selectorMissDispatchMem.size
-      then ⟨0⟩
-      else UInt256.ofNat
-        (fromByteArrayBigEndian (selectorMissDispatchMem.readWithPadding (⟨0⟩ : UInt256).toNat 32)))
-      = (⟨797⟩ : UInt256) := by
-  native_decide
+  vyperERC20DispatchMem 4
 
 theorem erc20Dispatch_none_short {cd : ByteArray} (h : cd.size < 4) :
     dispatchMsg erc20Contract cd = none := by
@@ -811,24 +549,6 @@ theorem erc20Dispatch_none_nomatch {cd : ByteArray}
   · simpa [selectorOf, vyperERC20AllowanceSelectorBytes] using! hnm 5 (by decide)
 
 
-theorem vyperDispatchSourceOfMod {sel : UInt256} {m : Nat}
-    (hmod : sel.toNat % 7 = m) :
-    (⟨805⟩ : UInt256) + UInt256.shiftLeft (UInt256.mod sel ⟨7⟩) ⟨1⟩ =
-      UInt256.ofNat (805 + 2 * m) := by
-  have hm7 : m < 7 := by
-    rw [← hmod]
-    exact Nat.mod_lt _ (by decide)
-  have h2m : 2 * m < UInt256.size := lt_trans (by omega : 2 * m < 14) (by decide)
-  rw [vyperDispatchIndexWord hmod, shiftLeft1_ofNat_eq h2m]
-  apply u256_inj
-  have h805 : 805 < UInt256.size := by decide
-  have hsum : 805 + 2 * m < UInt256.size := lt_trans (by omega : 805 + 2 * m < 819) (by decide)
-  change (UInt256.add (UInt256.ofNat 805) (UInt256.ofNat (2 * m))).toNat =
-    (UInt256.ofNat (805 + 2 * m)).toNat
-  rw [uadd_ofNat_toNat h805 h2m hsum]
-  have hfin : 805 + 2 * m < UInt256.size := lt_trans (by omega : 805 + 2 * m < 819) (by decide)
-  rw [ulit_toNat' (805 + 2 * m) hfin]
-
 abbrev vyperRuntimeSelectorWord (I : ExecutionEnv) : UInt256 :=
   UInt256.shiftRight (uInt256OfByteArray (I.calldata.readBytes 0 32)) ⟨224⟩
 
@@ -837,203 +557,63 @@ theorem erc20X_balanceOfReach_of_mod0 {σ A I} {g : Sat256}
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 0) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨623⟩
       [vyperRuntimeSelectorWord I] balanceOfDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_balance_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, balanceOfDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨623⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_balance_decode)
-      mem_cost
-      balanceOfDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_balance_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 0 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_approveReach_of_mod1 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 1) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨206⟩
       [vyperRuntimeSelectorWord I] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_approve_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, approveDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨206⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_approve_decode)
-      mem_cost
-      approveDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_approve_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 1 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_transferFromReach_of_mod2 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 2) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨331⟩
       [vyperRuntimeSelectorWord I] transferFromDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by native_decide) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, transferFromDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨331⟩ (UInt256.ofNat 1)
-      (by native_decide)
-      mem_cost
-      transferFromDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 2 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_transferReach_of_mod3 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 3) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨24⟩
       [vyperRuntimeSelectorWord I] transferDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_transfer_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, transferDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨24⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_transfer_decode)
-      mem_cost
-      transferDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_transfer_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 3 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_selectorMissReach_of_mod4 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 4) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨797⟩
       [vyperRuntimeSelectorWord I] selectorMissDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_runtime_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, selectorMissDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨797⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_runtime_decode)
-      mem_cost
-      selectorMissDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_runtime_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 4 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_totalSupplyReach_of_mod5 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 5) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨769⟩
       [vyperRuntimeSelectorWord I] runtimeDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_runtime_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, runtimeDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨769⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_runtime_decode)
-      mem_cost
-      runtimeDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_runtime_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 5 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20X_allowanceReach_of_mod6 {σ A I} {g : Sat256}
     (hcode : I.code = vyperERC20Bytecode)
     (hmod : (vyperRuntimeSelectorWord I).toNat % 7 = 6) :
     ∃ k C, RD fork vyperERC20Bytecode I g (initState σ g A I) ⟨681⟩
       [vyperRuntimeSelectorWord I] allowanceDispatchMem (UInt256.ofNat 1) ByteArray.empty
-      σ k C := by
-  have rd0 := RD.initState (fork := fork) (σ := σ)     (A := A) (g := g) hcode
-  have rdBeforeCopy0 := evm_run rd0 with [
-    push0, calldataload, push1 ⟨224⟩, shr, push1 ⟨2⟩, push1 ⟨7⟩, dup3, mod,
-    push1 ⟨1⟩, shl, push2 ⟨805⟩, add, push1 ⟨30⟩]
-  have rdAfterCopy0 := rdBeforeCopy0.codecopy 3
-    (vyperERC20Bytecode.write
-      (((⟨805⟩ : UInt256) +
-        UInt256.shiftLeft (UInt256.mod (vyperRuntimeSelectorWord I) ⟨7⟩) ⟨1⟩).toNat)
-      ByteArray.empty 30 2)
-    (UInt256.ofNat 1)
-    (by vyper_erc20_allowance_decode) mem_cost rfl (by decide) (by evm_ov)
-  have rdAfterCopy := by
-    simpa [vyperRuntimeSelectorWord, allowanceDispatchMem, vyperDispatchSourceOfMod hmod]
-      using rdAfterCopy0
-  have rdBeforeJump := evm_run rdAfterCopy with [
-    push0,
-    raw mload 0 ⟨681⟩ (UInt256.ofNat 1)
-      (by vyper_erc20_allowance_decode)
-      mem_cost
-      allowanceDispatchMem_mload0
-      (by decide) (by evm_ov)]
-  exact ⟨_, _, rdBeforeJump.jump (by vyper_erc20_allowance_decode) (by jump_dest) (by evm_ov)⟩
+      σ k C :=
+  vyperERC20Bucket 6 _ hcode hmod (by decide +kernel)
+    (Examples.VyperERC20.Bytecode.jumpdest_code rfl rfl)
 
 theorem erc20BalanceOfSelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ balanceOfSelectorWord)
@@ -1041,13 +621,9 @@ theorem erc20BalanceOfSelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] balanceOfDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd623⟩ := hreach
-  have rd797 := evm_run rd623 with [
-    jumpdest,
-    raw push4 balanceOfSelectorWord (by vyper_erc20_balance_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_623_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20ApproveSelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ approveSelectorWord)
@@ -1055,13 +631,9 @@ theorem erc20ApproveSelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] approveDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd206⟩ := hreach
-  have rd797 := evm_run rd206 with [
-    jumpdest,
-    raw push4 approveSelectorWord (by vyper_erc20_approve_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_206_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20TransferFromSelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ transferFromSelectorWord)
@@ -1069,13 +641,9 @@ theorem erc20TransferFromSelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] transferFromDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd331⟩ := hreach
-  have rd797 := evm_run rd331 with [
-    jumpdest,
-    raw push4 transferFromSelectorWord (by native_decide) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_331_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20TransferSelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ transferSelectorWord)
@@ -1083,13 +651,9 @@ theorem erc20TransferSelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] transferDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd24⟩ := hreach
-  have rd797 := evm_run rd24 with [
-    jumpdest,
-    raw push4 transferSelectorWord (by vyper_erc20_transfer_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_24_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20TotalSupplySelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ totalSupplySelectorWord)
@@ -1097,13 +661,9 @@ theorem erc20TotalSupplySelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] runtimeDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd769⟩ := hreach
-  have rd797 := evm_run rd769 with [
-    jumpdest,
-    raw push4 totalSupplySelectorWord (by vyper_erc20_runtime_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_769_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20AllowanceSelectorMiss {σ A I} {g : Sat256}
     (hneq : vyperRuntimeSelectorWord I ≠ allowanceSelectorWord)
@@ -1111,13 +671,9 @@ theorem erc20AllowanceSelectorMiss {σ A I} {g : Sat256}
       [vyperRuntimeSelectorWord I] allowanceDispatchMem (UInt256.ofNat 1) ByteArray.empty
       σ k C) :
     RDrev fork vyperERC20Bytecode g (initState σ g A I) := by
-  obtain ⟨_, _, rd681⟩ := hreach
-  have rd797 := evm_run rd681 with [
-    jumpdest,
-    raw push4 allowanceSelectorWord (by vyper_erc20_allowance_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩,
-    jumpiT (by simpa using u256_xor_ne_zero_of_ne hneq) (by jump_dest)]
-  exact vyperRuntimeRevert797 (σ := σ)     (A := A) (I := I) (g := g) rd797 rfl (by norm_num)
+  obtain ⟨_, _, r0⟩ := hreach
+  exact vyperERC20Blocks.vyperERC20_block_797 (by rd_stack)
+    (vyperERC20Blocks.vyperERC20_block_681_taken (by rd_stack) (u256_xor_ne_zero_of_ne hneq) r0)
 
 theorem erc20SelectorMissRuntime_mod4
     {σ A I} {g : UInt256}
@@ -1127,7 +683,7 @@ theorem erc20SelectorMissRuntime_mod4
     runtimeRefinementFor fork config contract σ g A I := by
   obtain ⟨_, _, rd797⟩ := erc20X_selectorMissReach_of_mod4
     (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hmod
-  exact (vyperRuntimeRevert797 (fork := fork) (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) rd797 rfl (by norm_num))
+  exact (vyperERC20Blocks.vyperERC20_block_797 (by rd_stack) rd797)
     |>.reEquivNoDispatch hcode hdisp
 
 theorem erc20TransferFromRuntime
@@ -1166,7 +722,7 @@ theorem erc20NoDispatchRuntimeCore
       exact Nat.mod_lt _ (by decide)
     interval_cases m
     · have hneq : vyperRuntimeSelectorWord I ≠ balanceOfSelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 3 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 3 (by decide))
       exact (erc20BalanceOfSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1174,7 +730,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ approveSelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 0 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 0 (by decide))
       exact (erc20ApproveSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1182,7 +738,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ transferFromSelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 2 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 2 (by decide))
       exact (erc20TransferFromSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1190,7 +746,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ transferSelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 4 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 4 (by decide))
       exact (erc20TransferSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1199,7 +755,7 @@ theorem erc20NoDispatchRuntimeCore
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · exact erc20SelectorMissRuntime_mod4 hcode hm.symm hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ totalSupplySelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 1 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 1 (by decide))
       exact (erc20TotalSupplySelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1207,7 +763,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ allowanceSelectorWord := by
-        exact selectorWord_ne_of_selector_false hsz4 (by native_decide) (hnm 5 (by decide))
+        exact selectorWord_ne_of_selector_false hsz4 (by decide) (hnm 5 (by decide))
       exact (erc20AllowanceSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1222,7 +778,7 @@ theorem erc20NoDispatchRuntimeCore
       exact Nat.mod_lt _ (by decide)
     interval_cases m
     · have hneq : vyperRuntimeSelectorWord I ≠ balanceOfSelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20BalanceOfSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1230,7 +786,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ approveSelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20ApproveSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1238,7 +794,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ transferFromSelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20TransferFromSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1246,7 +802,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ transferSelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20TransferSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1255,7 +811,7 @@ theorem erc20NoDispatchRuntimeCore
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · exact erc20SelectorMissRuntime_mod4 hcode hm.symm hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ totalSupplySelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20TotalSupplySelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1263,7 +819,7 @@ theorem erc20NoDispatchRuntimeCore
           (σ := σ) (A := A)
           (I := I) (g := Sat256.ofUInt256 g) hcode hm.symm)).reEquivNoDispatch hcode hdisp
     · have hneq : vyperRuntimeSelectorWord I ≠ allowanceSelectorWord := by
-        exact selectorWord_ne_of_short hshort (by native_decide)
+        exact selectorWord_ne_of_short hshort (by decide)
       exact (erc20AllowanceSelectorMiss
         (σ := σ) (A := A) (I := I)
         (g := Sat256.ofUInt256 g) hneq
@@ -1301,41 +857,28 @@ theorem erc20ApproveNonPayableRuntime
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0x09, 0x5e, 0xa7, 0xb3]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd206⟩ := erc20X_approveReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd206 with [
-    jumpdest,
-    raw push4 approveSelectorWord (by vyper_erc20_approve_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by
-      simpa [u256_lor_comm] using
-        (u256_lor_ne_zero_right
-          (a := UInt256.lt (UInt256.ofNat I.calldata.size) ⟨68⟩)
-          (b := I.weiValue) hwv))
-      (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_approveReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_206_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_218_taken (by rd_stack) (guard_wv hwv) r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_approve hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (vyperRuntimeRevert801 (fork := fork) (σ := σ)       (A := A) (I := I) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20TotalSupplyNonPayableRuntime
     {σ A I} {g : UInt256}
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0x18, 0x16, 0x0d, 0xdd]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd769⟩ := erc20X_totalSupplyReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd769 with [
-    jumpdest,
-    raw push4 totalSupplySelectorWord (by vyper_erc20_runtime_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    callvalue, push2 ⟨801⟩,
-    jumpiT hwv (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_totalSupplyReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_769_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_781_taken (by rd_stack) hwv r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_totalSupply hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (vyperRuntimeRevert801 (fork := fork) (σ := σ)       (A := A) (I := I) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20Dispatch_transferFrom {cd : ByteArray}
     (hsel : ((⟨#[0x23, 0xb8, 0x72, 0xdd]⟩ : ByteArray) == cd.extract 0 4) = true) :
@@ -1357,92 +900,56 @@ theorem erc20TransferFromNonPayableRuntime
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0x23, 0xb8, 0x72, 0xdd]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd331⟩ := erc20X_transferFromReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd331 with [
-    jumpdest,
-    raw push4 transferFromSelectorWord (by native_decide) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨100⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by
-      simpa [u256_lor_comm] using
-        (u256_lor_ne_zero_right
-          (a := UInt256.lt (UInt256.ofNat I.calldata.size) ⟨100⟩)
-          (b := I.weiValue) hwv))
-      (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_transferFromReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_331_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_343_taken (by rd_stack) (guard_wv hwv) r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_transferFrom hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (vyperRuntimeRevert801 (fork := fork) (σ := σ)       (A := A) (I := I) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20BalanceOfNonPayableRuntime
     {σ A I} {g : UInt256}
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0x70, 0xa0, 0x82, 0x31]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd623⟩ := erc20X_balanceOfReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd623 with [
-    jumpdest,
-    raw push4 balanceOfSelectorWord (by vyper_erc20_balance_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨36⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by
-      simpa [u256_lor_comm] using
-        (u256_lor_ne_zero_right
-          (a := UInt256.lt (UInt256.ofNat I.calldata.size) ⟨36⟩)
-          (b := I.weiValue) hwv))
-      (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_balanceOfReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_623_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_635_taken (by rd_stack) (guard_wv hwv) r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_balanceOf hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (vyperRuntimeRevert801 (fork := fork) (σ := σ)       (A := A) (I := I) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20TransferNonPayableRuntime
     {σ A I} {g : UInt256}
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0xa9, 0x05, 0x9c, 0xbb]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd24⟩ := erc20X_transferReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd24 with [
-    jumpdest,
-    raw push4 transferSelectorWord (by vyper_erc20_transfer_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by
-      simpa [u256_lor_comm] using
-        (u256_lor_ne_zero_right
-          (a := UInt256.lt (UInt256.ofNat I.calldata.size) ⟨68⟩)
-          (b := I.weiValue) hwv))
-      (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_transferReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_24_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_36_taken (by rd_stack) (guard_wv hwv) r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_transfer hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (transferRevertStub (fork := fork) (σ := σ)       (A := A) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20AllowanceNonPayableRuntime
     {σ A I} {g : UInt256}
     (hcode : I.code = vyperERC20Bytecode) (hwv : I.weiValue ≠ ⟨0⟩)
     (hsel : ((⟨#[0xdd, 0x62, 0xed, 0x3e]⟩ : ByteArray) == I.calldata.extract 0 4) = true) :
     runtimeRefinementFor fork config contract σ g A I := by
-  obtain ⟨_, _, rd681⟩ := erc20X_allowanceReach (fork := fork)
-    (σ := σ)     (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
-  have rd801 := evm_run rd681 with [
-    jumpdest,
-    raw push4 allowanceSelectorWord (by vyper_erc20_allowance_decode) (by evm_ov),
-    dup2, xor, push2 ⟨797⟩, jumpiNT (by native_decide),
-    push1 ⟨68⟩, calldatasize, lt, callvalue, or, push2 ⟨801⟩,
-    jumpiT (by
-      simpa [u256_lor_comm] using
-        (u256_lor_ne_zero_right
-          (a := UInt256.lt (UInt256.ofNat I.calldata.size) ⟨68⟩)
-          (b := I.weiValue) hwv))
-      (by jump_dest)]
+  obtain ⟨_, _, r0⟩ := erc20X_allowanceReach (fork := fork)
+    (σ := σ) (A := A) (I := I) (g := Sat256.ofUInt256 g) hcode hsel
+  have r1 := vyperERC20Blocks.vyperERC20_block_681_fallthrough (by rd_stack) (by decide) r0
+  have r2 := vyperERC20Blocks.vyperERC20_block_693_taken (by rd_stack) (guard_wv hwv) r1
   exact erc20RuntimeNonPayableOfDispatch hcode (erc20Dispatch_allowance hsel)
     (fun _ => bodyReverts_nonPayable (cfg := config) (contract := erc20Contract)
       (evm := initState σ (Sat256.ofUInt256 g) A I) hwv)
-    (vyperRuntimeRevert801 (fork := fork) (σ := σ)       (A := A) (I := I) (g := Sat256.ofUInt256 g) rd801 rfl (by norm_num))
+    (vyperERC20Blocks.vyperERC20_block_801 (by rd_stack) r2)
 
 theorem erc20NonPayableRuntime
     {σ A I} {g : UInt256}
