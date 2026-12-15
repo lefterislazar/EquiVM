@@ -136,24 +136,18 @@ theorem uniswapMintRuntimeAfterInternalMintUpdateElapsedZeroFeeOffReturns
       (by
         simpa [packed, σPacked, uniswapUpdateElapsedWord, uniswapUpdateTimestampWord,
           solcSlotWordAt, solcSlotWord] using rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       hmload64
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (uniswapMintSyncLogMem_mload64_of_size_le packed hmemLo hmemHi hmem64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm
+      (by decide)
+      (by decide)
+      (by decide) hperm
   exact uniswapMintRuntimeAfterUpdateFeeOffReturns rd3926 hfeeOff
     (uniswapMintSyncLogMem_size_192_of_size_le packed hmemLo hmemHi)
     (uniswapMintSyncLogMem_read64_of_size_le packed hmemLo hmem64) hperm
@@ -225,24 +219,18 @@ theorem uniswapMintRuntimeAfterInternalMintUpdateElapsedZeroFeeOnReturns
       (by
         simpa [packed, σPacked, uniswapUpdateElapsedWord, uniswapUpdateTimestampWord,
           solcSlotWordAt, solcSlotWord] using rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       hmload64
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (uniswapMintSyncLogMem_mload64_of_size_le packed hmemLo hmemHi hmem64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm
+      (by decide)
+      (by decide)
+      (by decide) hperm
   exact uniswapMintRuntimeAfterUpdateFeeOnReturns rd3926 hfeeOn
     (by simpa [packed, σPacked] using hfitKLast)
     (uniswapMintSyncLogMem_size_192_of_size_le packed hmemLo hmemHi)
@@ -327,26 +315,20 @@ theorem uniswapMintRuntimeAfterInternalMintUpdateCumulativeFeeOffReturns
           uniswapUpdateElapsedFromStorage, uniswapUpdateElapsedWord,
           uniswapUpdateTimestampWord, solcSlotWordAt, solcSlotWord] using
           rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       hmload64
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (uniswapMintSyncLogMem_mload64_of_size_le
         (uniswapUpdateCumulativePackedWordWith σMint I balance0 balance1 reserve0 reserve1)
         hmemLo hmemHi hmem64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm
+      (by decide)
+      (by decide)
+      (by decide) hperm
   simpa [uniswapUpdateCumulativeReturnMapWith] using!
     uniswapMintRuntimeAfterUpdateFeeOffReturns rd3926 hfeeOff
       (uniswapMintSyncLogMem_size_192_of_size_le
@@ -462,26 +444,20 @@ theorem uniswapMintRuntimeAfterInternalMintUpdateCumulativeFeeOnReturns
           uniswapUpdateElapsedFromStorage, uniswapUpdateElapsedWord,
           uniswapUpdateTimestampWord, solcSlotWordAt, solcSlotWord] using
           rd7339)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
       hmload64
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide)
-      (by simp [M, Cₘ]; native_decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
+      (by decide)
       (uniswapMintSyncLogMem_mload64_of_size_le
         (uniswapUpdateCumulativePackedWordWith σMint I balance0 balance1 reserve0 reserve1)
         hmemLo hmemHi hmem64)
-      (by native_decide)
-      (by
-        simp [M, Cₘ]
-        native_decide)
-      (by native_decide) hperm
+      (by decide)
+      (by decide)
+      (by decide) hperm
   simpa [uniswapUpdateCumulativePackedMapWith, uniswapUpdateCumulativePackedWordWith] using!
     uniswapMintRuntimeAfterUpdateFeeOnReturns rd3926 hfeeOn
       (by

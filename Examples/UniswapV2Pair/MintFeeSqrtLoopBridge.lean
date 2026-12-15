@@ -613,9 +613,7 @@ theorem mintFeeSqrtPrefixRuntimeBoundedInputOfTail
         (kLast :: ⟨7899⟩ :: ⟨0⟩ :: UInt256.ofNat rootK.toNat :: kLast :: feeToWord :: ⟨1⟩ ::
         reserve1 :: reserve0 :: ret :: R)
         mem aw rdata σFee kEntry CEntry := by
-    exact ⟨_, _, evm_run rd7886 with [
-      jumpdest, swap1, pop, push1 ⟨0⟩, push2 ⟨7899⟩, dup4, push2 ⟨8046⟩,
-      jump (by jump_dest)]⟩
+    exact ⟨_, _, uniswapV2PairBlocks.uniswapV2Pair_block_7886 (by rd_stack) rd7886⟩
   obtain ⟨rootKLast, k2, C2, hrootKLast, hrootKLastNonneg, hrootKLastSize,
       rd7899⟩ :=
     uniswapSqrtFunctionCallRuntimeSuccessIntBounded
@@ -746,7 +744,7 @@ theorem mintFeeSqrtPrefixRuntimeProductZero
     rw [hprodWord, hprodZero]
   have hprodSmall : (mintFeeReserveProductWord reserve0 reserve1).toNat ≤ 3 := by
     rw [hyZero]
-    native_decide
+    decide
   have rdFirst :
       RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
         s0 ⟨8046⟩
@@ -786,9 +784,7 @@ theorem mintFeeSqrtPrefixRuntimeProductZero
           reserve0, ⟨3701⟩, ⟨0⟩, amount1, amount0, balance1, balance0,
           reserve1, reserve0, ⟨0⟩, toWord, ⟨861⟩, sel]
         mem aw rdata σFee kEntry CEntry := by
-    exact ⟨_, _, evm_run rd7886 with [
-      jumpdest, swap1, pop, push1 ⟨0⟩, push2 ⟨7899⟩, dup4, push2 ⟨8046⟩,
-      jump (by jump_dest)]⟩
+    exact ⟨_, _, uniswapV2PairBlocks.uniswapV2Pair_block_7886 (by rd_stack) rd7886⟩
   obtain ⟨rootKLast, k2, C2, hrootKLast, hrootKLastNonneg, hrootKLastSize,
       rd7899⟩ :=
     uniswapSqrtFunctionCallRuntimeSuccessIntBounded

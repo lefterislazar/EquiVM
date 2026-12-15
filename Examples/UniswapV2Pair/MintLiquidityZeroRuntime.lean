@@ -22,18 +22,12 @@ theorem uniswapMintRuntimeLiquidityZeroReverts
         liquidity, toWord, ⟨861⟩, sel]
       mem feeToStaticcallActiveWords rdata σFee k C)
     (hliqZero : liquidity = ⟨0⟩)
-    (hmem : mem.size = 164)
-    (hmem64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
+    (_hmem : mem.size = 164)
+    (_hmem64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       s0 := by
-  have hgt : UInt256.gt liquidity (⟨0⟩ : UInt256) = ⟨0⟩ := by
-    rw [hliqZero]
-    decide
-  have rd3849pre := evm_run rd3841 with [
-    jumpdest, push1 ⟨0⟩, dup10, gt, push2 ⟨3904⟩]
-  rw [hgt] at rd3849pre
-  have rd3850 := evm_run rd3849pre with [jumpiNT (by decide)]
-  exact RD.solcErrorString40CopyReverts (source := ⟨8741⟩) rd3850
-    (by constructor <;> native_decide) (by native_decide) hmem hmem64 (by evm_ov)
+  have rd3850 := uniswapV2PairBlocks.uniswapV2Pair_block_3841_fallthrough (by rd_stack)
+    (by rw [hliqZero]; decide) rd3841
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_3850 (by rd_stack) rd3850
 
 end UniswapV2Pair

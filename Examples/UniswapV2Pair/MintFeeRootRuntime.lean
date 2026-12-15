@@ -1,4 +1,8 @@
 import Examples.UniswapV2Pair.Routines
+import Examples.UniswapV2Pair.RuntimeBlocks_016
+import Examples.UniswapV2Pair.RuntimeBlocks_027
+import Examples.UniswapV2Pair.RuntimeBlocks_028
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -6,6 +10,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeAfterRootsNoMintReturnOfTail
@@ -25,14 +30,12 @@ theorem uniswapMintFeeRuntimeAfterRootsNoMintReturnOfTail
       (⟨1⟩ :: R)
       mem aw rdata σFee k' C' := by
   have hgt : UInt256.gt rootK rootKLast = ⟨0⟩ := ugt_zero hrootLe
-  have rd8018pre := evm_run rd7899 with [
-    jumpdest, swap1, pop, dup1, dup3, gt, iszero, push2 ⟨8018⟩]
-  rw [hgt, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8018pre
-  have rd8018 := evm_run rd8018pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  have rd8038 := evm_run rd8018 with [
-    jumpdest, pop, pop, jumpdest, push2 ⟨8038⟩, jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd8038 with [jumpdest, pop, pop, swap3, swap2, pop, pop,
-    jump hret]⟩
+  have r1 := uniswapV2Pair_block_7899_taken (by rd_stack) (by rw [hgt]; decide) rd7899
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_8018 (by rd_stack) r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_block_8021 (by rd_stack) r2
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r3⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeAfterRootsPositiveSubEntryOfTail
@@ -53,17 +56,14 @@ theorem uniswapMintFeeRuntimeAfterRootsPositiveSubEntryOfTail
         reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
   have hgt : UInt256.gt rootK rootKLast = ⟨1⟩ := ugt_one hrootGt
-  have rd7910pre := evm_run rd7899 with [
-    jumpdest, swap1, pop, dup1, dup3, gt, iszero, push2 ⟨8018⟩]
-  rw [hgt, show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd7910pre
-  have rd7910 := evm_run rd7910pre with [jumpiNT (by native_decide)]
-  have rd6879 := evm_run rd7910 with [
-    push1 ⟨0⟩, push2 ⟨7945⟩, push2 ⟨7930⟩, dup5, dup5, push4 ⟨0xffffffff⟩,
-    push2 ⟨6879⟩, and, jump (by jump_dest)]
-  have hpc6879 : UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ := by
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
     decide
-  rw [hpc6879] at rd6879
-  exact ⟨_, _, rd6879⟩
+  have r1 := uniswapV2Pair_block_7899_fallthrough (by rd_stack) (by rw [hgt]; decide) rd7899
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_7910 (by rd_stack) (by rw [h6879]; jump_dest) r1
+  simp only [rd_block] at r2
+  rw [h6879] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeAfterRootsPositiveSupplyMulEntryOfTail
@@ -84,23 +84,15 @@ theorem uniswapMintFeeRuntimeAfterRootsPositiveSupplyMulEntryOfTail
       (UInt256.sub rootK rootKLast :: solcSlotWordAt ⟨0⟩ σFee I :: ⟨7945⟩ :: ⟨0⟩ :: rootKLast ::
         rootK :: kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
   obtain ⟨_, _, rd7930⟩ :=
     RD.uniswapSafeMathSubSuccess rd6879 (Nat.le_of_lt hrootGt) (by jump_dest)
       (by simp only [List.length_cons]; omega)
-  have rd7933 := evm_run rd7930 with [jumpdest, push1 ⟨0⟩]
-  obtain ⟨k7934, C7934, rd7934₀⟩ := rd7933.sload (by native_decide) (by evm_ov)
-  have rd7934 : RD fork uniswapV2PairBytecode I g
-      s0 ⟨7934⟩
-      (solcSlotWordAt ⟨0⟩ σFee I :: UInt256.sub rootK rootKLast :: ⟨7945⟩ :: ⟨0⟩ :: rootKLast ::
-        rootK :: kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
-      mem aw rdata σFee k7934 C7934 := by
-    simpa [solcSlotWordAt, solcSlotWord] using! rd7934₀
-  have rd6780pre := evm_run rd7934 with [
-    swap1, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  have hpc6780 : UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ := by
-    decide
-  rw [hpc6780] at rd6780pre
-  exact ⟨_, _, rd6780pre.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_7930 (by rd_stack) (by rw [h6780]; jump_dest) rd7930
+  simp only [rd_block] at r
+  rw [h6780] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimePositiveNumeratorEntryOfTail
@@ -142,13 +134,12 @@ theorem uniswapMintFeeRuntimePositiveDenominatorMulEntryOfTail
       (⟨5⟩ :: rootK :: ⟨7970⟩ :: rootKLast :: ⟨7982⟩ :: ⟨0⟩ :: numerator :: rootKLast :: rootK ::
         kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd6780pre := evm_run rd7945 with [
-    jumpdest, swap1, pop, push1 ⟨0⟩, push2 ⟨7982⟩, dup4, push2 ⟨7970⟩, dup7,
-    push1 ⟨5⟩, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  have hpc6780 : UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ := by
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
     decide
-  rw [hpc6780] at rd6780pre
-  exact ⟨_, _, rd6780pre.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  have r := uniswapV2Pair_block_7945 (by rd_stack) (by rw [h6780]; jump_dest) rd7945
+  simp only [rd_block] at r
+  rw [h6780] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimePositiveDenominatorProductEntryOfTail
@@ -190,12 +181,12 @@ theorem uniswapMintFeeRuntimePositiveDenominatorAddEntryOfTail
         feeTo ::
         ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd8515pre := evm_run rd7970 with [
-    jumpdest, swap1, push4 ⟨0xffffffff⟩, push2 ⟨8515⟩, and]
-  have hpc8515 : UInt256.land (⟨8515⟩ : UInt256) ⟨0xffffffff⟩ = ⟨8515⟩ := by
+  have h8515 : UInt256.land (UInt256.ofNat 8515) (UInt256.ofNat 4294967295) = ⟨8515⟩ := by
     decide
-  rw [hpc8515] at rd8515pre
-  exact ⟨_, _, rd8515pre.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  have r := uniswapV2Pair_block_7970 (by rd_stack) (by rw [h8515]; jump_dest) rd7970
+  simp only [rd_block] at r
+  rw [h8515] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimePositiveDenominatorEntryOfTail
@@ -239,10 +230,10 @@ theorem uniswapMintFeeRuntimePositiveLiquidityEntryOfTail
         kLast ::
         feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd7995 := evm_run rd7982 with [
-    jumpdest, swap1, pop, push1 ⟨0⟩, dup2, dup4, dup2, push2 ⟨7995⟩,
-    jumpiT hdenominatorNe (by jump_dest)]
-  exact ⟨_, _, evm_run rd7995 with [jumpdest, div, swap1, pop]⟩
+  have r1 := uniswapV2Pair_block_7982_taken (by rd_stack) hdenominatorNe rd7982
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_seg_7995_7999 (by rd_stack) r1
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimePositiveLiquidityZeroNoMintReturnOfTail
@@ -263,14 +254,13 @@ theorem uniswapMintFeeRuntimePositiveLiquidityZeroNoMintReturnOfTail
       (⟨1⟩ :: R)
       mem aw rdata σFee k' C' := by
   subst liquidity
-  have rd8014pre := evm_run rd7999 with [dup1, iszero, push2 ⟨8014⟩]
-  rw [show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8014pre
-  have rd8014 := evm_run rd8014pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  have rd8038 := evm_run rd8014 with [
-    jumpdest, pop, pop, pop, jumpdest, pop, pop, jumpdest, push2 ⟨8038⟩,
-    jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd8038 with [
-    jumpdest, pop, pop, swap3, swap2, pop, pop, jump hret]⟩
+  have r1 := uniswapV2Pair_seg_7999_8005_taken (by rd_stack) (by decide) rd7999
+  have r2 := uniswapV2Pair_block_8014 (by rd_stack) r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_block_8018 (by rd_stack) r2
+  simp only [rd_block] at r3
+  have r4 := uniswapV2Pair_block_8021 (by rd_stack) r3
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r4⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeAfterInternalMintReturnOfTail
@@ -289,11 +279,12 @@ theorem uniswapMintFeeRuntimeAfterInternalMintReturnOfTail
       s0 ret
       (⟨1⟩ :: R)
       mem aw rdata σFee k' C' := by
-  have rd8038 := evm_run rd8014 with [
-    jumpdest, pop, pop, pop, jumpdest, pop, pop, jumpdest, push2 ⟨8038⟩,
-    jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd8038 with [
-    jumpdest, pop, pop, swap3, swap2, pop, pop, jump hret]⟩
+  have r1 := uniswapV2Pair_block_8014 (by rd_stack) rd8014
+  simp only [rd_block] at r1
+  have r2 := uniswapV2Pair_block_8018 (by rd_stack) r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_block_8021 (by rd_stack) r2
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r3⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimePositiveLiquidityMintEntryOfTail
@@ -314,11 +305,9 @@ theorem uniswapMintFeeRuntimePositiveLiquidityMintEntryOfTail
         rootK ::
         kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd8005pre := evm_run rd7999 with [dup1, iszero, push2 ⟨8014⟩]
-  rw [isZero_eq_zero_of_ne hliqNonzero] at rd8005pre
-  have rd8005 := evm_run rd8005pre with [jumpiNT (by native_decide)]
-  exact ⟨_, _, evm_run rd8005 with [
-    push2 ⟨8014⟩, dup8, dup3, push2 ⟨8128⟩, jump (by jump_dest)]⟩
+  have r1 := uniswapV2Pair_seg_7999_8005_fallthrough (by rd_stack)
+    (isZero_eq_zero_of_ne hliqNonzero) rd7999
+  exact ⟨_, _, uniswapV2Pair_block_8005 (by rd_stack) r1⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeAfterRootsPositiveComputedLiquidityEntryOfTail

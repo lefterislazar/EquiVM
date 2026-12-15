@@ -1,11 +1,14 @@
 import Examples.UniswapV2Pair.MintInternalMintRuntime
 import Examples.UniswapV2Pair.Invalid
+import Examples.UniswapV2Pair.RuntimeBlocks_016
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxRecDepth 2000000
 
@@ -25,13 +28,14 @@ theorem RD.uniswapMintProportionalMul0Entry
       (totalSupply :: amount0 :: ⟨3791⟩ :: reserve0 :: ⟨3838⟩ :: totalSupply ::
         feeOn :: amount1 :: amount0 :: balance1 :: balance0 :: reserve1 :: reserve0 :: R)
       mem aw rdata acc k' C' := by
-  have rd := evm_run rd3762 with [
-    jumpdest, push2 ⟨3838⟩, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub,
-    dup10, and, push2 ⟨3791⟩, dup7, dup5, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from rfl, hclean,
-    show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide] at rd
-  exact ⟨_, _, rd.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have rd := uniswapV2Pair_block_3762 (by rd_stack) (by rw [h6780]; jump_dest) rd3762
+  simp only [rd_block] at rd
+  rw [h6780, hmask, hclean] at rd
+  exact ⟨_, _, rd⟩
 
 set_option maxHeartbeats 1000000 in
 theorem RD.uniswapMintProportionalMul1Entry
@@ -49,39 +53,14 @@ theorem RD.uniswapMintProportionalMul1Entry
       (totalSupply :: amount1 :: ⟨3825⟩ :: reserve1 :: liquidity0 :: ⟨3838⟩ ::
         totalSupply :: feeOn :: amount1 :: amount0 :: balance1 :: balance0 ::
         reserve1 :: reserve0 :: R) mem aw rdata acc k' C' := by
-  have rd := evm_run rd3800 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup10, and,
-    push2 ⟨3825⟩, dup7, dup6, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from rfl, hclean,
-    show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide] at rd
-  exact ⟨_, _, rd.jump (by native_decide) (by jump_dest) (by evm_ov)⟩
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have rd := uniswapV2Pair_seg_3800_3825 (by rd_stack) (by rw [h6780]; jump_dest) rd3800
+  simp only [rd_block] at rd
+  rw [h6780, hmask, hclean] at rd
+  exact ⟨_, _, rd⟩
 
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapMintProportionalDiv0Guard
-    {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {acc : AccountMap}
-    {mem rdata : ByteArray} {aw : UInt256} {k C : ℕ} {R : List UInt256}
-    {product reserve : UInt256}
-    (rd : RD fork uniswapV2PairBytecode ee g s0 ⟨3791⟩
-      (product :: reserve :: R) mem aw rdata acc k C)
-    (hov : R.length + 4 ≤ 1024) :
-    ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ⟨3796⟩
-      (⟨3798⟩ :: reserve :: product :: reserve :: R) mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run rd with [jumpdest, dup2, push2 ⟨3798⟩]⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapMintProportionalDiv1Guard
-    {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {acc : AccountMap}
-    {mem rdata : ByteArray} {aw : UInt256} {k C : ℕ} {R : List UInt256}
-    {product reserve : UInt256}
-    (rd : RD fork uniswapV2PairBytecode ee g s0 ⟨3825⟩
-      (product :: reserve :: R) mem aw rdata acc k C)
-    (hov : R.length + 4 ≤ 1024) :
-    ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ⟨3830⟩
-      (⟨3832⟩ :: reserve :: product :: reserve :: R) mem aw rdata acc k' C' := by
-  exact ⟨_, _, evm_run rd with [jumpdest, dup2, push2 ⟨3832⟩]⟩
 
 end UniswapV2Pair

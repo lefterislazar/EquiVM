@@ -69,8 +69,8 @@ theorem RD.uniswapSafeMathMulOverflow_feeToStaticcall_size164
     RDrev fork uniswapV2PairBytecode g s0 := by
   exact RD.uniswapSafeMathMulOverflow_dynamic (ptr := ⟨128⟩) h hover
     (by omega) (by decide)
-    (by rw [hmem]; exact lt_usize 0 (by omega)) (by native_decide)
-    (by native_decide) (by native_decide) hread64 hov
+    (by rw [hmem]; exact lt_usize 0 (by omega)) (by decide)
+    (by decide) (by decide) hread64 hov
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintRuntimeInitialLiquidityProductOverflowReverts
@@ -88,12 +88,12 @@ theorem uniswapMintRuntimeInitialLiquidityProductOverflowReverts
     (hmem64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
-  have rd6780pre := evm_run rd3713 with [
-    push2 ⟨3742⟩, push2 ⟨1000⟩, push2 ⟨2531⟩, push2 ⟨3737⟩, dup8,
-    dup8, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  rw [show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide]
-    at rd6780pre
-  have rd6780 := rd6780pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have rd6780 := uniswapV2PairBlocks.uniswapV2Pair_block_3713 (by rd_stack)
+    (by rw [h6780]; jump_dest) rd3713
+  simp only [uniswapV2PairBlocks.uniswapV2Pair_block_3713_stack] at rd6780
+  rw [h6780] at rd6780
   exact RD.uniswapSafeMathMulOverflow_feeToStaticcall_size164
     (a := amount0) (b := amount1) (ret := ⟨3737⟩)
     (R := [⟨2531⟩, ⟨1000⟩, ⟨3742⟩, ⟨0⟩, feeOn, amount1, amount0, balance1,

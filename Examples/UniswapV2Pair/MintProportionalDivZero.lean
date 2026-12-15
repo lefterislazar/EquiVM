@@ -74,9 +74,8 @@ theorem RD.uniswapMintProportionalDiv0Zero
     (rd : RD fork uniswapV2PairBytecode ee g s0 ⟨3791⟩
       (product :: ⟨0⟩ :: R) mem aw rdata acc k C)
     (hov : R.length + 4 ≤ 1024) : RDinvalid fork uniswapV2PairBytecode g s0 := by
-  obtain ⟨_, _, rdGuard⟩ := RD.uniswapMintProportionalDiv0Guard rd hov
-  have rdInvalid := evm_run rdGuard with [jumpiNT (by native_decide)]
-  exact RD.invalidHalt rdInvalid (by native_decide)
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_3797
+    (uniswapV2PairBlocks.uniswapV2Pair_block_3791_fallthrough (by rd_stack) rfl rd)
 
 set_option maxRecDepth 2000000 in
 theorem RD.uniswapMintProportionalDiv1Zero
@@ -87,8 +86,7 @@ theorem RD.uniswapMintProportionalDiv1Zero
     (rd : RD fork uniswapV2PairBytecode ee g s0 ⟨3825⟩
       (product :: ⟨0⟩ :: R) mem aw rdata acc k C)
     (hov : R.length + 4 ≤ 1024) : RDinvalid fork uniswapV2PairBytecode g s0 := by
-  obtain ⟨_, _, rdGuard⟩ := RD.uniswapMintProportionalDiv1Guard rd hov
-  have rdInvalid := evm_run rdGuard with [jumpiNT (by native_decide)]
-  exact RD.invalidHalt rdInvalid (by native_decide)
+  exact uniswapV2PairBlocks.uniswapV2Pair_block_3831
+    (uniswapV2PairBlocks.uniswapV2Pair_block_3825_fallthrough (by rd_stack) rfl rd)
 
 end UniswapV2Pair

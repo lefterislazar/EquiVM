@@ -1,5 +1,6 @@
 import Examples.UniswapV2Pair.MintFeeRootRuntime
 import Examples.UniswapV2Pair.MintFeeRuntimeFactory
+import Examples.UniswapV2Pair.RuntimeBlocks_029
 
 variable {fork : Ethereum.Fork}
 
@@ -8,6 +9,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `sqrt(uint256)` small branch.  For `y <= 3`, the routine returns `0` when
@@ -22,27 +24,23 @@ theorem uniswapSqrtRuntimeSmallReturns {g : Sat256} {s0 : State} {ee : Execution
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ret
       ((if y = ⟨0⟩ then ⟨0⟩ else ⟨1⟩) :: R) mem aw rdata acc k' C' := by
-  have hgt : UInt256.gt y (⟨3⟩ : UInt256) = ⟨0⟩ := by
+  have hgt : UInt256.gt y (UInt256.ofNat 3) = ⟨0⟩ := by
     apply ugt_zero
-    rw [show (⟨3⟩ : UInt256).toNat = 3 from by decide]
+    rw [show (UInt256.ofNat 3).toNat = 3 from by decide]
     exact hsmall
-  have rd8113pre := evm_run rd8046 with [
-    jumpdest, push1 ⟨0⟩, push1 ⟨3⟩, dup3, gt, iszero, push2 ⟨8113⟩]
-  rw [hgt, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8113pre
-  have rd8113 := evm_run rd8113pre with [jumpiT one_ne_zero_uint (by jump_dest)]
+  have r1 := uniswapV2Pair_block_8046_taken (by rd_stack) (by rw [hgt]; decide) rd8046
+  simp only [rd_block] at r1
   by_cases hy : y = ⟨0⟩
-  · have rd8123pre := evm_run rd8113 with [jumpdest, dup2, iszero, push2 ⟨8123⟩]
-    rw [hy, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8123pre
-    have rdRet := evm_run rd8123pre with [
-      jumpiT one_ne_zero_uint (by jump_dest),
-      jumpdest, swap2, swap1, pop, jump hret]
+  · have r2 := uniswapV2Pair_block_8113_taken (by rd_stack) (by rw [hy]; decide) r1
+    have r3 := uniswapV2Pair_block_8123 (by rd_stack) hret r2
     rw [if_pos hy]
-    exact ⟨_, _, rdRet⟩
-  · have rd8123pre := evm_run rd8113 with [jumpdest, dup2, iszero, push2 ⟨8123⟩]
-    rw [isZero_eq_zero_of_ne hy] at rd8123pre
-    have rd8123 := evm_run rd8123pre with [jumpiNT (by native_decide), pop, push1 ⟨1⟩]
+    exact ⟨_, _, r3⟩
+  · have r2 := uniswapV2Pair_block_8113_fallthrough (by rd_stack) (isZero_eq_zero_of_ne hy) r1
+    have r3 := uniswapV2Pair_block_8120 (by rd_stack) r2
+    simp only [rd_block] at r3
+    have r4 := uniswapV2Pair_block_8123 (by rd_stack) hret r3
     rw [if_neg hy]
-    exact ⟨_, _, evm_run rd8123 with [jumpdest, swap2, swap1, pop, jump hret]⟩
+    exact ⟨_, _, r4⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `sqrt(uint256)` large branch prefix, stopping at the loop header. -/
@@ -55,17 +53,13 @@ theorem uniswapSqrtRuntimeLargePrefix {g : Sat256} {s0 : State} {ee : ExecutionE
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ⟨8067⟩
       ((UInt256.div y ⟨2⟩ + ⟨1⟩) :: y :: y :: ret :: R) mem aw rdata acc k' C' := by
-  have hgt : UInt256.gt y (⟨3⟩ : UInt256) = ⟨1⟩ := by
+  have hgt : UInt256.gt y (UInt256.ofNat 3) = ⟨1⟩ := by
     apply ugt_one
-    rw [show (⟨3⟩ : UInt256).toNat = 3 from by decide]
+    rw [show (UInt256.ofNat 3).toNat = 3 from by decide]
     exact hlarge
-  have rd8058pre := evm_run rd8046 with [
-    jumpdest, push1 ⟨0⟩, push1 ⟨3⟩, dup3, gt, iszero, push2 ⟨8113⟩]
-  rw [hgt, show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd8058pre
-  have rd8058 := evm_run rd8058pre with [jumpiNT (by native_decide)]
-  have rd8067 := evm_run rd8058 with [
-    pop, dup1, push1 ⟨1⟩, push1 ⟨2⟩, dup3, div, add]
-  exact ⟨_, _, by simpa [UInt256.add] using! rd8067⟩
+  have r1 := uniswapV2Pair_block_8046_fallthrough (by rd_stack) (by rw [hgt]; decide) rd8046
+  simp only [rd_block] at r1
+  exact ⟨_, _, uniswapV2Pair_block_8058 (by rd_stack) r1⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `sqrt(uint256)` loop iteration. -/
@@ -81,18 +75,12 @@ theorem uniswapSqrtRuntimeLoopStep {g : Sat256} {s0 : State} {ee : ExecutionEnv}
       (UInt256.div (UInt256.div y x + x) ⟨2⟩ :: x :: y :: ret :: R)
       mem aw rdata acc k' C' := by
   have hltw : UInt256.lt x z = ⟨1⟩ := ult_one hlt
-  have rd8076pre := evm_run rd8067 with [
-    jumpdest, dup2, dup2, lt, iszero, push2 ⟨8107⟩]
-  rw [hltw, show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd8076pre
-  have rd8076 := evm_run rd8076pre with [jumpiNT (by native_decide)]
-  have rd8090pre := evm_run rd8076 with [
-    dup1, swap2, pop, push1 ⟨2⟩, dup2, dup3, dup6, dup2, push2 ⟨8090⟩]
-  have rd8090 := evm_run rd8090pre with [jumpiT hx (by jump_dest)]
-  have rd8099pre := evm_run rd8090 with [jumpdest, div, add, dup2, push2 ⟨8099⟩]
-  have rd8099 := evm_run rd8099pre with [jumpiT (by native_decide) (by jump_dest)]
-  exact ⟨_, _, by
-    simpa [UInt256.add] using
-      evm_run rd8099 with [jumpdest, div, swap1, pop, push2 ⟨8067⟩, jump (by jump_dest)]⟩
+  have r1 := uniswapV2Pair_block_8067_fallthrough (by rd_stack) (by rw [hltw]; decide) rd8067
+  have r2 := uniswapV2Pair_block_8076_taken (by rd_stack) hx r1
+  simp only [rd_block] at r2
+  have r3 := uniswapV2Pair_block_8090_taken (by rd_stack) (by decide) r2
+  simp only [rd_block] at r3
+  exact ⟨_, _, uniswapV2Pair_block_8099 (by rd_stack) r3⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `sqrt(uint256)` loop exit. -/
@@ -106,12 +94,10 @@ theorem uniswapSqrtRuntimeLoopExit {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ret (z :: R) mem aw rdata acc k' C' := by
   have hltw : UInt256.lt x z = ⟨0⟩ := ult_zero (by omega)
-  have rd8107pre := evm_run rd8067 with [
-    jumpdest, dup2, dup2, lt, iszero, push2 ⟨8107⟩]
-  rw [hltw, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8107pre
-  exact ⟨_, _, evm_run rd8107pre with [
-    jumpiT one_ne_zero_uint (by jump_dest), jumpdest, pop, push2 ⟨8123⟩,
-    jump (by jump_dest), jumpdest, swap2, swap1, pop, jump hret]⟩
+  have r1 := uniswapV2Pair_block_8067_taken (by rd_stack) (by rw [hltw]; decide) rd8067
+  have r2 := uniswapV2Pair_block_8107 (by rd_stack) r1
+  simp only [rd_block] at r2
+  exact ⟨_, _, uniswapV2Pair_block_8123 (by rd_stack) hret r2⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `_mintFee` fee-on/nonzero-`kLast` small first-`sqrt` branch, continuing to
@@ -137,9 +123,7 @@ theorem uniswapMintFeeRuntimeFirstSqrtSmallToRootKLastEntry
       mem aw rdata σFee k' C' := by
   obtain ⟨_, _, rd7886⟩ := uniswapSqrtRuntimeSmallReturns rd8046 hsmall
     (by jump_dest) (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, evm_run rd7886 with [
-    jumpdest, swap1, pop, push1 ⟨0⟩, push2 ⟨7899⟩, dup4, push2 ⟨8046⟩,
-    jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_7886 (by rd_stack) rd7886⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `_mintFee` branch after both roots are loaded where `rootK <= rootKLast`, so no
@@ -393,9 +377,7 @@ theorem uniswapMintFeeRuntimeFirstSqrtLoopExitToRootKLastEntry
       mem aw rdata σFee k' C' := by
   obtain ⟨_, _, rd7886⟩ := uniswapSqrtRuntimeLoopExit rd8067 hnlt (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, evm_run rd7886 with [
-    jumpdest, swap1, pop, push1 ⟨0⟩, push2 ⟨7899⟩, dup4, push2 ⟨8046⟩,
-    jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_7886 (by rd_stack) rd7886⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only second `sqrt(_kLast)` large branch, stopping at the sqrt loop header. -/

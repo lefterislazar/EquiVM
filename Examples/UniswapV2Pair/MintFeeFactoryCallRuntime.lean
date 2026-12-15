@@ -1,10 +1,12 @@
 import Examples.UniswapV2Pair.MintCommon
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1500000 in
 theorem uniswapMintFeeRuntimeFactoryExtcodesizeOfTail
@@ -26,56 +28,25 @@ theorem uniswapMintFeeRuntimeFactoryExtcodesizeOfTail
         ret :: R)
       (feeToSelectorMem mem)
       feeToStaticcallActiveWords rdata σ'' k' C' := by
-  let baseMem := mem
-  let factoryRaw := solcSlotWordAt ⟨5⟩ σ'' I
-  let factory := mintFeeFactoryWord σ'' I
-  have rd7705 := evm_run rd7696 with [
-    jumpdest, push1 ⟨0⟩, dup1, push1 ⟨5⟩, push1 ⟨0⟩, swap1]
-  obtain ⟨k7706, C7706, rd7706₀⟩ := rd7705.sload (by native_decide) (by evm_ov)
-  have rd7706 : RD fork uniswapV2PairBytecode I g
-      s0 ⟨7706⟩
-      (factoryRaw :: ⟨0⟩ :: ⟨0⟩ :: ⟨0⟩ :: reserve1 :: reserve0 :: ret :: R)
-      baseMem feeToStaticcallActiveWords rdata σ'' k7706 C7706 := by
-    simpa [baseMem, factoryRaw, solcSlotWordAt, solcSlotWord] using! rd7706₀
-  have rd7738pre := evm_run rd7706 with [
-    swap1, push2 ⟨256⟩, exp, swap1, div,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, and,
-    push4 feeToSelectorWord, push1 ⟨64⟩]
-  have rd7738 := rd7738pre
-  rw [show UInt256.exp (⟨256⟩ : UInt256) ⟨0⟩ = ⟨1⟩ from by native_decide,
-    u256_div_one,
-    show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide,
-    solcAddrMask_idem_left_left factoryRaw] at rd7738
-  have rd7739 := rd7738.mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords
-    (by native_decide)
-    mem_cost
-    (mloadFreePtrValue (by dsimp [baseMem]; omega) hread64)
-    (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7750pre := evm_run rd7739 with [
-    dup2, push4 ⟨0xffffffff⟩, and, push1 ⟨224⟩, shl, dup2]
-  have rd7750 := rd7750pre
-  rw [show UInt256.land (⟨0xffffffff⟩ : UInt256) feeToSelectorWord =
-      feeToSelectorWord from by native_decide] at rd7750
-  have rd7751 := rd7750.mstore 0 (feeToSelectorMem baseMem) feeToStaticcallActiveWords
-    (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7758 := evm_run rd7751 with [
-    push1 ⟨4⟩, add, push1 ⟨32⟩, push1 ⟨64⟩]
-  rw [show (⟨4⟩ : UInt256) + ⟨128⟩ = ⟨132⟩ from by decide] at rd7758
-  have rd7759 := rd7758.mload 0 ⟨128⟩ feeToStaticcallActiveWords
-    (by native_decide)
-    mem_cost
-    (mloadFreePtrValue
-      (by rw [feeToSelectorMem_size_of_ge160 hmem]; omega)
-      (feeToSelectorMem_read64_of_ge160 hmem hread64))
-    (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd7765 := evm_run rd7759 with [dup1, dup4, sub, dup2, dup7, dup1]
-  rw [show UInt256.sub (⟨132⟩ : UInt256) ⟨128⟩ = ⟨4⟩ from by decide] at rd7765
-  exact ⟨_, _, by simpa [baseMem, factory, factoryRaw] using! rd7765⟩
+  have hld : memLoad (UInt256.ofNat 64) mem = ⟨128⟩ := mloadFreePtrValue (by omega) hread64
+  have hsel : UInt256.shiftLeft (UInt256.land (UInt256.ofNat 4294967295)
+      (UInt256.ofNat 25067096)) (UInt256.ofNat 224) = feeToSelectorShifted := by decide
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have hexp : UInt256.exp (UInt256.ofNat 256) (UInt256.ofNat 0) = ⟨1⟩ := by decide +kernel
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_7696_7765 (by rd_stack) rd7696
+  simp only [rd_block] at r
+  rw [hld, hsel, hmask, hexp, u256_div_one, solcAddrMask_idem_left_left] at r
+  have hld2 : memLoad (UInt256.ofNat 64)
+      (feeToSelectorShifted.toByteArray.write 0 mem (⟨128⟩ : UInt256).toNat 32) = ⟨128⟩ :=
+    mloadFreePtrValue
+      (by change 64 < (feeToSelectorMem mem).size; rw [feeToSelectorMem_size_of_ge160 hmem]; omega)
+      (feeToSelectorMem_read64_of_ge160 hmem hread64)
+  have haw : M (M (M feeToStaticcallActiveWords (UInt256.ofNat 64) ⟨32⟩) ⟨128⟩ ⟨32⟩)
+      (UInt256.ofNat 64) ⟨32⟩ = feeToStaticcallActiveWords := by decide
+  rw [hld2, show UInt256.ofNat 4 + (⟨128⟩ : UInt256) = ⟨132⟩ from by decide,
+    show UInt256.sub (⟨132⟩ : UInt256) ⟨128⟩ = ⟨4⟩ from by decide, haw] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1500000 in
 theorem uniswapMintFeeRuntimeFactoryMissingCodeRevertsOfTail
@@ -94,9 +65,9 @@ theorem uniswapMintFeeRuntimeFactoryMissingCodeRevertsOfTail
     RDrev fork uniswapV2PairBytecode g
       s0 := by
   exact RD.solcExtcodesizeGuardMissing (okPc := ⟨7777⟩) rd7765 hfactoryNoCode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd)
     (by simp only [List.length_cons]; omega)
 
 set_option maxHeartbeats 1500000 in
@@ -141,13 +112,13 @@ theorem uniswapMintFeeRuntimeFactoryStaticcallMadeOfTail
   let factory := mintFeeFactoryWord σ'' I
   obtain ⟨_, _, _, rd7780⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨7777⟩) rd7765 hfactoryCode
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by jump_dest)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons]; omega)
   obtain ⟨σFee, zFee, outFee, A_inFee, callGasFee, k', C', hΘ, rd7781,
       houtFeeSize⟩ :=
-    RD.solcStaticcall rd7780 (by native_decide) hdepth
+    RD.solcStaticcall rd7780 (by mint_nd) hdepth
       (by simp only [List.length_cons]; omega)
   exact ⟨σFee, zFee, outFee, A_inFee, callGasFee, k', C',
     by simpa [baseMem, factory] using! hΘ,
@@ -193,10 +164,10 @@ theorem uniswapMintFeeRuntimeFactoryResultBranchesFromCallOfTail
     have hstatus : (if zFee then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨7797⟩) rd7781 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) houtFeeSize
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) houtFeeSize
       (by simp only [List.length_cons]; omega)
   · intro hz hshort
     have hstatus : (if zFee then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -204,18 +175,18 @@ theorem uniswapMintFeeRuntimeFactoryResultBranchesFromCallOfTail
       decide
     obtain ⟨_, _, rd7799⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨7797⟩) rd7781 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons]; omega)
     exact RD.solcUint256ReturnWordDecodeShortReverts (pc := ⟨7799⟩) (okPc := ⟨7819⟩)
       rd7799 hshort houtFeeSize
-      (by native_decide)
+      (by mint_nd)
       (mloadFreePtrValue
         (by rw [feeToStaticcallMem_size_of_ge160 outFee hmem houtFeeSize]; omega) (feeToStaticcallMem_read64_of_ge160 outFee hmem houtFeeSize hread64))
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons]; omega)
   · intro hz hout32
     have hstatus : (if zFee then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -223,14 +194,14 @@ theorem uniswapMintFeeRuntimeFactoryResultBranchesFromCallOfTail
       decide
     obtain ⟨_, _, rd7799⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨7797⟩) rd7781 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons]; omega)
     obtain ⟨_, _, rd7822⟩ :=
       RD.solcUint256ReturnWordDecodeOk (pc := ⟨7799⟩) (okPc := ⟨7819⟩)
         (retWord := UInt256.ofNat (fromByteArrayBigEndian (outFee.extract 0 32)))
         rd7799 hout32 houtFeeSize
-        (by native_decide)
+        (by mint_nd)
         (mloadFreePtrValue
         (by rw [feeToStaticcallMem_size_of_ge160 outFee hmem houtFeeSize]; omega) (feeToStaticcallMem_read64_of_ge160 outFee hmem houtFeeSize hread64))
         (by
@@ -240,15 +211,13 @@ theorem uniswapMintFeeRuntimeFactoryResultBranchesFromCallOfTail
           · rw [feeToStaticcallMem_size_of_ge160 outFee hmem houtFeeSize]
             change ¬ 128 ≥ mem.size
             omega)
-        (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by jump_dest) (by mint_nd) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons]; omega)
-    have rd7824 := evm_run rd7822 with [push1 ⟨11⟩]
-    obtain ⟨k7825, C7825, rd7825₀⟩ := rd7824.sload (by native_decide) (by evm_ov)
-    exact ⟨k7825, C7825, by
-      simpa [baseMem, mintFeeKLastSlotWord, solcSlotWordAt, solcSlotWord] using! rd7825₀⟩
+    obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_7822_7825 (by rd_stack) rd7822
+    exact ⟨_, _, r⟩
 
 end UniswapV2Pair

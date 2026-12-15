@@ -54,7 +54,7 @@ theorem evalExprs_mint_minimumMintArgs (evm : EVM.State) (caller : Frame) :
   rw [evalExpr_mintFee_zeroAddr caller evm]
   simp [evalExpr?, minimumLiquidity, mintFunctionToValue, mintFunctionValueValue,
     uniswapUint256Value, uint256Value]
-  native_decide
+  decide
 
 theorem uniswapMintInitialLiquidityBranchPrefix
     {locals : Store} (evm : EVM.State) (rootLiquidity : Int) (liquidity : UInt256)
@@ -515,13 +515,13 @@ theorem uniswapMintRuntimeInitialLiquidityAfterRootUnderflowReverts
     (hmem64 : mem.readWithPadding 64 32 = UInt256.toByteArray ⟨128⟩) :
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
-  have rd6879pre := evm_run rd2531 with [
-    jumpdest, swap1, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd6879pre
-  have rd6879 := rd6879pre.jump (by native_decide) (by jump_dest) (by evm_ov)
-  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared
-    (by simpa [feeToStaticcallActiveWords, balanceOfThisStaticcallActiveWords] using! rd6879)
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2PairBlocks.uniswapV2Pair_block_2531 (by rd_stack)
+    (by rw [h6879]; jump_dest) rd2531
+  simp only [uniswapV2PairBlocks.uniswapV2Pair_block_2531_stack] at rd6879
+  rw [h6879] at rd6879
+  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879
     hrootLt hmem hmem64
     (by simp only [List.length_cons, List.length_nil]; omega)
 

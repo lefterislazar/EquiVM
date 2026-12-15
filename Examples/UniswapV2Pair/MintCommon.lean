@@ -22,6 +22,9 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
 
+/-- Closed side goals of the generic solc routines: a `decode` fact, else `decide`. -/
+macro "mint_nd" : tactic => `(tactic| first | uniswap_decode | decide)
+
 namespace UniswapV2Pair
 
 /-! ## `mint(address)` source slice and wrapper decode -/
@@ -110,7 +113,7 @@ theorem feeToSelectorMem_read128_4_of_ge160 {mem : ByteArray} (hmem : 160 ≤ me
   rw [write32_read_prefix_len _ _ 128 4 (by rw [toByteArray_size])
     (by omega) (by norm_num) (by norm_num) (by norm_num)]
   unfold feeToSelectorShifted feeToSelectorWord feeToSelector selectorBytes
-  native_decide
+  decide +kernel
 
 theorem feeToStaticcallMem_size_of_ge160 {mem : ByteArray} (out : ByteArray)
     (hmem : 160 ≤ mem.size) (houtSize : out.size < UInt256.size) :
@@ -629,7 +632,10 @@ theorem uniswapMintX_locked {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDrev fork uniswapV2PairBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd3283⟩ := hdecoded
-  have rd3286 := evm_run rd3283 with [jumpdest, push1 ⟨0⟩]
+  have rd3286 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨3286⟩
+      [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2PairBlocks.uniswapV2Pair_seg_3283_3286 (by rd_stack) rd3283
   exact RD.uniswapLockEnterBodyLocked
     (okPc := ⟨3360⟩) (R := [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel])
     rd3286 uniswap_lock_enter_body_guard_wf uniswap_lock_body_revert_tail_wf hlocked
@@ -651,7 +657,10 @@ theorem uniswapMintX_lockEntered {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
       (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C := by
   obtain ⟨_, _, rd3283⟩ := hdecoded
-  have rd3286 := evm_run rd3283 with [jumpdest, push1 ⟨0⟩]
+  have rd3286 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨3286⟩
+      [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2PairBlocks.uniswapV2Pair_seg_3283_3286 (by rd_stack) rd3283
   obtain ⟨_, _, rd3368⟩ := RD.uniswapLockEnterBodyOk
     (pc := ⟨3286⟩) (okPc := ⟨3360⟩)
     (R := [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel])
@@ -671,7 +680,10 @@ theorem uniswapMintX_lockEnteredStatic {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDstatic fork uniswapV2PairBytecode g (initState σ g A I) := by
   obtain ⟨_, _, rd3283⟩ := hdecoded
-  have rd3286 := evm_run rd3283 with [jumpdest, push1 ⟨0⟩]
+  have rd3286 : RD fork uniswapV2PairBytecode I g (initState σ g A I) ⟨3286⟩
+      [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel]
+      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ _ _ :=
+    uniswapV2PairBlocks.uniswapV2Pair_seg_3283_3286 (by rd_stack) rd3283
   exact RD.uniswapLockEnterBodyOkStatic
     (pc := ⟨3286⟩) (okPc := ⟨3360⟩)
     (R := [⟨0⟩, mintToMaskedWord I, ⟨861⟩, sel])

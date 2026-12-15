@@ -1,4 +1,5 @@
 import Examples.UniswapV2Pair.MintSourceCases
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -7,35 +8,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
-
-set_option maxHeartbeats 1000000 in
-/-- Runtime-only `mint(address)` slice from successful lock entry through the internal
-`getReserves` routine. -/
-theorem uniswapMintRuntimeReservesLoaded
-    {σ A I} {g : UInt256} {toWord sel : UInt256}
-    (hlockEntered : ∃ k C, RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨3368⟩
-      [⟨0⟩, ⟨0⟩, toWord, ⟨861⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-      (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C) :
-    ∃ k C, RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨3378⟩
-      [reserve1Word (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I,
-        reserve0Word (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) I,
-        ⟨0⟩, ⟨0⟩, ⟨0⟩, toWord, ⟨861⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty
-      (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  obtain ⟨_, _, rd3368⟩ := hlockEntered
-  have rd2852 := evm_run rd3368 with [
-    dup1, push2 ⟨3376⟩, push2 ⟨2852⟩, jump (by jump_dest)]
-  obtain ⟨_, _, rd3376⟩ :=
-    RD.uniswapGetReservesRoutine (ret := ⟨3376⟩)
-      (R := [⟨0⟩, ⟨0⟩, ⟨0⟩, toWord, ⟨861⟩, sel])
-      rd2852 (by jump_dest)
-      (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3378 := evm_run rd3376 with [jumpdest, pop]
-  exact ⟨_, _, by simpa [σLock] using! rd3378⟩
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `mint(address)` slice from loaded reserves to the first
@@ -62,51 +35,28 @@ theorem uniswapMintRuntimeFirstBalanceOfExtcodesize
         ⟨0⟩, toWord, ⟨861⟩, sel]
       (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
       ByteArray.empty (sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩) k C := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let token0Word := solcSlotWordAt ⟨6⟩ σLock I
-  let token0Clean := UInt256.land solcAddrMask token0Word
-  obtain ⟨_, _, rd3378⟩ :=
-    uniswapMintRuntimeReservesLoaded (g := g) hlockEntered
-  have rd3380 := evm_run rd3378 with [push1 ⟨6⟩]
-  obtain ⟨k3381, C3381, rd3381₀⟩ := rd3380.sload (by native_decide) (by evm_ov)
-  have rd3381 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨3381⟩
-      [token0Word, reserve1Word σLock I, reserve0Word σLock I,
-        ⟨0⟩, ⟨0⟩, ⟨0⟩, toWord, ⟨861⟩, sel]
-      solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σLock k3381 C3381 := by
-    simpa [σLock, token0Word, solcSlotWordAt, solcSlotWord] using! rd3381₀
-  have rd3394 := evm_run rd3381 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd3395 := rd3394.mstore 6 balanceOfThisSelectorMem (UInt256.ofNat 5)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd3400 := evm_run rd3395 with [
-    address, push1 ⟨4⟩, dup3, add]
-  have rd3401 := rd3400.mstore 3
-    (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) (UInt256.ofNat 6)
-    (by native_decide) mem_cost (by rfl) (by decide) (by evm_ov)
-  have rd3423₀ := evm_run rd3401 with [
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 6) (by decide)
-      mem_cost (balanceOfThisCalldataMem_mload64 (UInt256.ofNat I.codeOwner.val))
-      (by decide) (by evm_ov),
-    swap4, swap6, pop, swap2, swap4, pop, push1 ⟨0⟩, swap3,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap1, swap2, and]
-  have rd3423 := rd3423₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd3423
-  have rd3448₀ := evm_run rd3423 with [
-    swap2, push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup4, add,
-    swap3, push1 ⟨32⟩, swap3, swap2, swap1, dup3, swap1, sub, add, dup2,
-    dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd3448₀
-  rw [← u256_land_comm solcAddrMask] at rd3448₀
-  norm_num at rd3448₀
-  exact ⟨_, _, by simpa [σLock, token0Clean, token0Word] using! rd3448₀⟩
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  obtain ⟨_, _, rd3368⟩ := hlockEntered
+  have rd2852 := uniswapV2Pair_seg_3368_3376 (by rd_stack) rd3368
+  simp only [rd_block] at rd2852
+  obtain ⟨_, _, rd3376⟩ :=
+    RD.uniswapGetReservesRoutine (ret := ⟨3376⟩)
+      (R := [⟨0⟩, ⟨0⟩, ⟨0⟩, toWord, ⟨861⟩, sel])
+      rd2852 (by jump_dest)
+      (by simp only [List.length_cons, List.length_nil]; omega)
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_3376_3448 (by rd_stack) rd3376
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) solcFreePtrMem = ⟨128⟩ from solcFreePtrMem_mload64] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        solcFreePtrMem (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val) from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisCalldataMem (UInt256.ofNat I.codeOwner.val)) =
+      ⟨128⟩ from balanceOfThisCalldataMem_mload64 _] at r
+  rw [hmask, u256_land_comm _ solcAddrMask] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `mint(address)` slice through the first `balanceOf` code-existence
@@ -144,9 +94,9 @@ theorem uniswapMintRuntimeFirstBalanceOfStaticcallReady
   obtain ⟨_, _, rd3462⟩ :=
     RD.solcExtcodesizeGuardOk (okPc := ⟨3460⟩) rd3448
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by jump_dest)
+      (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨_, _, by simpa [σLock, token0Word, token0Clean] using! rd3462⟩
 
@@ -187,9 +137,9 @@ theorem uniswapMintRuntimeFirstBalanceOfStaticcallEntry
   obtain ⟨gasWord, _, _, rd3463⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨3460⟩) rd3448
       (by simpa [σLock, token0Word, token0Clean] using htoken0Code)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by jump_dest)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨gasWord, _, _, by simpa [σLock, token0Word, token0Clean] using! rd3463⟩
 
@@ -244,7 +194,7 @@ theorem uniswapMintRuntimeFirstBalanceOfStaticcallMade
     uniswapMintRuntimeFirstBalanceOfStaticcallEntry
       (g := g) hlockEntered htoken0Code
   obtain ⟨σ', z, o, A_in, callGas, k', C', hΘ, rd3464, hoSize⟩ :=
-    RD.solcStaticcall rd3463 (by native_decide) hdepth
+    RD.solcStaticcall rd3463 (by mint_nd) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   exact ⟨σ', z, o, A_in, callGas, k', C',
     by simpa [σLock, token0Word, token0Clean, initState] using! hΘ,
@@ -312,10 +262,10 @@ theorem uniswapMintRuntimeFirstBalanceOfResultBranches
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨3480⟩) rd3464 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) hoSize
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) hoSize
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz hshort
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -323,16 +273,16 @@ theorem uniswapMintRuntimeFirstBalanceOfResultBranches
       decide
     obtain ⟨_, _, rd3482⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨3480⟩) rd3464 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     exact RD.uniswapBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨3482⟩) (okPc := ⟨3502⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd3482 hshort hoSize
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz ho32
     have hstatus : (if z then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -340,17 +290,17 @@ theorem uniswapMintRuntimeFirstBalanceOfResultBranches
       decide
     obtain ⟨_, _, rd3482⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨3480⟩) rd3464 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     obtain ⟨k', C', rd3505⟩ :=
       RD.uniswapBalanceOfReturnWordDecodeOk
         (pc := ⟨3482⟩) (okPc := ⟨3502⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd3482 ho32 hoSize
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by jump_dest) (by mint_nd) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     exact ⟨k', C', by simpa [σLock, token0Word, token0Clean] using! rd3505⟩
 
@@ -378,9 +328,9 @@ theorem uniswapMintRuntimeFirstBalanceOfMissingCodeReverts
     uniswapMintRuntimeFirstBalanceOfExtcodesize (g := g) hlockEntered
   exact RD.solcExtcodesizeGuardMissing (okPc := ⟨3460⟩) rd3448
     (by simpa [σLock, token0Word, token0Clean] using htoken0NoCode)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd)
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -402,13 +352,13 @@ theorem uniswapMintRuntimeFirstBalanceOfStaticcallDepthReverts
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
   obtain ⟨_, _, rd3464⟩ :=
-    RD.solcStaticcallDepthLimit rd3463 (by native_decide) hdepth hovStatic
+    RD.solcStaticcallDepthLimit rd3463 (by mint_nd) hdepth hovStatic
   have rdRev :=
     RD.solcCallSuccessGuardMissing (okPc := ⟨3480⟩) rd3464 rfl
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by decide)
       hovGuard
   simpa using rdRev
 
@@ -440,60 +390,21 @@ theorem uniswapMintRuntimeSecondBalanceOfExtcodesizeFromFirst
         ⟨0⟩, toWord, ⟨861⟩, sel]
       (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
       balanceOfThisStaticcallActiveWords o σ' k' C' := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let token1Word := solcSlotWordAt ⟨7⟩ σ' I
-  let token1Clean := UInt256.land solcAddrMask token1Word
-  have rd3507 := evm_run rd3505 with [push1 ⟨7⟩]
-  obtain ⟨k3508, C3508, rd3508₀⟩ := rd3507.sload (by native_decide) (by evm_ov)
-  have rd3508 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      (initState σ (Sat256.ofUInt256 g) A I) ⟨3508⟩
-      [token1Word, balance0, ⟨0⟩, reserve1Word σLock I, reserve0Word σLock I,
-        ⟨0⟩, toWord, ⟨861⟩, sel]
-      (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
-      balanceOfThisStaticcallActiveWords o σ' k3508 C3508 := by
-    simpa [σLock, token1Word, solcSlotWordAt, solcSlotWord] using! rd3508₀
-  have rd3520 := evm_run rd3508 with [
-    push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords (by decide)
-      mem_cost
-      (balanceOfThisStaticcallMem_mload64_of_size_ge
-        (UInt256.ofNat I.codeOwner.val) o ho32 hoSize)
-      (by decide) (by evm_ov),
-    push4 balanceOfSelectorWord, push1 ⟨224⟩, shl, dup2]
-  have rd3522 := rd3520.mstore 0
-    ((UInt256.toByteArray balanceOfSelectorShifted).write 0
-      (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o) 128 32)
-    balanceOfThisStaticcallActiveWords
-    (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3527 := evm_run rd3522 with [address, push1 ⟨4⟩, dup3, add]
-  have rd3528 := rd3527.mstore 0
-    (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
-    balanceOfThisStaticcallActiveWords
-    (by native_decide) mem_cost (by rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3547₀ := evm_run rd3528 with [
-    swap1,
-    raw mload 0 ⟨128⟩ balanceOfThisStaticcallActiveWords (by decide)
-      mem_cost
-      (balanceOfThisRebuiltCalldataMem_mload64_of_size_ge
-        (UInt256.ofNat I.codeOwner.val) o ho32 hoSize)
-      (by decide) (by evm_ov),
-    swap3, swap4, pop, push1 ⟨0⟩, swap3,
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, swap1, swap3, and, swap2]
-  have rd3547 := rd3547₀
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide] at rd3547
-  rw [u256_land_comm token1Word solcAddrMask] at rd3547
-  norm_num at rd3547
-  have rd3573₀ := evm_run rd3547 with [
-    push4 balanceOfSelectorWord, swap2, push1 ⟨36⟩, dup1, dup3, add,
-    swap3, push1 ⟨32⟩, swap3, swap1, swap2, swap1, dup3, swap1, sub, add,
-    dup2, dup7, dup1]
-  rw [show (⟨128⟩ : UInt256) + ⟨36⟩ = ⟨164⟩ from by decide,
-    show UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ = ⟨0⟩ from by decide,
-    show (⟨0⟩ : UInt256) + ⟨36⟩ = ⟨36⟩ from by decide] at rd3573₀
-  exact ⟨_, _, by simpa [σLock, token1Word, token1Clean] using! rd3573₀⟩
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_seg_3505_3573 (by rd_stack) rd3505
+  simp only [rd_block] at r
+  rw [show memLoad (UInt256.ofNat 64) (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o)
+      = ⟨128⟩ from balanceOfThisStaticcallMem_mload64_of_size_ge _ o ho32 hoSize] at r
+  rw [show ((UInt256.ofNat I.codeOwner.val).toByteArray.write 0
+      ((UInt256.shiftLeft (UInt256.ofNat 1889567281) (UInt256.ofNat 224)).toByteArray.write 0
+        (balanceOfThisStaticcallMem (UInt256.ofNat I.codeOwner.val) o) (⟨128⟩ : UInt256).toNat 32)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 4).toNat 32) =
+        balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o from rfl,
+    show memLoad (UInt256.ofNat 64) (balanceOfThisRebuiltCalldataMem (UInt256.ofNat I.codeOwner.val) o)
+      = ⟨128⟩ from balanceOfThisRebuiltCalldataMem_mload64_of_size_ge _ o ho32 hoSize] at r
+  rw [hmask, u256_land_comm _ solcAddrMask] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `mint(address)` branches after the second `balanceOf` call. -/
@@ -551,12 +462,12 @@ theorem uniswapMintRuntimeSecondBalanceOfResultBranchesFromExtcodesize
       ∧ o1.size < UInt256.size := by
   obtain ⟨gasWord, _, _, rd3588⟩ :=
     RD.solcExtcodesizeGuardOkGas (okPc := ⟨3585⟩) rd3573 htoken1Code
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by jump_dest)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by jump_dest)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   obtain ⟨σ'', z1, o1, A_in1, callGas1, k', C', hΘ1, rd3589, ho1Size⟩ :=
-    RD.solcStaticcall rd3588 (by native_decide) hdepth
+    RD.solcStaticcall rd3588 (by mint_nd) hdepth
       (by simp only [List.length_cons, List.length_nil]; omega)
   refine ⟨σ'', z1, o1, A_in1, callGas1, ?_, ?_, ?_, ?_, ho1Size⟩
   · simpa [balanceOfThisRebuiltStaticcallMem, initState] using! hΘ1
@@ -564,10 +475,10 @@ theorem uniswapMintRuntimeSecondBalanceOfResultBranchesFromExtcodesize
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) = ⟨0⟩ := by
       simp [hz1]
     exact RD.solcCallSuccessGuardMissing (okPc := ⟨3605⟩) rd3589 hstatus
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) ho1Size
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) ho1Size
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz1 hshort
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -575,16 +486,16 @@ theorem uniswapMintRuntimeSecondBalanceOfResultBranchesFromExtcodesize
       decide
     obtain ⟨_, _, rd3607⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨3605⟩) rd3589 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     exact RD.uniswapRebuiltBalanceOfReturnWordDecodeShortReverts
       (pc := ⟨3607⟩) (okPc := ⟨3627⟩) (self := UInt256.ofNat I.codeOwner.val)
       rd3607 ho32 hoSize hshort ho1Size
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-      (by native_decide) (by native_decide) (by native_decide)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+      (by mint_nd) (by mint_nd) (by mint_nd)
       (by simp only [List.length_cons, List.length_nil]; omega)
   · intro hz1 ho132
     have hstatus : (if z1 then (⟨1⟩ : UInt256) else ⟨0⟩) ≠ ⟨0⟩ := by
@@ -592,17 +503,17 @@ theorem uniswapMintRuntimeSecondBalanceOfResultBranchesFromExtcodesize
       decide
     obtain ⟨_, _, rd3607⟩ :=
       RD.solcCallSuccessGuardOk (okPc := ⟨3605⟩) rd3589 hstatus
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by jump_dest) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by jump_dest) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     obtain ⟨k'', C'', rd3630⟩ :=
       RD.uniswapRebuiltBalanceOfReturnWordDecodeOk
         (pc := ⟨3607⟩) (okPc := ⟨3627⟩) (self := UInt256.ofNat I.codeOwner.val)
         rd3607 ho32 hoSize ho132 ho1Size
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-        (by jump_dest) (by native_decide) (by native_decide) (by native_decide)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+        (by jump_dest) (by mint_nd) (by mint_nd) (by mint_nd)
         (by simp only [List.length_cons, List.length_nil]; omega)
     exact ⟨k'', C'', rd3630⟩
 
@@ -631,9 +542,9 @@ theorem uniswapMintRuntimeSecondBalanceOfMissingCodeFromExtcodesize
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
   exact RD.solcExtcodesizeGuardMissing (okPc := ⟨3585⟩) rd3573 htoken1NoCode
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide) (by native_decide) (by native_decide) (by native_decide)
-    (by native_decide)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd) (by mint_nd) (by mint_nd) (by mint_nd)
+    (by mint_nd)
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -666,26 +577,20 @@ theorem uniswapMintRuntimeAmount0SubSuccessFromBalances
       balanceOfThisStaticcallActiveWords o1 σ'' k' C' := by
   let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
   let reserve0 := reserve0Word σLock I
-  let reserve1 := reserve1Word σLock I
   have hclean0 : UInt256.land reserve0 reserve112Mask = reserve0 := by
     exact reserve112Mask_clean_of_lt reserve0 (by
       simpa [reserve0, reserve0Word] using reserve112Word_lt (getReservesSlotWord σLock I))
-  have rd3657pre := evm_run rd3630 with [
-    swap1, pop, push1 ⟨0⟩, push2 ⟨3658⟩, dup4, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, dup8, and, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    hclean0,
-    show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd3657pre
-  have rd6879 := rd3657pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_seg_3630_3658 (by rd_stack) (by rw [h6879]; jump_dest) rd3630
+  simp only [rd_block] at rd6879
+  rw [h6879, hmask, hclean0] at rd6879
   obtain ⟨_, _, rd3658⟩ :=
-    RD.uniswapSafeMathSubSuccess rd6879
-      (by simpa [σLock, reserve0] using hle0)
-      (by jump_dest)
+    RD.uniswapSafeMathSubSuccess rd6879 hle0 (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3661 := evm_run rd3658 with [jumpdest, swap1, pop]
-  exact ⟨_, _, by simpa [σLock, reserve0, reserve1] using! rd3661⟩
+  exact ⟨_, _, uniswapV2Pair_seg_3658_3661 (by rd_stack) rd3658⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `mint(address)` slice through the second checked subtraction,
@@ -716,28 +621,22 @@ theorem uniswapMintRuntimeAmount1SubSuccessFromAmount0
       (balanceOfThisRebuiltStaticcallMem (UInt256.ofNat I.codeOwner.val) o o1)
       balanceOfThisStaticcallActiveWords o1 σ'' k' C' := by
   let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let reserve0 := reserve0Word σLock I
   let reserve1 := reserve1Word σLock I
   have hclean1 : UInt256.land reserve1 reserve112Mask = reserve1 := by
     exact reserve112Mask_clean_of_lt reserve1 (by
       simpa [reserve1, reserve1Word] using
         reserve112Word_lt (UInt256.div (getReservesSlotWord σLock I) reserve112Shift))
-  have rd3686pre := evm_run rd3661 with [
-    push1 ⟨0⟩, push2 ⟨3687⟩, dup4, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, dup8, and, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    hclean1,
-    show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd3686pre
-  have rd6879 := rd3686pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_seg_3661_3687 (by rd_stack) (by rw [h6879]; jump_dest) rd3661
+  simp only [rd_block] at rd6879
+  rw [h6879, hmask, hclean1] at rd6879
   obtain ⟨_, _, rd3687⟩ :=
-    RD.uniswapSafeMathSubSuccess rd6879
-      (by simpa [σLock, reserve1] using hle1)
-      (by jump_dest)
+    RD.uniswapSafeMathSubSuccess rd6879 hle1 (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3690 := evm_run rd3687 with [jumpdest, swap1, pop]
-  exact ⟨_, _, by simpa [σLock, reserve0, reserve1] using! rd3690⟩
+  exact ⟨_, _, uniswapV2Pair_seg_3687_3690 (by rd_stack) rd3687⟩
 
 set_option maxHeartbeats 1000000 in
 /-- Runtime-only `mint(address)` reverts when `amount0 = balance0 - _reserve0` underflows. -/
@@ -762,19 +661,16 @@ theorem uniswapMintRuntimeAmount0SubUnderflowFromBalances
       (initState σ (Sat256.ofUInt256 g) A I) := by
   let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
   let reserve0 := reserve0Word σLock I
-  let reserve1 := reserve1Word σLock I
   have hclean0 : UInt256.land reserve0 reserve112Mask = reserve0 := by
     exact reserve112Mask_clean_of_lt reserve0 (by
       simpa [reserve0, reserve0Word] using reserve112Word_lt (getReservesSlotWord σLock I))
-  have rd3657pre := evm_run rd3630 with [
-    swap1, pop, push1 ⟨0⟩, push2 ⟨3658⟩, dup4, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, dup8, and, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    hclean0,
-    show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd3657pre
-  have rd6879 := rd3657pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_seg_3630_3658 (by rd_stack) (by rw [h6879]; jump_dest) rd3630
+  simp only [rd_block] at rd6879
+  rw [h6879, hmask, hclean0] at rd6879
   have hmem :
       (balanceOfThisRebuiltStaticcallMem (UInt256.ofNat I.codeOwner.val) o o1).size =
         164 :=
@@ -786,8 +682,7 @@ theorem uniswapMintRuntimeAmount0SubUnderflowFromBalances
         UInt256.toByteArray ⟨128⟩ :=
     balanceOfThisRebuiltStaticcallMem_read64_of_size_ge
       (UInt256.ofNat I.codeOwner.val) o o1 ho32 hoSize ho132 ho1Size
-  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879
-    (by simpa [σLock, reserve0] using hlt0) hmem hread64
+  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879 hlt0 hmem hread64
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -812,21 +707,18 @@ theorem uniswapMintRuntimeAmount1SubUnderflowFromAmount0
     RDrev fork uniswapV2PairBytecode (Sat256.ofUInt256 g)
       (initState σ (Sat256.ofUInt256 g) A I) := by
   let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  let reserve0 := reserve0Word σLock I
   let reserve1 := reserve1Word σLock I
   have hclean1 : UInt256.land reserve1 reserve112Mask = reserve1 := by
     exact reserve112Mask_clean_of_lt reserve1 (by
       simpa [reserve1, reserve1Word] using
         reserve112Word_lt (UInt256.div (getReservesSlotWord σLock I) reserve112Shift))
-  have rd3686pre := evm_run rd3661 with [
-    push1 ⟨0⟩, push2 ⟨3687⟩, dup4, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, dup8, and, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    hclean1,
-    show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd3686pre
-  have rd6879 := rd3686pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_seg_3661_3687 (by rd_stack) (by rw [h6879]; jump_dest) rd3661
+  simp only [rd_block] at rd6879
+  rw [h6879, hmask, hclean1] at rd6879
   have hmem :
       (balanceOfThisRebuiltStaticcallMem (UInt256.ofNat I.codeOwner.val) o o1).size =
         164 :=
@@ -838,8 +730,7 @@ theorem uniswapMintRuntimeAmount1SubUnderflowFromAmount0
         UInt256.toByteArray ⟨128⟩ :=
     balanceOfThisRebuiltStaticcallMem_read64_of_size_ge
       (UInt256.ofNat I.codeOwner.val) o o1 ho32 hoSize ho132 ho1Size
-  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879
-    (by simpa [σLock, reserve1] using hlt1) hmem hread64
+  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879 hlt1 hmem hread64
     (by simp only [List.length_cons, List.length_nil]; omega)
 
 set_option maxHeartbeats 1000000 in
@@ -867,10 +758,7 @@ theorem uniswapMintRuntimeMintFeeEntryFromAmounts
         ⟨0⟩, toWord, ⟨861⟩, sel]
       (balanceOfThisRebuiltStaticcallMem (UInt256.ofNat I.codeOwner.val) o o1)
       balanceOfThisStaticcallActiveWords o1 σ'' k' C' := by
-  let σLock := sstoreAccountMap I.codeOwner σ ⟨12⟩ ⟨0⟩
-  have rd7696 := evm_run rd3690 with [
-    push1 ⟨0⟩, push2 ⟨3701⟩, dup8, dup8, push2 ⟨7696⟩, jump (by jump_dest)]
-  exact ⟨_, _, by simpa [σLock] using rd7696⟩
+  exact ⟨_, _, uniswapV2Pair_seg_3690_3701 (by rd_stack) rd3690⟩
 
 
 end UniswapV2Pair

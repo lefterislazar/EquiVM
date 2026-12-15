@@ -10,8 +10,9 @@ theorem uniswapUint256PairReturnEncoding (word0 word1 : UInt256) :
     have hword : EVM.word word.toNat = word := u256_ofNat_toNat word
     have hlt : word.toNat < EVM.twoPow 256 := word.val.isLt
     simp [uint256, uint256Int, uniswapUint256Value, encodeABIValue?, encodeABIWord?, hword, hlt]
-  have hhead : abiTupleHeadSize? [uint256, uint256] = some 64 := by native_decide
-  have hdyn : isDynamicABIType uint256 = false := by native_decide
+  have hhead : abiTupleHeadSize? [uint256, uint256] = some 64 := by
+    simp [abiTupleHeadSize?, isDynamicABIType, staticABIEncodedSize?, uint256]
+  have hdyn : isDynamicABIType uint256 = false := by simp [isDynamicABIType, uint256]
   rw [toByteArray_eq_toBytesBE word0, toByteArray_eq_toBytesBE word1]
   simp only [encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?, hhead, henc,
     hdyn, bind, Option.bind, Bool.false_eq_true, if_false, List.nil_append, List.append_nil]

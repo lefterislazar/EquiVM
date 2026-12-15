@@ -1,10 +1,15 @@
 import Examples.UniswapV2Pair.Routines
+import Examples.UniswapV2Pair.RuntimeBlocks_016
+import Examples.UniswapV2Pair.RuntimeBlocks_027
+import Examples.UniswapV2Pair.RuntimeBlocks_028
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOffEntryOfTail
@@ -22,15 +27,14 @@ theorem uniswapMintFeeRuntimeFeeOffEntryOfTail
       s0 ⟨8026⟩
       (kLast :: feeTo :: ⟨0⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd7848pre := evm_run rd7825 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup3, and, iszero, dup1,
-    iszero, swap5, pop, swap2, swap3, pop, swap1, push2 ⟨8026⟩]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide,
-    hfeeToZero,
-    show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide,
-    show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at rd7848pre
-  exact ⟨_, _, evm_run rd7848pre with [jumpiT one_ne_zero_uint (by jump_dest)]⟩
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have r := uniswapV2Pair_seg_7825_7848_taken (by rd_stack)
+    (by rw [hmask, hfeeToZero]; decide) rd7825
+  simp only [rd_block] at r
+  rw [hmask, hfeeToZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide,
+    show UInt256.isZero (⟨1⟩ : UInt256) = ⟨0⟩ from by decide] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOffKLastZeroReturnOfTail
@@ -49,11 +53,9 @@ theorem uniswapMintFeeRuntimeFeeOffKLastZeroReturnOfTail
       s0 ret
       (⟨0⟩ :: R)
       mem aw rdata σFee k' C' := by
-  have rd8038pre := evm_run rd8026 with [jumpdest, dup1, iszero, push2 ⟨8038⟩]
-  rw [hkLastZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8038pre
-  have rd8038 := evm_run rd8038pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  exact ⟨_, _, evm_run rd8038 with [jumpdest, pop, pop, swap3, swap2, pop, pop,
-    jump hret]⟩
+  subst hkLastZero
+  have r1 := uniswapV2Pair_block_8026_taken (by rd_stack) (by decide) rd8026
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r1⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOffKLastNonzeroReturnOfTail
@@ -72,13 +74,10 @@ theorem uniswapMintFeeRuntimeFeeOffKLastNonzeroReturnOfTail
       s0 ret
       (⟨0⟩ :: R)
       mem aw rdata (sstoreAccountMap I.codeOwner σFee ⟨11⟩ ⟨0⟩) k' C' := by
-  have rd8038pre := evm_run rd8026 with [jumpdest, dup1, iszero, push2 ⟨8038⟩]
-  rw [isZero_eq_zero_of_ne hkLastNonzero] at rd8038pre
-  have rd8033 := evm_run rd8038pre with [jumpiNT (by native_decide)]
-  have rd8037 := evm_run rd8033 with [push1 ⟨0⟩, push1 ⟨11⟩]
-  obtain ⟨_, _, rd8038⟩ := rd8037.sstore hperm (by native_decide) (by evm_ov)
-  exact ⟨_, _, evm_run rd8038 with [jumpdest, pop, pop, swap3, swap2, pop, pop,
-    jump hret]⟩
+  have r1 := uniswapV2Pair_block_8026_fallthrough (by rd_stack)
+    (isZero_eq_zero_of_ne hkLastNonzero) rd8026
+  obtain ⟨_, _, r2⟩ := uniswapV2Pair_block_8033 (by rd_stack) hperm r1
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOnEntryOfTail
@@ -96,14 +95,14 @@ theorem uniswapMintFeeRuntimeFeeOnEntryOfTail
       s0 ⟨7848⟩
       (kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd7848pre := evm_run rd7825 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨160⟩, shl, sub, dup3, and, iszero, dup1,
-    iszero, swap5, pop, swap2, swap3, pop, swap1, push2 ⟨8026⟩]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨160⟩) ⟨1⟩ =
-      solcAddrMask from by decide,
-    isZero_eq_zero_of_ne hfeeToNonzero,
-    show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd7848pre
-  exact ⟨_, _, evm_run rd7848pre with [jumpiNT (by native_decide)]⟩
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 160))
+      (UInt256.ofNat 1) = solcAddrMask := by decide
+  have r := uniswapV2Pair_seg_7825_7848_fallthrough (by rd_stack)
+    (by rw [hmask]; exact isZero_eq_zero_of_ne hfeeToNonzero) rd7825
+  simp only [rd_block] at r
+  rw [hmask, isZero_eq_zero_of_ne hfeeToNonzero,
+    show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOnKLastZeroReturnOfTail
@@ -122,12 +121,10 @@ theorem uniswapMintFeeRuntimeFeeOnKLastZeroReturnOfTail
       s0 ret
       (⟨1⟩ :: R)
       mem aw rdata σFee k' C' := by
-  have rd8021pre := evm_run rd7848 with [dup1, iszero, push2 ⟨8021⟩]
-  rw [hkLastZero, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd8021pre
-  have rd8021 := evm_run rd8021pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  have rd8038 := evm_run rd8021 with [jumpdest, push2 ⟨8038⟩, jump (by jump_dest)]
-  exact ⟨_, _, evm_run rd8038 with [jumpdest, pop, pop, swap3, swap2, pop, pop,
-    jump hret]⟩
+  subst hkLastZero
+  have r1 := uniswapV2Pair_block_7848_taken (by rd_stack) (by decide) rd7848
+  have r2 := uniswapV2Pair_block_8021 (by rd_stack) r1
+  exact ⟨_, _, uniswapV2Pair_block_8038 (by rd_stack) hret r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOnKLastNonzeroMulEntryOfTail
@@ -147,19 +144,16 @@ theorem uniswapMintFeeRuntimeFeeOnKLastNonzeroMulEntryOfTail
       s0 ⟨6780⟩
       (reserve1 :: reserve0 :: ⟨3737⟩ :: ⟨7886⟩ :: ⟨0⟩ :: kLast :: feeTo :: ⟨1⟩ :: reserve1 :: reserve0 :: ret :: R)
       mem aw rdata σFee k' C' := by
-  have rd7854pre := evm_run rd7848 with [dup1, iszero, push2 ⟨8021⟩]
-  rw [isZero_eq_zero_of_ne hkLastNonzero] at rd7854pre
-  have rd7854 := evm_run rd7854pre with [jumpiNT (by native_decide)]
-  have rd6780 := evm_run rd7854 with [
-    push1 ⟨0⟩, push2 ⟨7886⟩, push2 ⟨3737⟩, push1 ⟨1⟩, push1 ⟨1⟩,
-    push1 ⟨112⟩, shl, sub, dup9, dup2, and, swap1, dup9, and,
-    push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and, jump (by jump_dest)]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    u256_land_comm reserve112Mask reserve0, hclean0,
-    hclean1,
-    show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide] at rd6780
-  exact ⟨_, _, rd6780⟩
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have hmask : UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1) = reserve112Mask := by decide
+  have r1 := uniswapV2Pair_block_7848_fallthrough (by rd_stack)
+    (isZero_eq_zero_of_ne hkLastNonzero) rd7848
+  have r2 := uniswapV2Pair_block_7854 (by rd_stack) (by rw [h6780]; jump_dest) r1
+  simp only [rd_block] at r2
+  rw [hmask, u256_land_comm reserve112Mask reserve0, hclean0, hclean1, h6780] at r2
+  exact ⟨_, _, r2⟩
 
 set_option maxHeartbeats 1000000 in
 theorem uniswapMintFeeRuntimeFeeOnKLastNonzeroRootKEntryOfTail
@@ -191,6 +185,6 @@ theorem uniswapMintFeeRuntimeFeeOnKLastNonzeroRootKEntryOfTail
   obtain ⟨_, _, rd3737⟩ := RD.uniswapSafeMathMulSuccess
     (a := reserve0) (b := reserve1) rd6780 hfit (by jump_dest)
     (by simp only [List.length_cons]; omega)
-  exact ⟨_, _, evm_run rd3737 with [jumpdest, push2 ⟨8046⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_3737 (by rd_stack) rd3737⟩
 
 end UniswapV2Pair

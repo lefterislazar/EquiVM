@@ -1,6 +1,14 @@
 import Reasoning.Stepping
 import Reasoning.Reach
 import Examples.UniswapV2Pair.MintProportionalRuntimeCalls
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_013
+import Examples.UniswapV2Pair.RuntimeBlocks_015
+import Examples.UniswapV2Pair.RuntimeBlocks_016
+import Examples.UniswapV2Pair.RuntimeBlocks_017
+import Examples.UniswapV2Pair.RuntimeBlocks_029
+import Examples.UniswapV2Pair.RuntimeBlocks_030
+import Examples.UniswapV2Pair.RuntimeSegments
 
 variable {fork : Ethereum.Fork}
 
@@ -9,6 +17,7 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 set_option maxRecDepth 2000000
 
 namespace UniswapV2Pair
+open uniswapV2PairBlocks
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `mint(address)` slice after `_mintFee`, branching into the initial-liquidity path
@@ -29,18 +38,13 @@ theorem uniswapMintRuntimeAfterMintFeeTotalSupplyZero
       [⟨0⟩, feeOn, amount1, amount0, balance1, balance0, reserve1, reserve0, ⟨0⟩,
         toWord, ⟨861⟩, sel]
       mem aw rdata σFee k' C' := by
-  have rd3704pre := evm_run rd3701 with [jumpdest, push1 ⟨0⟩]
-  obtain ⟨k3705, C3705, rd3705₀⟩ := rd3704pre.sload (by native_decide) (by evm_ov)
-  have rd3705 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      s0 ⟨3705⟩
-      [solcSlotWordAt ⟨0⟩ σFee I, feeOn, ⟨0⟩, amount1, amount0, balance1, balance0,
-        reserve1, reserve0, ⟨0⟩, toWord, ⟨861⟩, sel]
-      mem aw rdata σFee k3705 C3705 := by
-    simpa [solcSlotWordAt, solcSlotWord] using! rd3705₀
-  have rd3712pre := evm_run rd3705 with [swap1, swap2, pop, dup1, push2 ⟨3762⟩]
-  rw [htotalZero] at rd3712pre
-  have rd3713 := evm_run rd3712pre with [jumpiNT (by native_decide)]
-  exact ⟨_, _, by simpa using! rd3713⟩
+  have hz : (σFee.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+      (fun ac => ac.storage.getD (UInt256.ofNat 0) (⟨0⟩ : UInt256))) = UInt256.ofNat 0 :=
+    htotalZero
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_3701_fallthrough (by rd_stack) hz rd3701
+  simp only [rd_block] at r
+  rw [hz] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only `mint(address)` slice after `_mintFee`, branching into the proportional-liquidity
@@ -63,18 +67,13 @@ theorem uniswapMintRuntimeAfterMintFeeTotalSupplyNonzero
       [totalSupply, feeOn, amount1, amount0, balance1, balance0, reserve1, reserve0, ⟨0⟩,
         toWord, ⟨861⟩, sel]
       mem aw rdata σFee k' C' := by
-  have rd3704pre := evm_run rd3701 with [jumpdest, push1 ⟨0⟩]
-  obtain ⟨k3705, C3705, rd3705₀⟩ := rd3704pre.sload (by native_decide) (by evm_ov)
-  have rd3705 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      s0 ⟨3705⟩
-      [solcSlotWordAt ⟨0⟩ σFee I, feeOn, ⟨0⟩, amount1, amount0, balance1, balance0,
-        reserve1, reserve0, ⟨0⟩, toWord, ⟨861⟩, sel]
-      mem aw rdata σFee k3705 C3705 := by
-    simpa [solcSlotWordAt, solcSlotWord] using! rd3705₀
-  have rd3712pre := evm_run rd3705 with [swap1, swap2, pop, dup1, push2 ⟨3762⟩]
-  rw [htotal] at rd3712pre
-  have rd3762 := evm_run rd3712pre with [jumpiT htotalNonzero (by jump_dest)]
-  exact ⟨_, _, by simpa using rd3762⟩
+  have ht : (σFee.get? I.codeOwner |>.option (⟨0⟩ : UInt256)
+      (fun ac => ac.storage.getD (UInt256.ofNat 0) (⟨0⟩ : UInt256))) = totalSupply := htotal
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_3701_taken (by rd_stack)
+    (by rw [ht]; exact htotalNonzero) rd3701
+  simp only [rd_block] at r
+  rw [ht] at r
+  exact ⟨_, _, r⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only initial-liquidity branch: checked `amount0 * amount1` and entry into
@@ -95,16 +94,15 @@ theorem uniswapMintRuntimeInitialLiquidityRootEntry
       [UInt256.mul amount0 amount1, ⟨2531⟩, ⟨1000⟩, ⟨3742⟩, ⟨0⟩, feeOn, amount1,
         amount0, balance1, balance0, reserve1, reserve0, ⟨0⟩, toWord, ⟨861⟩, sel]
       mem aw rdata σFee k' C' := by
-  have rd6780pre := evm_run rd3713 with [
-    push2 ⟨3742⟩, push2 ⟨1000⟩, push2 ⟨2531⟩, push2 ⟨3737⟩, dup8,
-    dup8, push4 ⟨0xffffffff⟩, push2 ⟨6780⟩, and]
-  rw [show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide]
-    at rd6780pre
-  have rd6780 := rd6780pre.jump (by native_decide) (by jump_dest) (by evm_ov)
-  obtain ⟨_, _, rd3737⟩ := RD.uniswapSafeMathMulSuccess
-    (a := amount0) (b := amount1) rd6780 hfit (by jump_dest)
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have r1 := uniswapV2Pair_block_3713 (by rd_stack) (by rw [h6780]; jump_dest) rd3713
+  simp only [rd_block] at r1
+  rw [h6780] at r1
+  obtain ⟨_, _, r2⟩ := RD.uniswapSafeMathMulSuccess
+    (a := amount0) (b := amount1) r1 hfit (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, evm_run rd3737 with [jumpdest, push2 ⟨8046⟩, jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_3737 (by rd_stack) r2⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only initial-liquidity branch: if `sqrt(amount0 * amount1)` takes the small path,
@@ -130,21 +128,20 @@ theorem uniswapMintRuntimeInitialLiquiditySmallRootReverts
   obtain ⟨_, _, rd2531⟩ :=
     uniswapSqrtRuntimeSmallReturns rd8046 hsmall (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd6879pre := evm_run rd2531 with [
-    jumpdest, swap1, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd6879pre
-  have rd6879 := rd6879pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_block_2531 (by rd_stack) (by rw [h6879]; jump_dest) rd2531
+  simp only [rd_block] at rd6879
+  rw [h6879] at rd6879
   have hrootLt :
       ((if UInt256.mul amount0 amount1 = ⟨0⟩ then ⟨0⟩ else ⟨1⟩) : UInt256).toNat <
         (⟨1000⟩ : UInt256).toNat := by
     by_cases hzero : UInt256.mul amount0 amount1 = ⟨0⟩
     · simp [hzero]
-      native_decide
+      decide
     · simp [hzero]
-      native_decide
-  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared
-    (by simpa [feeToStaticcallActiveWords, balanceOfThisStaticcallActiveWords] using! rd6879)
+      decide
+  exact RD.uniswapSafeMathSubUnderflow_aw6_size164_shared rd6879
     hrootLt hmem hmem64
     (by simp only [List.length_cons, List.length_nil]; omega)
 
@@ -197,21 +194,16 @@ theorem uniswapMintRuntimeInitialMinimumMintEntry
       [⟨1000⟩, ⟨0⟩, ⟨3757⟩, ⟨0⟩, feeOn, amount1, amount0, balance1, balance0,
         reserve1, reserve0, liquidity, toWord, ⟨861⟩, sel]
       mem feeToStaticcallActiveWords rdata σFee k' C' := by
-  have rd6879pre := evm_run rd2531 with [
-    jumpdest, swap1, push4 ⟨0xffffffff⟩, push2 ⟨6879⟩, and]
-  rw [show UInt256.land (⟨6879⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6879⟩ from by decide]
-    at rd6879pre
-  have rd6879 := rd6879pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  subst hliquidity
+  have h6879 : UInt256.land (UInt256.ofNat 6879) (UInt256.ofNat 4294967295) = ⟨6879⟩ := by
+    decide
+  have rd6879 := uniswapV2Pair_block_2531 (by rd_stack) (by rw [h6879]; jump_dest) rd2531
+  simp only [rd_block] at rd6879
+  rw [h6879] at rd6879
   obtain ⟨_, _, rd3742⟩ :=
     RD.uniswapSafeMathSubSuccess rd6879 hrootGeMin (by jump_dest)
       (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3743 := evm_run rd3742 with [jumpdest]
-  have rd3744 := RD.swap9 rd3743 (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd8128pre := evm_run rd3744 with [
-    pop, push2 ⟨3757⟩, push1 ⟨0⟩, push2 ⟨1000⟩,
-    push2 ⟨8128⟩, jump (by jump_dest)]
-  exact ⟨_, _, by simpa [hliquidity] using rd8128pre⟩
+  exact ⟨_, _, uniswapV2Pair_block_3742 (by rd_stack) rd3742⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only initial-liquidity branch after `sqrt` has returned: subtract
@@ -283,8 +275,7 @@ theorem uniswapMintRuntimeInitialLiquidityAfterRootEntry
       (uniswapInternalMintSuccessMem_mload64_of_ge160 ⟨0⟩ (⟨1000⟩ : UInt256)
         (by rw [hmem]; omega) hmem64)
       (by jump_dest) (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3841 := evm_run rd3757 with [jumpdest, push2 ⟨3841⟩, jump (by jump_dest)]
-  exact ⟨_, _, by simpa [minimumMem, σAfterMinimum] using rd3841⟩
+  exact ⟨_, _, uniswapV2Pair_block_3757 (by rd_stack) rd3757⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only proportional-liquidity branch: checked `amount0 * _totalSupply`, denominator
@@ -314,10 +305,8 @@ theorem uniswapMintRuntimeProportionalLiquidity0Entry
   obtain ⟨_, _, rd3791⟩ := RD.uniswapSafeMathMulSuccess
     (a := amount0) (b := totalSupply) rd6780 hfit (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd3798pre⟩ := RD.uniswapMintProportionalDiv0Guard rd3791
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3798 := evm_run rd3798pre with [jumpiT hreserve0Nonzero (by jump_dest)]
-  exact ⟨_, _, evm_run rd3798 with [jumpdest, div]⟩
+  have rd3798 := uniswapV2Pair_block_3791_taken (by rd_stack) hreserve0Nonzero rd3791
+  exact ⟨_, _, uniswapV2Pair_seg_3798_3800 (by rd_stack) rd3798⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only proportional-liquidity branch: checked `amount1 * _totalSupply`, denominator
@@ -347,10 +336,8 @@ theorem uniswapMintRuntimeProportionalLiquidity1MinEntry
   obtain ⟨_, _, rd3825⟩ := RD.uniswapSafeMathMulSuccess
     (a := amount1) (b := totalSupply) rd6780 hfit (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  obtain ⟨_, _, rd3832pre⟩ := RD.uniswapMintProportionalDiv1Guard rd3825
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3832 := evm_run rd3832pre with [jumpiT hreserve1Nonzero (by jump_dest)]
-  exact ⟨_, _, evm_run rd3832 with [jumpdest, div, push2 ⟨8278⟩, jump (by jump_dest)]⟩
+  have rd3832 := uniswapV2Pair_block_3825_taken (by rd_stack) hreserve1Nonzero rd3825
+  exact ⟨_, _, uniswapV2Pair_block_3832 (by rd_stack) rd3832⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only shared `min(uint256,uint256)` routine.  The compiler pushes `y` above `x`; the
@@ -365,22 +352,18 @@ theorem uniswapMinRuntimeReturns {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     (hov : R.length + 9 ≤ 1024) :
     ∃ k' C', RD fork uniswapV2PairBytecode ee g s0 ret (minFunctionResultWord x y :: R)
       mem aw rdata σ k' C' := by
-  have rd8287pre := evm_run rd8278 with [
-    jumpdest, push1 ⟨0⟩, dup2, dup4, lt, push2 ⟨8293⟩]
   by_cases hlt : x.toNat < y.toNat
-  · rw [ult_one hlt] at rd8287pre
-    have rd8293 := evm_run rd8287pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-    have rd8295 := evm_run rd8293 with [jumpdest, dup3]
-    have rdRet := evm_run rd8295 with [
-      jumpdest, swap4, swap3, pop, pop, pop, jump hret]
-    exact ⟨_, _, by simpa [minFunctionResultWord, hlt] using rdRet⟩
+  · have r1 := uniswapV2Pair_block_8278_taken (by rd_stack) (by rw [ult_one hlt]; decide) rd8278
+    have r2 := uniswapV2Pair_block_8293 (by rd_stack) r1
+    have r3 := uniswapV2Pair_block_8295 (by rd_stack) hret r2
+    simp only [rd_block] at r3
+    exact ⟨_, _, by simpa [minFunctionResultWord, hlt] using r3⟩
   · have hle : y.toNat ≤ x.toNat := by omega
-    rw [ult_zero hle] at rd8287pre
-    have rd8288 := evm_run rd8287pre with [jumpiNT (by native_decide)]
-    have rd8295 := evm_run rd8288 with [dup2, push2 ⟨8295⟩, jump (by jump_dest)]
-    have rdRet := evm_run rd8295 with [
-      jumpdest, swap4, swap3, pop, pop, pop, jump hret]
-    exact ⟨_, _, by simpa [minFunctionResultWord, hlt] using rdRet⟩
+    have r1 := uniswapV2Pair_block_8278_fallthrough (by rd_stack) (by rw [ult_zero hle]; rfl) rd8278
+    have r2 := uniswapV2Pair_block_8288 (by rd_stack) r1
+    have r3 := uniswapV2Pair_block_8295 (by rd_stack) hret r2
+    simp only [rd_block] at r3
+    exact ⟨_, _, by simpa [minFunctionResultWord, hlt] using r3⟩
 
 
 set_option maxHeartbeats 1000000 in
@@ -416,10 +399,7 @@ theorem uniswapMintRuntimeProportionalLiquidityEntry
     uniswapMintRuntimeProportionalLiquidity1MinEntry rd3800 hclean1 hfit1 hreserve1Nonzero
   obtain ⟨_, _, rd3838⟩ := uniswapMinRuntimeReturns rd8278 (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3839 := evm_run rd3838 with [jumpdest]
-  have rd3840 := RD.swap9 rd3839 (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, evm_run rd3840 with [pop]⟩
+  exact ⟨_, _, uniswapV2Pair_block_3838 (by rd_stack) rd3838⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only common Mint branch: the `liquidity > 0` check succeeds and control enters the
@@ -441,18 +421,14 @@ theorem uniswapMintRuntimeLiquidityMintEntry
       [liquidity, toWord, ⟨3914⟩, totalSupply, feeOn, amount1, amount0, balance1, balance0,
         reserve1, reserve0, liquidity, toWord, ⟨861⟩, sel]
       mem aw rdata σFee k' C' := by
-  have hgt : UInt256.gt liquidity (⟨0⟩ : UInt256) = ⟨1⟩ := by
+  have hgt : UInt256.gt liquidity (UInt256.ofNat 0) = ⟨1⟩ := by
     apply ugt_one
-    rw [show (⟨0⟩ : UInt256).toNat = 0 from by decide]
+    rw [show (UInt256.ofNat 0).toNat = 0 from by decide]
     exact Nat.pos_of_ne_zero (by
       intro hzero
       exact hliqNonzero (uint256_toNat_eq_zero hzero))
-  have rd3849pre := evm_run rd3841 with [
-    jumpdest, push1 ⟨0⟩, dup10, gt, push2 ⟨3904⟩]
-  rw [hgt] at rd3849pre
-  have rd3904 := evm_run rd3849pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  exact ⟨_, _, evm_run rd3904 with [
-    jumpdest, push2 ⟨3914⟩, dup11, dup11, push2 ⟨8128⟩, jump (by jump_dest)]⟩
+  have rd3904 := uniswapV2Pair_block_3841_taken (by rd_stack) (by rw [hgt]; decide) rd3841
+  exact ⟨_, _, uniswapV2Pair_block_3904 (by rd_stack) rd3904⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only common Mint branch through the internal `_mint(to, liquidity)` routine. -/
@@ -532,9 +508,7 @@ theorem uniswapMintRuntimeUpdateEntry
       [reserve1, reserve0, balance1, balance0, ⟨3926⟩, totalSupply, feeOn, amount1, amount0,
         balance1, balance0, reserve1, reserve0, liquidity, toWord, ⟨861⟩, sel]
       mem aw rdata σFee k' C' := by
-  exact ⟨_, _, evm_run rd3914 with [
-    jumpdest, push2 ⟨3926⟩, dup7, dup7, dup11, dup11, push2 ⟨6959⟩,
-    jump (by jump_dest)]⟩
+  exact ⟨_, _, uniswapV2Pair_block_3914 (by rd_stack) rd3914⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only Mint `_update` elapsed-zero path through the packed reserve `SSTORE`, stopping
@@ -659,10 +633,7 @@ theorem uniswapMintRuntimeAfterUpdateFeeOff
       [totalSupply, feeOn, amount1, amount0, balance1, balance0, reserve1, reserve0,
         liquidity, toWord, ⟨861⟩, sel]
       mem aw rdata σUpd k' C' := by
-  have rd3932pre := evm_run rd3926 with [jumpdest, dup2, iszero, push2 ⟨3974⟩]
-  rw [hfeeOff, show UInt256.isZero (⟨0⟩ : UInt256) = ⟨1⟩ from by decide] at rd3932pre
-  have rd3974 := evm_run rd3932pre with [jumpiT one_ne_zero_uint (by jump_dest)]
-  exact ⟨_, _, by simpa [hfeeOff] using rd3974⟩
+  exact ⟨_, _, uniswapV2Pair_block_3926_taken (by rd_stack) (by rw [hfeeOff]; decide) rd3926⟩
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only Mint suffix after `_update`: when `feeOn` is true, update `kLast` from the
@@ -696,37 +667,19 @@ theorem uniswapMintRuntimeAfterUpdateFeeOn
   let slot8 := solcSlotWordAt ⟨8⟩ σUpd I
   let packedReserve0 := UInt256.land slot8 reserve112Mask
   let packedReserve1 := UInt256.land (UInt256.div slot8 reserve112Shift) reserve112Mask
-  have rd3932pre := evm_run rd3926 with [jumpdest, dup2, iszero, push2 ⟨3974⟩]
-  rw [isZero_eq_zero_of_ne hfeeOn] at rd3932pre
-  have rd3933 := evm_run rd3932pre with [jumpiNT (by native_decide)]
-  have rd3935pre := evm_run rd3933 with [push1 ⟨8⟩]
-  obtain ⟨k3936, C3936, rd3936₀⟩ := rd3935pre.sload (by native_decide) (by evm_ov)
-  have rd3936 : RD fork uniswapV2PairBytecode I (Sat256.ofUInt256 g)
-      s0 ⟨3936⟩
-      [slot8, totalSupply, feeOn, amount1, amount0, balance1, balance0, reserve1,
-        reserve0, liquidity, toWord, ⟨861⟩, sel]
-      mem aw rdata σUpd k3936 C3936 := by
-    simpa [slot8, solcSlotWordAt, solcSlotWord] using! rd3936₀
-  have rd6780pre := evm_run rd3936 with [
-    push2 ⟨3970⟩, swap1, push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup1, dup3,
-    and, swap2, push1 ⟨1⟩, push1 ⟨112⟩, shl, swap1, div, and, push4 ⟨0xffffffff⟩,
-    push2 ⟨6780⟩, and]
-  rw [show UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      reserve112Mask from by rfl,
-    show UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩ = reserve112Shift from by rfl,
-    show UInt256.land (⟨6780⟩ : UInt256) ⟨0xffffffff⟩ = ⟨6780⟩ from by decide]
-    at rd6780pre
-  have rd6780 := by
-    simpa [slot8, packedReserve0, packedReserve1] using
-      rd6780pre.jump (by native_decide) (by jump_dest) (by evm_ov)
+  have h6780 : UInt256.land (UInt256.ofNat 6780) (UInt256.ofNat 4294967295) = ⟨6780⟩ := by
+    decide
+  have rd3933 := uniswapV2Pair_block_3926_fallthrough (by rd_stack)
+    (isZero_eq_zero_of_ne hfeeOn) rd3926
+  obtain ⟨_, _, rd6780⟩ := uniswapV2Pair_block_3933 (by rd_stack) (by rw [h6780]; jump_dest)
+    rd3933
+  simp only [rd_block] at rd6780
+  rw [h6780] at rd6780
   obtain ⟨_, _, rd3970⟩ := RD.uniswapSafeMathMulSuccess
-    (a := packedReserve0) (b := packedReserve1) rd6780
-    (by simpa [packedReserve0, packedReserve1, slot8] using hfit) (by jump_dest)
+    (a := packedReserve0) (b := packedReserve1) rd6780 hfit (by jump_dest)
     (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3973 := evm_run rd3970 with [jumpdest, push1 ⟨11⟩]
-  obtain ⟨_, _, rd3974⟩ := rd3973.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  exact ⟨_, _, by simpa [slot8, packedReserve0, packedReserve1] using! rd3974⟩
+  obtain ⟨_, _, rd3974⟩ := uniswapV2Pair_block_3970 (by rd_stack) hperm rd3970
+  exact ⟨_, _, rd3974⟩
 
 abbrev uniswapMintTopic : UInt256 :=
   ⟨0x4c209b5fc8ad50758f13e2e1088ba56a560dff690a1c6fef26394f4c03821c4f⟩
@@ -862,39 +815,20 @@ theorem uniswapMintRuntimeFinalizeToReturnWrapper
       [liquidity, sel]
       (uniswapMintLogMem amount0 amount1 mem) feeToStaticcallActiveWords rdata
       (sstoreAccountMap I.codeOwner σPost ⟨12⟩ (⟨1⟩ : UInt256)) k' C' := by
-  let memAmount0 := (UInt256.toByteArray amount0).write 0 mem 128 32
-  have rd3978 := evm_run rd3974 with [jumpdest, push1 ⟨64⟩, dup1]
-  have rd3979 := rd3978.mload 0 ⟨128⟩ feeToStaticcallActiveWords
-    (by native_decide) mem_cost hmload64 (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3981 := evm_run rd3979 with [dup6, dup2]
-  have rd3982 := rd3981.mstore 0 memAmount0 feeToStaticcallActiveWords
-    (by native_decide) mem_cost (by unfold memAmount0; rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3988pre := evm_run rd3982 with [push1 ⟨32⟩, dup2, add, dup6, swap1]
-  have rd3989 := rd3988pre.mstore 0 (uniswapMintLogMem amount0 amount1 mem)
-    feeToStaticcallActiveWords (by native_decide) mem_cost
-    (by unfold uniswapMintLogMem memAmount0; rfl) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd3992 := evm_run rd3989 with [
-    dup2,
-    raw mload 0 ⟨128⟩ feeToStaticcallActiveWords (by native_decide)
-      mem_cost hlogMload64 (by native_decide) (by evm_ov),
-    caller, swap3]
-  have rd4026 := rd3992.pushConst uniswapMintTopic (width := 32) (op := .PUSH32)
-    (by native_decide) (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd4032 := evm_run rd4026 with [swap3, dup3, swap1, sub, add, swap1]
-  have rd4033 := RD.log2OfCost 0 feeToStaticcallActiveWords rd4032
-    (by native_decide) hperm mem_cost (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd4039pre := evm_run rd4033 with [pop, pop, push1 ⟨1⟩, push1 ⟨12⟩]
-  obtain ⟨_, _, rd4040⟩ := rd4039pre.sstore hperm (by native_decide)
-    (by simp only [List.length_cons, List.length_nil]; omega)
-  have rd4050 := evm_run rd4040 with [
-    pop, swap5, swap7, swap6, pop, pop, pop, pop, pop, pop]
-  exact ⟨_, _, rd4050.jump (by native_decide) (by jump_dest)
-    (by simp only [List.length_cons, List.length_nil]; omega)⟩
+  have hld : memLoad (UInt256.ofNat 64) mem = ⟨128⟩ := hmload64
+  obtain ⟨_, _, r⟩ := uniswapV2Pair_block_3974 (by rd_stack) hperm (by jump_dest) rd3974
+  simp only [rd_block] at r
+  rw [hld] at r
+  have hld2 : memLoad (UInt256.ofNat 64)
+      (amount1.toByteArray.write 0 (amount0.toByteArray.write 0 mem (⟨128⟩ : UInt256).toNat 32)
+        ((⟨128⟩ : UInt256) + UInt256.ofNat 32).toNat 32) = ⟨128⟩ := hlogMload64
+  rw [hld2] at r
+  have haw : M (M (M (M (M feeToStaticcallActiveWords (UInt256.ofNat 64) ⟨32⟩) ⟨128⟩ ⟨32⟩)
+      ((⟨128⟩ : UInt256) + UInt256.ofNat 32) ⟨32⟩) (UInt256.ofNat 64) ⟨32⟩) ⟨128⟩
+      (UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩ + UInt256.ofNat 64) = feeToStaticcallActiveWords := by
+    decide
+  rw [haw] at r
+  exact ⟨_, _, r⟩
 
 theorem RD.uniswapReturnWord861FromFeeMem {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {val ret : UInt256} {R : List UInt256} {mem memout rdata : ByteArray}
@@ -915,32 +849,13 @@ theorem RD.uniswapReturnWord861FromFeeMem {g : Sat256} {s0 : State} {ee : Execut
     (hread128 : memout.readWithPadding 128 32 = UInt256.toByteArray val)
     (hov : R.length + 5 ≤ 1024) :
     RDret fork UniswapV2Pair.uniswapV2PairBytecode g s0 acc (UInt256.toByteArray val) := by
-  exact evm_run h with [
-    raw jumpdest (by native_decide) (by evm_ov),
-    raw push1 ⟨64⟩ (by native_decide) (by evm_ov),
-    raw dup1 (by native_decide) (by evm_ov),
-    raw mload 0 ⟨128⟩ feeToStaticcallActiveWords (by native_decide)
-      mem_cost hmload64 (by native_decide) (by evm_ov),
-    raw swap2 (by native_decide) (by evm_ov),
-    raw dup3 (by native_decide) (by evm_ov),
-    raw mstore 0 memout feeToStaticcallActiveWords (by native_decide)
-      mem_cost hmemout (by native_decide) (by evm_ov),
-    raw mload 0 ⟨128⟩ feeToStaticcallActiveWords (by native_decide)
-      mem_cost hmemoutLoad64 (by native_decide) (by evm_ov),
-    raw swap1 (by native_decide) (by evm_ov),
-    raw dup2 (by native_decide) (by evm_ov),
-    raw swap1 (by native_decide) (by evm_ov),
-    raw sub (by native_decide) (by evm_ov),
-    raw push1 ⟨32⟩ (by native_decide) (by evm_ov),
-    raw add (by native_decide) (by evm_ov),
-    raw swap1 (by native_decide) (by evm_ov),
-    raw ret 0 (UInt256.toByteArray val) (by native_decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          show ((⟨32⟩ : UInt256) + UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩).toNat =
-            32 from by decide]
-        exact hread128)
-      (by evm_ov)]
+  have r := uniswapV2Pair_block_861 (by rd_stack) h
+  have hld : memLoad (UInt256.ofNat 64) mem = ⟨128⟩ := hmload64
+  rw [hld, show (⟨128⟩ : UInt256).toNat = 128 from rfl, hmemout] at r
+  have hld2 : memLoad (UInt256.ofNat 64) memout = ⟨128⟩ := hmemoutLoad64
+  rw [hld2, show (UInt256.ofNat 32 + UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩).toNat = 32 from by
+    decide, show (⟨128⟩ : UInt256).toNat = 128 from rfl, hread128] at r
+  exact r
 
 set_option maxHeartbeats 1000000 in
 /- Runtime-only Mint suffix from the post-`_update` rejoin through the final ABI `uint256`

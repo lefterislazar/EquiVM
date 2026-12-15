@@ -68,7 +68,7 @@ theorem uniswapMintInitialBranchRuntimeCases
       have htotalFit :
           (solcSlotWordAt ⟨0⟩ σFee I).toNat + (⟨1000⟩ : UInt256).toNat < UInt256.size := by
         rw [htotalZero]
-        native_decide
+        decide
       have hfitSupply : mintFunctionTotalSupplyNewNat evm ⟨1000⟩ < UInt256.size := by
         rw [mintFunctionTotalSupplyNewNat_eq_runtime hAccounts henv]
         exact htotalFit

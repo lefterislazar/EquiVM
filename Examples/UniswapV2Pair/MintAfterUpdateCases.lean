@@ -79,7 +79,7 @@ theorem uniswapMintAfterUpdateRuntimeReturns
       uniswapMintAfterUpdateFeeOnReturn (hperm := by simpa only [henv] using hperm) evm liquidity hfee hliq hreserve0 hreserve1
         hkLast hunlocked (mintFeeReserveProductNat_source_lt evm), ?_,
       uniswapMintRuntimeAfterUpdateFeeOnReturns rd3926
-        (by rw [hflag]; native_decide) (mintFeeReserveProductNat_masked_lt _) hmem hmem64 hperm⟩
+        (by rw [hflag]; decide) (mintFeeReserveProductNat_masked_lt _) hmem hmem64 hperm⟩
     · simpa only [uniswapLockExitedState, uniswapUnlockedState, storageStore_accountMap,
         storageStore_executionEnv, mintKLastUpdatedState, henv]
         using congrArg
