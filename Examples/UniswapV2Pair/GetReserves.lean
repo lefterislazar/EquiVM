@@ -1,5 +1,7 @@
 import Reasoning.WordArithmetic
 import Examples.UniswapV2Pair.Dispatch
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_013
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -8,21 +10,6 @@ variable {fork : Ethereum.Fork}
 open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
 
 set_option maxRecDepth 2000000
-
-section
-set_option maxRecDepth 2000000
-set_option maxHeartbeats 2000000
-open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory Reasoning.Reach
-
-namespace UniswapV2Pair
-
-theorem getReservesRetLen_toNat :
-    ((⟨96⟩ : UInt256) + UInt256.sub (⟨128⟩ : UInt256) ⟨128⟩).toNat = 96 := by
-  decide
-
-end UniswapV2Pair
-
-end
 
 namespace UniswapV2Pair
 
@@ -43,14 +30,14 @@ abbrev blockTimestampLastWord (σ : AccountMap) (I : ExecutionEnv) : UInt256 :=
 theorem reserve112Word_lt (w : UInt256) :
     (UInt256.land w reserve112Mask).toNat < EVM.twoPow 112 := by
   rw [uland_toNat]
-  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by native_decide
+  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by decide
   rw [hmask]
   exact lt_of_le_of_lt Nat.and_le_right (by norm_num [EVM.twoPow])
 
 theorem reserve32Word_lt (w : UInt256) :
     (UInt256.land w reserve32Mask).toNat < EVM.twoPow 32 := by
   rw [uland_toNat]
-  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by native_decide
+  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by decide
   rw [hmask]
   exact lt_of_le_of_lt Nat.and_le_right (by norm_num [EVM.twoPow])
 
@@ -58,7 +45,7 @@ theorem reserve112Mask_clean_of_lt (w : UInt256) (h : w.toNat < EVM.twoPow 112) 
     UInt256.land w reserve112Mask = w := by
   apply u256_inj
   rw [uland_toNat]
-  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by native_decide
+  have hmask : reserve112Mask.toNat = 2 ^ 112 - 1 := by decide
   rw [hmask]
   change Nat.land w.toNat (2 ^ 112 - 1) = w.toNat
   rw [nat_land_mask_eq_mod]
@@ -68,7 +55,7 @@ theorem reserve32Mask_clean_of_lt (w : UInt256) (h : w.toNat < EVM.twoPow 32) :
     UInt256.land w reserve32Mask = w := by
   apply u256_inj
   rw [uland_toNat]
-  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by native_decide
+  have hmask : reserve32Mask.toNat = 2 ^ 32 - 1 := by decide
   rw [hmask]
   change Nat.land w.toNat (2 ^ 32 - 1) = w.toNat
   rw [nat_land_mask_eq_mod]
@@ -98,12 +85,12 @@ theorem getReservesReturnEncoding (r0 r1 ts : UInt256)
         some (EVM.Word.toBytesBE ts) := by
     simp [uint32, uint32Int, encodeABIValue?, encodeABIWord?, hwordTs, hts]
   have hhead : abiTupleHeadSize? [uint112, uint112, uint32] = some 96 := by
-    native_decide
-  have hdyn112 : isDynamicABIType uint112 = false := by native_decide
-  have hdyn32 : isDynamicABIType uint32 = false := by native_decide
+    simp [abiTupleHeadSize?, uint112, uint32, isDynamicABIType, staticABIEncodedSize?]
+  have hdyn112 : isDynamicABIType uint112 = false := by rfl
+  have hdyn32 : isDynamicABIType uint32 = false := by rfl
   rw [toByteArray_eq_toBytesBE r0, toByteArray_eq_toBytesBE r1, toByteArray_eq_toBytesBE ts]
   simp only [encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?, hhead, henc0,
-    henc1, hencTs, hdyn112, hdyn32, bind, Option.bind, Bool.false_eq_true, if_false,
+    henc1, hencTs, hdyn112, hdyn32, bind, Option.bind, Bool.false_eq_true, ite_false,
     List.nil_append, List.append_nil]
   apply congrArg some
   apply ByteArray.ext
@@ -241,7 +228,7 @@ theorem getReservesReturn0Mem_read64 (r0 : UInt256) :
       rw [ByteArray.size_append, ByteArray.size_append, solcFreePtrMem_size,
         ByteArray_zeroes_size, 
         toByteArray_size]
-      native_decide)]
+      omega)]
   rw [extract_append_left _ _ _ _ (by
       rw [ByteArray.size_append, solcFreePtrMem_size, ByteArray_zeroes_size]
       omega)]
@@ -340,7 +327,8 @@ open Stele ABI Ethereum Ethereum.EVM Reasoning.Theory
 
 /-! ## `getReserves()` runtime routines -/
 
-set_option maxHeartbeats 1000000 in
+/-- `getReserves()`'s storage routine (block 2852): loads slot 8 and returns the three
+unpacked fields to `ret`. -/
 theorem RD.uniswapGetReservesRoutine {g : Sat256} {s0 : State} {ee : ExecutionEnv}
     {k C : ℕ} {ret : UInt256} {R : List UInt256} {mem : ByteArray} {aw : UInt256}
     {rdata : ByteArray} {σ : AccountMap}
@@ -352,77 +340,11 @@ theorem RD.uniswapGetReservesRoutine {g : Sat256} {s0 : State} {ee : ExecutionEn
       (UniswapV2Pair.blockTimestampLastWord σ ee :: UniswapV2Pair.reserve1Word σ ee ::
         UniswapV2Pair.reserve0Word σ ee :: R)
       mem aw rdata σ k' C' := by
-  have rd2855 := evm_run h with [jumpdest, push1 ⟨8⟩]
-  obtain ⟨_, _, rd2856⟩ := rd2855.sload (by native_decide)
-    (by simp only [List.length_cons]; omega)
-  have rd2893 := evm_run rd2856 with [
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, dup1, dup3, and, swap3,
-    push1 ⟨1⟩, push1 ⟨112⟩, shl, dup4, div, swap1, swap2, and, swap2,
-    push1 ⟨1⟩, push1 ⟨224⟩, shl, swap1, div, push4 ⟨0xffffffff⟩, and, swap1]
-  have rdRet := rd2893.jump (by native_decide) hret (by simp only [List.length_cons]; omega)
-  rw [u256_land_comm UniswapV2Pair.reserve32Mask] at rdRet
-  rw [u256_land_comm UniswapV2Pair.reserve112Mask] at rdRet
-  exact ⟨_, _, by simpa [UniswapV2Pair.blockTimestampLastWord,
-    UniswapV2Pair.reserve1Word, UniswapV2Pair.reserve0Word,
-    UniswapV2Pair.getReservesSlotWord, Reasoning.Reach.solcSlotWordAt] using! rdRet⟩
-
-set_option maxHeartbeats 1000000 in
-theorem RD.uniswapReturnGetReserves705 {g : Sat256} {s0 : State} {ee : ExecutionEnv}
-    {k C : ℕ} {ts r1 r0 : UInt256} {R : List UInt256} {rdata : ByteArray}
-    {acc : AccountMap}
-    (h : RD fork UniswapV2Pair.uniswapV2PairBytecode ee g s0 ⟨705⟩ (ts :: r1 :: r0 :: R)
-        solcFreePtrMem (UInt256.ofNat 3) rdata acc k C)
-    (hov : R.length + 10 ≤ 1024) :
-    RDret fork UniswapV2Pair.uniswapV2PairBytecode g s0 acc
-      (UInt256.toByteArray (UInt256.land r0 UniswapV2Pair.reserve112Mask) ++
-        UInt256.toByteArray (UInt256.land r1 UniswapV2Pair.reserve112Mask) ++
-        UInt256.toByteArray (UInt256.land ts UniswapV2Pair.reserve32Mask)) := by
-  let r0' := UInt256.land r0 UniswapV2Pair.reserve112Mask
-  let r1' := UInt256.land r1 UniswapV2Pair.reserve112Mask
-  let ts' := UInt256.land ts UniswapV2Pair.reserve32Mask
-  have hmask112 : UInt256.sub (UInt256.shiftLeft (⟨1⟩ : UInt256) ⟨112⟩) ⟨1⟩ =
-      UniswapV2Pair.reserve112Mask := by rfl
-  have hmask32 : (⟨0xffffffff⟩ : UInt256) = UniswapV2Pair.reserve32Mask := by rfl
-  exact evm_run h with [
-    jumpdest, push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by decide)
-      mem_cost
-      solcFreePtrMem_mload64
-      (by decide) (by evm_ov),
-    push1 ⟨1⟩, push1 ⟨1⟩, push1 ⟨112⟩, shl, sub, swap5, dup6, and, dup2,
-    raw mstore 6 (UniswapV2Pair.getReservesReturn0Mem r0') (UInt256.ofNat 5)
-      (by decide) mem_cost
-      (by rw [hmask112, u256_land_comm UniswapV2Pair.reserve112Mask r0]; rfl)
-      (by decide) (by evm_ov),
-    swap3, swap1, swap4, and, push1 ⟨32⟩, dup4, add,
-    raw mstore 3 (UniswapV2Pair.getReservesReturn1Mem r0' r1') (UInt256.ofNat 6)
-      (by decide) mem_cost
-      (by
-        rw [hmask112, u256_land_comm UniswapV2Pair.reserve112Mask r1,
-          show ((⟨128⟩ : UInt256) + ⟨32⟩).toNat = 160 from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    push4 ⟨0xffffffff⟩, and, dup2, dup4, add,
-    raw mstore 3 (UniswapV2Pair.getReservesReturnMem r0' r1' ts') (UInt256.ofNat 7)
-      (by decide) mem_cost
-      (by
-        rw [hmask32, u256_land_comm UniswapV2Pair.reserve32Mask ts,
-          show ((⟨64⟩ : UInt256) + ⟨128⟩).toNat = 192 from by decide]
-        rfl)
-      (by decide) (by evm_ov),
-    swap1,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 7) (by decide)
-      mem_cost
-      (UniswapV2Pair.getReservesReturnMem_mload64 r0' r1' ts')
-      (by decide) (by evm_ov),
-    swap1, dup2, swap1, sub, push1 ⟨96⟩, add, swap1,
-    raw ret 0 (UInt256.toByteArray r0' ++ UInt256.toByteArray r1' ++ UInt256.toByteArray ts')
-      (by decide) mem_cost
-      (by
-        rw [show (⟨128⟩ : UInt256).toNat = 128 from by decide,
-          UniswapV2Pair.getReservesRetLen_toNat]
-        exact UniswapV2Pair.getReservesReturnMem_read128_96 r0' r1' ts')
-      (by evm_ov)]
+  obtain ⟨_, _, r⟩ := uniswapV2PairBlocks.uniswapV2Pair_block_2852 (by omega) hret h
+  simp only [uniswapV2PairBlocks.uniswapV2Pair_block_2852_stack] at r
+  rw [u256_land_comm (UInt256.ofNat 4294967295), u256_land_comm (UInt256.sub _ _) (UInt256.div _ _)]
+    at r
+  exact ⟨_, _, r⟩
 
 end Reasoning.Reach
 
@@ -438,26 +360,37 @@ theorem uniswapX_getReserves {σ A I} {g : Sat256} {sel : UInt256}
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       (UInt256.toByteArray (reserve0Word σ I) ++ UInt256.toByteArray (reserve1Word σ I) ++
         UInt256.toByteArray (blockTimestampLastWord σ I)) := by
-  obtain ⟨_, _, rd2852⟩ := RD.uniswapGetterThunk (returnPc := ⟨705⟩) (routine := ⟨2852⟩)
-    hreach uniswap_getter_entry_wf (by jump_dest)
-  obtain ⟨_, _, rd705⟩ := RD.uniswapGetReservesRoutine (ret := ⟨705⟩) (R := [sel])
-    rd2852 (by jump_dest) (by simp only [List.length_singleton]; omega)
-  have hret := RD.uniswapReturnGetReserves705
-    (ts := blockTimestampLastWord σ I) (r1 := reserve1Word σ I) (r0 := reserve0Word σ I)
-    (R := [sel]) rd705 (by simp only [List.length_singleton]; omega)
-  have hclean0 : UInt256.land (reserve0Word σ I) reserve112Mask = reserve0Word σ I := by
-    exact reserve112Mask_clean_of_lt _ (by
-      simpa [reserve0Word] using reserve112Word_lt (getReservesSlotWord σ I))
-  have hclean1 : UInt256.land (reserve1Word σ I) reserve112Mask = reserve1Word σ I := by
-    exact reserve112Mask_clean_of_lt _ (by
-      simpa [reserve1Word] using
-        reserve112Word_lt (UInt256.div (getReservesSlotWord σ I) reserve112Shift))
-  have hcleanTs :
-      UInt256.land (blockTimestampLastWord σ I) reserve32Mask = blockTimestampLastWord σ I := by
-    exact reserve32Mask_clean_of_lt _ (by
-      simpa [blockTimestampLastWord] using
-        reserve32Word_lt (UInt256.div (getReservesSlotWord σ I) reserve224Shift))
-  simpa [hclean0, hclean1, hcleanTs] using hret
+  obtain ⟨_, _, h⟩ := hreach
+  have r1 := uniswapV2PairBlocks.uniswapV2Pair_block_697 (by rd_stack) h
+  simp only [rd_block] at r1
+  obtain ⟨_, _, r2⟩ := RD.uniswapGetReservesRoutine r1 (by jump_dest) (by simp)
+  have r3 := uniswapV2PairBlocks.uniswapV2Pair_block_705 (by simp) r2
+  have hm64 : memLoad (UInt256.ofNat 64) solcFreePtrMem = UInt256.ofNat 128 :=
+    solcFreePtrMem_mload64
+  rw [hm64, show (UInt256.ofNat 128 + UInt256.ofNat 32).toNat = 160 from rfl,
+    show (UInt256.ofNat 64 + UInt256.ofNat 128).toNat = 192 from rfl,
+    show (UInt256.ofNat 128).toNat = 128 from rfl,
+    show ∀ a b c : UInt256, (UInt256.toByteArray c).write 0 ((UInt256.toByteArray b).write 0
+      ((UInt256.toByteArray a).write 0 solcFreePtrMem 128 32) 160 32) 192 32 =
+        getReservesReturnMem a b c from fun _ _ _ => rfl,
+    show ∀ a b c : UInt256, memLoad (UInt256.ofNat 64) (getReservesReturnMem a b c) =
+      UInt256.ofNat 128 from getReservesReturnMem_mload64,
+    show (UInt256.ofNat 128).toNat = 128 from rfl,
+    show (UInt256.ofNat 96 + UInt256.sub (UInt256.ofNat 128) (UInt256.ofNat 128)).toNat = 96
+      from rfl, getReservesReturnMem_read128_96] at r3
+  have hA : UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1)) (reserve0Word σ I) = reserve0Word σ I := by
+    rw [u256_land_comm]
+    exact reserve112Mask_clean_of_lt _ (reserve112Word_lt _)
+  have hB : UInt256.land (UInt256.sub (UInt256.shiftLeft (UInt256.ofNat 1) (UInt256.ofNat 112))
+      (UInt256.ofNat 1)) (reserve1Word σ I) = reserve1Word σ I := by
+    rw [u256_land_comm]
+    exact reserve112Mask_clean_of_lt _ (reserve112Word_lt _)
+  have hC : UInt256.land (UInt256.ofNat 4294967295) (blockTimestampLastWord σ I) =
+      blockTimestampLastWord σ I := by
+    rw [u256_land_comm]
+    exact reserve32Mask_clean_of_lt _ (reserve32Word_lt _)
+  rwa [hA, hB, hC] at r3
 
 /-- `getReserves()` body core, parameterized by dispatcher/decode facts owned by `Correct`. -/
 theorem uniswapGetReservesBodyCore

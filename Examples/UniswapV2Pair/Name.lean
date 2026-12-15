@@ -1,4 +1,8 @@
 import Examples.UniswapV2Pair.StringReturn
+import Examples.UniswapV2Pair.RuntimeBlocks_005
+import Examples.UniswapV2Pair.RuntimeBlocks_006
+import Examples.UniswapV2Pair.RuntimeBlocks_013
+import Reasoning.VyperDispatch
 import Reasoning.SteleBody
 
 variable {fork : Ethereum.Fork}
@@ -11,12 +15,15 @@ namespace UniswapV2Pair
 
 /-! ## `name()` dynamic string getter -/
 
+/-- ABI encoding of the `name()` return value: offset, length, padded string. -/
 def nameReturnBytes : ByteArray :=
-  (encodeReturnValue? .string (.bytes nameBytes)).getD ByteArray.empty
+  UInt256.toByteArray ⟨32⟩ ++ UInt256.toByteArray ⟨10⟩ ++ (nameBytes ++ ByteArray.zeroes 22)
 
 theorem nameReturnEncoding :
     encodeReturnValue? .string (.bytes nameBytes) = some nameReturnBytes := by
-  native_decide
+  simp only [encodeReturnValue?, encodeReturnValues?, encodeABIValues?, encodeABIValuesFrom?,
+    encodeABIValue?, abiTupleHeadSize?, isDynamicABIType]
+  decide +kernel
 
 /-- The Stele `name()` body returns `"Uniswap V2"` as a dynamic string value. -/
 theorem uniswapNameBodyReturns (evm : EVM.State) (locals : Store)
@@ -25,40 +32,78 @@ theorem uniswapNameBodyReturns (evm : EVM.State) (locals : Store)
       (.returned { contract := contract, locals := locals } evm (some [(.bytes nameBytes)])) := by
   simpa [nameTransition] using uniswapBytesLiteralBodyReturns evm locals nameBytes h
 
-private def nameLiteralWord : UInt256 :=
-  UInt256.shiftLeft ⟨201718945720142287350553⟩ ⟨177⟩
+/-! ## Memory of the string getters
 
-private def nameObjectMem0 : ByteArray :=
-  (UInt256.toByteArray ⟨192⟩).write 0 solcFreePtrMem 64 32
+The string getters (`name()`, `symbol()`) build the string object and its ABI encoding with
+32-byte writes at literal offsets.  `uniswap_str_simp at r` normalises the literal arithmetic,
+the word reads and the return data of a generated block summary over such memories. -/
 
-private def nameObjectMem1 : ByteArray :=
-  (UInt256.toByteArray ⟨10⟩).write 0 nameObjectMem0 128 32
+theorem strLit_add (a b : Nat) (h : a + b < UInt256.size) :
+    UInt256.ofNat a + UInt256.ofNat b = UInt256.ofNat (a + b) := by
+  apply u256_inj
+  rw [uadd_toNat, ulit_toNat' a (by omega), ulit_toNat' b (by omega), ulit_toNat' _ h,
+    Nat.mod_eq_of_lt h]
 
-private def nameObjectMem : ByteArray :=
-  (UInt256.toByteArray nameLiteralWord).write 0 nameObjectMem1 160 32
+theorem strLit_sub (a b : Nat) (hb : b ≤ a) (ha : a < UInt256.size) :
+    UInt256.sub (UInt256.ofNat a) (UInt256.ofNat b) = UInt256.ofNat (a - b) := by
+  apply u256_inj
+  rw [usub_toNat (by rw [ulit_toNat' a ha, ulit_toNat' b (by omega)]; exact hb),
+    ulit_toNat' a ha, ulit_toNat' b (by omega), ulit_toNat' _ (by omega)]
 
-private def nameAbiMem0 : ByteArray :=
-  (UInt256.toByteArray ⟨32⟩).write 0 nameObjectMem 192 32
+theorem strSizeW (w : UInt256) (M : ByteArray) (off : Nat) (hoff : off < 2 ^ 32) :
+    (w.toByteArray.write 0 M off 32).size = max M.size (off + 32) := by
+  by_cases hle : off ≤ M.size
+  · exact toByteArray_write32_size_of_le M w off _ _ rfl hle rfl
+  · rw [toByteArray_write32_size_of_ge M w off _ (off + 32) rfl (by omega)
+      (lt_usize _ (by omega)) rfl]
+    omega
 
-private def nameAbiMem1 : ByteArray :=
-  (UInt256.toByteArray ⟨10⟩).write 0 nameAbiMem0 224 32
+theorem strMemLoadW (w : UInt256) (M : ByteArray) (off : Nat) (hoff : off < 2 ^ 32) :
+    memLoad (UInt256.ofNat off) (w.toByteArray.write 0 M off 32) = w :=
+  Reasoning.VyperDispatch.memLoad_write_back w M off (lt_trans hoff (by decide))
+    (lt_usize _ (by omega))
 
-private def nameAbiMem2 : ByteArray :=
-  (UInt256.toByteArray nameLiteralWord).write 0 nameAbiMem1 256 32
+theorem strMemLoadBelow (w : UInt256) (M : ByteArray) (off r : Nat) (hoff : off < 2 ^ 32)
+    (hbelow : r + 32 ≤ off) (hread : r + 32 ≤ M.size) :
+    memLoad (UInt256.ofNat r) (w.toByteArray.write 0 M off 32) =
+      memLoad (UInt256.ofNat r) M :=
+  Reasoning.VyperDispatch.memLoad_below_write w M off r hread hbelow (lt_usize _ (by omega))
+    (lt_trans (by omega : r < 2 ^ 32) (by decide))
 
-private def nameTailMask : UInt256 :=
-  UInt256.lnot (UInt256.sub (UInt256.exp ⟨256⟩ (UInt256.sub ⟨32⟩ ⟨10⟩)) ⟨1⟩)
+theorem strReadW (w : UInt256) (M : ByteArray) (off : Nat) (hoff : off < 2 ^ 32) :
+    (w.toByteArray.write 0 M off 32).readWithPadding off 32 = w.toByteArray :=
+  toByteArray_write_read_back_of_gap w M off (lt_usize _ (by omega))
 
-private def nameCleanWord : UInt256 :=
-  UInt256.land nameTailMask nameLiteralWord
+theorem strReadBelow (w : UInt256) (M : ByteArray) (off r : Nat)
+    (hbelow : r + 32 ≤ off) (hlo : off ≤ M.size) :
+    (w.toByteArray.write 0 M off 32).readWithPadding r 32 = M.readWithPadding r 32 :=
+  write32_read_below _ M off r (by rw [toByteArray_size]) hlo hbelow
 
-private def nameAbiMem3 : ByteArray :=
-  (UInt256.toByteArray nameCleanWord).write 0 nameAbiMem2 256 32
+/-- A 96-byte read is three word reads. -/
+theorem strRead96 (M : ByteArray) (a : Nat) (hin : a + 96 ≤ M.size) :
+    M.readWithPadding a 96 =
+      M.readWithPadding a 32 ++ M.readWithPadding (a + 32) 32 ++ M.readWithPadding (a + 64) 32 := by
+  rw [show (96 : Nat) = 32 + 64 from rfl,
+    byteArray_readWithPadding_split M a 32 64 (by omega) (by omega) (by omega) (by omega)
+      (by omega) (by omega),
+    show (64 : Nat) = 32 + 32 from rfl,
+    byteArray_readWithPadding_split M (a + 32) 32 32 (by omega) (by omega) (by omega) (by omega)
+      (by omega) (by omega), ByteArray.append_assoc, Nat.add_assoc]
 
-private theorem nameReturnRead :
-    nameAbiMem3.readWithPadding 192 96 = nameReturnBytes := by
-  native_decide
+/-- Side conditions of the string-getter memory lemmas: literal arithmetic and sizes. -/
+macro "uniswap_str_msz" : tactic =>
+  `(tactic| first
+    | decide
+    | (simp (disch := decide) only [strSizeW, solcFreePtrMem_size]; done)
+    | (simp (disch := decide) only [strSizeW, solcFreePtrMem_size]; decide))
 
+/-- Normalise literal arithmetic, word reads and return data of a string-getter block. -/
+macro "uniswap_str_simp" " at " r:ident : tactic =>
+  `(tactic| simp (disch := uniswap_str_msz) only [rd_block, strLit_add, strLit_sub, ulit_toNat',
+      Nat.reduceAdd, Nat.reduceSub, strMemLoadW, strMemLoadBelow, strReadW, strReadBelow,
+      strRead96] at $r:ident)
+
+open uniswapV2PairBlocks in
 /-- Runtime-only `name()` slice from selector dispatch through dynamic string return. -/
 theorem uniswapX_name {σ A I} {g : Sat256} {sel : UInt256}
     (hreach : ∃ k C, RD fork uniswapV2PairBytecode I g
@@ -66,79 +111,32 @@ theorem uniswapX_name {σ A I} {g : Sat256} {sel : UInt256}
       solcFreePtrMem (UInt256.ofNat 3) ByteArray.empty σ k C) :
     RDret fork uniswapV2PairBytecode g (initState σ g A I) σ
       nameReturnBytes := by
-  obtain ⟨_, _, h572⟩ := hreach
-  have h2814 := evm_run h572 with [jumpdest, push2 ⟨580⟩, push2 ⟨2814⟩, jump (by jump_dest)]
-  have h2825 := evm_run h2814 with [
-    jumpdest, push1 ⟨64⟩,
-    raw mload 0 ⟨128⟩ (UInt256.ofNat 3) (by native_decide)
-      mem_cost solcFreePtrMem_mload64 (by decide) (by evm_ov),
-    dup1, push1 ⟨64⟩, add, push1 ⟨64⟩]
-  have h2825store := evm_run h2825 with [
-    raw mstore 0 nameObjectMem0 (UInt256.ofNat 3) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov)]
-  have h2830 := evm_run h2825store with [dup1, push1 ⟨10⟩, dup2]
-  have h2830store := evm_run h2830 with [
-    raw mstore 6 nameObjectMem1 (UInt256.ofNat 5) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov)]
-  have h2849a := evm_run h2830store with [push1 ⟨32⟩, add]
-  have h2844 := h2849a.pushConst (⟨201718945720142287350553⟩ : UInt256)
-    (width := 10) (op := .PUSH10) (by decide) (by native_decide) (by evm_ov)
-  have h2849 := evm_run h2844 with [push1 ⟨177⟩, shl, dup2]
-  have h2849store := evm_run h2849 with [
-    raw mstore 3 nameObjectMem (UInt256.ofNat 6) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov)]
-  have h580 := evm_run h2849store with [pop, dup2, jump (by jump_dest)]
-  have h590 := evm_run h580 with [
-    jumpdest, push1 ⟨64⟩, dup1,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 6) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    push1 ⟨32⟩, dup1, dup3,
-    raw mstore 3 nameAbiMem0 (UInt256.ofNat 7) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov)]
-  have h596 := evm_run h590 with [
-    dup4,
-    raw mload 0 ⟨10⟩ (UInt256.ofNat 7) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    dup2, dup4, add,
-    raw mstore 3 nameAbiMem1 (UInt256.ofNat 8) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov)]
-  have h614 := evm_run h596 with [
-    dup4,
-    raw mload 0 ⟨10⟩ (UInt256.ofNat 8) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    swap2, swap3, dup4, swap3, swap1, dup4, add, swap2, dup6, add, swap1,
-    dup1, dup4, dup4, push1 ⟨0⟩]
-  have h623 := evm_run h614 with [
-    jumpdest, dup4, dup2, lt, iszero, push2 ⟨638⟩, jumpiNT (by decide)]
-  have h637 := evm_run h623 with [
-    dup2, dup2, add,
-    raw mload 0 nameLiteralWord (UInt256.ofNat 8) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    dup4, dup3, add,
-    raw mstore 3 nameAbiMem2 (UInt256.ofNat 9) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, push2 ⟨614⟩, jump (by jump_dest)]
-  have h638 := evm_run h637 with [
-    jumpdest, dup4, dup2, lt, iszero, push2 ⟨638⟩, jumpiT (by decide) (by jump_dest)]
-  have h658 := evm_run h638 with [
-    jumpdest, pop, pop, pop, pop, swap1, pop, swap1, dup2, add, swap1,
-    push1 ⟨31⟩, and, dup1, iszero, push2 ⟨683⟩, jumpiNT (by decide)]
-  have h683 := evm_run h658 with [
-    dup1, dup3, sub, dup1,
-    raw mload 0 nameLiteralWord (UInt256.ofNat 9) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    push1 ⟨1⟩, dup4, push1 ⟨32⟩, sub, push2 ⟨256⟩, exp, sub, not, and, dup2,
-    raw mstore 0 nameAbiMem3 (UInt256.ofNat 9) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    push1 ⟨32⟩, add, swap2, pop]
-  have h696 := evm_run h683 with [
-    jumpdest, pop, swap3, pop, pop, pop, push1 ⟨64⟩,
-    raw mload 0 ⟨192⟩ (UInt256.ofNat 9) (by native_decide)
-      mem_cost (by native_decide) (by decide) (by evm_ov),
-    dup1, swap2, sub, swap1]
-  exact evm_run h696 with [
-    raw ret 0 nameReturnBytes (by native_decide)
-      mem_cost nameReturnRead (by evm_ov)]
+  obtain ⟨_, _, h⟩ := hreach
+  have hm64 : memLoad (UInt256.ofNat 64) solcFreePtrMem = UInt256.ofNat 128 :=
+    solcFreePtrMem_mload64
+  have r1 := uniswapV2Pair_block_572 (by rd_stack) h
+  simp only [uniswapV2Pair_block_572_stack] at r1
+  have r2 := uniswapV2Pair_block_2814 (by rd_stack) (by jump_dest) r1
+  simp only [rd_block, hm64] at r2
+  uniswap_str_simp at r2
+  have r3 := uniswapV2Pair_block_580 (by rd_stack) r2
+  uniswap_str_simp at r3
+  -- the copy loop at 614 runs once (`10` bytes, one word)
+  have r4 := uniswapV2Pair_block_614_fallthrough (by rd_stack) (by decide) r3
+  have r5 := uniswapV2Pair_block_623 (by rd_stack) r4
+  uniswap_str_simp at r5
+  have r6 := uniswapV2Pair_block_614_taken (by rd_stack) (by decide) r5
+  have r7 := uniswapV2Pair_block_638_fallthrough (by rd_stack) (by decide) r6
+  uniswap_str_simp at r7
+  rw [show UInt256.land (UInt256.ofNat 31) (UInt256.ofNat 10) = UInt256.ofNat 10 by decide] at r7
+  have r8 := uniswapV2Pair_block_658 (by rd_stack) r7
+  uniswap_str_simp at r8
+  have r9 := uniswapV2Pair_block_683 (by rd_stack) r8
+  uniswap_str_simp at r9
+  refine Eq.mp (congrArg _ ?_) r9
+  unfold nameReturnBytes
+  congr 1
+  decide +kernel
 
 /-- `name()` body core, parameterized by dispatcher/decode facts owned by `Correct`. -/
 theorem uniswapNameBodyCore
